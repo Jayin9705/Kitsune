@@ -1,22 +1,53 @@
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell, type IpcMainInvokeEvent } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  globalShortcut,
+  ipcMain,
+  nativeTheme,
+  Notification,
+  shell,
+  type IpcMainInvokeEvent,
+} from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ALL_JAY_CHANNELS } from '../shared/all-channels';
 import { CH } from '../shared/channels';
 import { canOpenExternal } from '../shared/network-guard';
-import type { AppInfo, BackendLogDelta, ServerInfo } from '../shared/types';
+import type {
+  AccessibilityModeState,
+  AppInfo,
+  BackendLogDelta,
+  CloseActionState,
+  RenderModeState,
+  ServerInfo,
+  ShortcutState,
+  TrayIconState,
+} from '../shared/types';
 import { readAgents, vendorInfo } from './agents';
 import type { Backend } from './backend';
 import { isValidRoomId, postMessage, readLog, readRoomsAsync } from './chat';
-import { ensureStateDirs, homeDir, portableRoot, projectRoot } from './paths';
-import { readSettings, writeSettings } from './settings';
+import { appRoot, ensureStateDirs, homeDir, portableRoot, projectRoot, resourcesRoot } from './paths';
+import { isValidAccelerator, readSettings, writeSettings } from './settings';
+import { resolveAppIconPath, type TrayController } from './tray';
 
 interface Deps {
   backend: Backend;
   getWindow: () => BrowserWindow | null;
+  ensureWindow: () => BrowserWindow;
+  tray: TrayController;
   ui: 'rebuilt' | 'original';
   productVersion: string;
+  renderModeRunning: boolean;
+  renderModeEnv: boolean;
+  limitedAccessibilityRunning: boolean;
+  onBeforeRelaunch?: () => void;
 }
+
+const DEFAULT_WINDOW_SHORTCUT = 'Alt+Shift+K';
+
+let cleanupWindowShortcut: (() => void) | null = null;
+const activeNotifications = new Set<Notification>();
 
 type BackendWithDelta = Backend & {
   tailSince?: (sinceSeq?: number) => BackendLogDelta;
@@ -181,8 +212,8 @@ function buildShapeDefaults(productVersion: string): Record<string, unknown> {
     'jay:window-shortcut:set': { accelerator: null, registered: false, defaultAccelerator: null },
     'jay:shot:start': false,
     'jay:shot:windows': [],
-    'jay:shot:shortcut-get': { accelerator: null, registered: false, defaultAccelerator: null },
-    'jay:shot:shortcut-set': { accelerator: null, registered: false, defaultAccelerator: null },
+    'jay:shot:shortcut-get': null,
+    'jay:shot:shortcut-set': null,
     'jay:shot:finish': false,
     'jay:shot:ocr': { ok: false, reason: 'unsupported' },
     'jay:shot:qr': { ok: false, reason: 'unsupported' },
@@ -271,8 +302,23 @@ function on(channel: string, fn: (...args: never[]) => void): void {
  * Registers the shell's IPC handlers and populates remaining workbench channels with
  * inert safe stubs so invoke()/sendSync() calls always resolve cleanly.
  */
-export function registerIpc({ backend, getWindow, ui, productVersion }: Deps): void {
+export function registerIpc({
+  backend,
+  getWindow,
+  ensureWindow,
+  tray,
+  ui,
+  productVersion,
+  renderModeRunning,
+  renderModeEnv,
+  limitedAccessibilityRunning,
+  onBeforeRelaunch,
+}: Deps): void {
   // Cleanly remove any previous handlers/listeners registered by this module before re-registering.
+  if (cleanupWindowShortcut) {
+    cleanupWindowShortcut();
+    cleanupWindowShortcut = null;
+  }
   for (const ch of registered) {
     ipcMain.removeHandler(ch);
   }
@@ -313,6 +359,11 @@ export function registerIpc({ backend, getWindow, ui, productVersion }: Deps): v
   const doRelaunch = async (): Promise<void> => {
     if (relaunching) return;
     relaunching = true;
+    try {
+      onBeforeRelaunch?.();
+    } catch {
+      /* ignore teardown errors before relaunch */
+    }
     try {
       await backend.stop();
     } catch {
@@ -454,15 +505,187 @@ export function registerIpc({ backend, getWindow, ui, productVersion }: Deps): v
         return false;
     }
   });
-  let notifySound = true;
-  handle('jay:notify:sound', () => notifySound);
+  handle('jay:notify:sound', () => readSettings().notifySound);
   on('jay:notify:sound-set', ((_e: Electron.IpcMainEvent, enabled: unknown) => {
     if (typeof enabled !== 'boolean') return;
-    notifySound = enabled;
+    const next = writeSettings({ notifySound: enabled });
     for (const win of BrowserWindow.getAllWindows()) {
-      safeSend(win, 'jay:notify:sound-changed', notifySound);
+      safeSend(win, 'jay:notify:sound-changed', next.notifySound);
     }
   }) as never);
+
+  const showDesktopNotification = (payload: unknown): boolean => {
+    if (!Notification.isSupported()) return false;
+    const obj = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {};
+    const rawTitle = typeof obj.title === 'string' ? obj.title.trim() : '';
+    const rawBody = typeof obj.body === 'string' ? obj.body.trim() : '';
+    const title = (rawTitle || 'Kitsune').slice(0, 200);
+    const body = rawBody.slice(0, 500);
+    const sessionKey =
+      typeof obj.sessionKey === 'string' && obj.sessionKey.trim().length > 0
+        ? obj.sessionKey.trim()
+        : null;
+    try {
+      const iconPath = resolveAppIconPath([appRoot, resourcesRoot]);
+      const notification = new Notification({
+        title,
+        body,
+        silent: !readSettings().notifySound,
+        ...(iconPath ? { icon: iconPath } : {}),
+      });
+      activeNotifications.add(notification);
+      const release = () => activeNotifications.delete(notification);
+      notification.once('close', release);
+      notification.once('failed', release);
+      notification.once('click', () => {
+        release();
+        tray.showWindow();
+        if (sessionKey) {
+          safeSend(getWindow(), 'jay:notify:click', sessionKey);
+        }
+      });
+      notification.show();
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  on('jay:notify:show', ((_e: Electron.IpcMainEvent, payload: unknown) => {
+    showDesktopNotification(payload);
+  }) as never);
+  handle('jay:notify:show', (_e, payload: unknown) => showDesktopNotification(payload));
+
+  // ------------------------------------------------------------------ tray / close action
+  handle<TrayIconState>('jay:tray:icon-get', () => tray.getIconState());
+  handle<TrayIconState>('jay:tray:icon-set', (_e, pref: unknown) => tray.setIconPreference(pref));
+  on('jay:tray:usage', ((_e: Electron.IpcMainEvent, payload: unknown) => {
+    tray.setUsage(payload);
+  }) as never);
+  handle('jay:tray:usage', (_e, payload: unknown) => {
+    tray.setUsage(payload);
+    return true;
+  });
+  handle<CloseActionState>('jay:window:close-action-get', () => tray.getCloseActionState());
+  handle<CloseActionState>('jay:window:close-action-set', (_e, action: unknown) =>
+    tray.setCloseAction(action),
+  );
+
+  // ------------------------------------------------------------------ global window shortcut
+  let activeWindowShortcut: string | null = null;
+  let activeWindowShortcutRegistered = false;
+
+  const unregisterActiveWindowShortcut = (): void => {
+    if (activeWindowShortcut && activeWindowShortcutRegistered) {
+      try {
+        globalShortcut.unregister(activeWindowShortcut);
+      } catch {
+        /* ignore unregister failure */
+      }
+    }
+    activeWindowShortcutRegistered = false;
+  };
+  cleanupWindowShortcut = unregisterActiveWindowShortcut;
+
+  const toggleWindowFromShortcut = (): void => {
+    const win = getWindow();
+    if (win && !win.isDestroyed()) {
+      if (win.isVisible() && !win.isMinimized() && win.isFocused()) {
+        if (tray.isVisible()) win.hide();
+        else win.minimize();
+        return;
+      }
+      if (win.isMinimized()) win.restore();
+      win.show();
+      win.focus();
+      return;
+    }
+    const created = ensureWindow();
+    if (!created.isDestroyed()) {
+      created.show();
+      created.focus();
+    }
+  };
+
+  const applyWindowShortcut = (rawAccelerator: unknown, persist: boolean): ShortcutState => {
+    if (rawAccelerator === null || rawAccelerator === '') {
+      unregisterActiveWindowShortcut();
+      activeWindowShortcut = null;
+      if (persist) writeSettings({ windowShortcut: null });
+      return {
+        accelerator: null,
+        registered: false,
+        defaultAccelerator: DEFAULT_WINDOW_SHORTCUT,
+      };
+    }
+    if (!isValidAccelerator(rawAccelerator)) {
+      return {
+        accelerator: activeWindowShortcut,
+        registered: activeWindowShortcutRegistered,
+        defaultAccelerator: DEFAULT_WINDOW_SHORTCUT,
+      };
+    }
+    const nextAcc = rawAccelerator.trim();
+    unregisterActiveWindowShortcut();
+    let ok = false;
+    try {
+      ok = globalShortcut.register(nextAcc, toggleWindowFromShortcut);
+    } catch {
+      ok = false;
+    }
+    activeWindowShortcut = nextAcc;
+    activeWindowShortcutRegistered = ok;
+    if (persist) writeSettings({ windowShortcut: nextAcc });
+    return {
+      accelerator: activeWindowShortcut,
+      registered: activeWindowShortcutRegistered,
+      defaultAccelerator: DEFAULT_WINDOW_SHORTCUT,
+    };
+  };
+
+  const persistedShortcut = readSettings().windowShortcut;
+  if (persistedShortcut) {
+    applyWindowShortcut(persistedShortcut, false);
+  }
+
+  handle<ShortcutState>('jay:window-shortcut:get', () => ({
+    accelerator: activeWindowShortcut,
+    registered: activeWindowShortcutRegistered,
+    defaultAccelerator: DEFAULT_WINDOW_SHORTCUT,
+  }));
+  handle<ShortcutState>('jay:window-shortcut:set', (_e, accelerator: unknown) =>
+    applyWindowShortcut(accelerator, true),
+  );
+
+  // ------------------------------------------------------------------ rendering / accessibility
+  handle<RenderModeState>('jay:render:get-mode', () => ({
+    running: renderModeRunning,
+    pending: readSettings().softwareRender,
+    auto: false,
+    env: renderModeEnv,
+  }));
+  handle<RenderModeState>('jay:render:set-mode', (_e, enabled: unknown) => {
+    const next = typeof enabled === 'boolean' ? writeSettings({ softwareRender: enabled }) : readSettings();
+    return {
+      running: renderModeRunning,
+      pending: next.softwareRender,
+      auto: false,
+      env: renderModeEnv,
+    };
+  });
+  handle<AccessibilityModeState>('jay:accessibility:get', () => ({
+    running: limitedAccessibilityRunning,
+    pending: readSettings().limitedAccessibility,
+    pinned: false,
+  }));
+  handle<AccessibilityModeState>('jay:accessibility:set', (_e, enabled: unknown) => {
+    const next =
+      typeof enabled === 'boolean' ? writeSettings({ limitedAccessibility: enabled }) : readSettings();
+    return {
+      running: limitedAccessibilityRunning,
+      pending: next.limitedAccessibility,
+      pinned: false,
+    };
+  });
 
   // ------------------------------------------------------------------ shell / dialogs
   const doOpenExternal = async (_e: Electron.IpcMainEvent | IpcMainInvokeEvent, url: string) => {

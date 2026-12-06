@@ -1,12 +1,9 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
-  <defs>
-    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#e8b96a"/>
-      <stop offset="1" stop-color="#c2762f"/>
-    </linearGradient>
-  </defs>
-  <rect width="64" height="64" rx="14" fill="#16161a"/>
-  <path d="M20 16h9l14 32h-9z" fill="url(#g)"/>
-  <path d="M44 16h-9l-7 16 5 11z" fill="#e8b96a" opacity="0.55"/>
-  <circle cx="32" cy="52" r="3" fill="#e8b96a"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="256" height="256">
+  <rect x="1.5" y="1.5" width="61" height="61" rx="14" ry="14" fill="#ffffff" stroke="#e6e6ea" stroke-width="0.6"/>
+  <path fill="#161616" d="M13.0 11.4 L25.2 23.6 L22.8 25.0 L16.0 18.0 L17.6 26.8 L15.0 29.8 Z"/>
+  <path fill="#161616" d="M51.0 11.4 L38.8 23.6 L41.2 25.0 L48.0 18.0 L46.4 26.8 L49.0 29.8 Z"/>
+  <path fill="#161616" d="M23.6 23.6 L40.4 23.6 L48.6 31.4 L51.7 40.2 L37.2 49.8 L32.8 47.2 L32.8 45.4 L34.4 43.8 L29.6 43.8 L31.2 45.4 L31.2 47.2 L26.8 49.8 L12.3 40.2 L15.4 31.4 Z"/>
+  <polygon fill="#161616" points="32.0,48.6 35.8,51.2 28.2,51.2"/>
+  <path fill="#005dff" d="M19.2 33.9 L23.4 36.2 L24.1 38.1 L25.7 36.1 L28.7 40.0 L22.0 39.2 Z"/>
+  <path fill="#005dff" d="M44.8 33.9 L40.6 36.2 L39.9 38.1 L38.3 36.1 L35.3 40.0 L42.0 39.2 Z"/>
 </svg>

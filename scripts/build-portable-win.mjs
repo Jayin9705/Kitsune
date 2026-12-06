@@ -3,11 +3,12 @@
 //   release/Kitsune-v<version>-win-x64-portable.zip
 //
 // Layout inside release/Kitsune-win-x64-portable/:
-//   Kitsune.exe                     Electron runtime renamed from electron.exe
+//   Kitsune.exe                     Electron runtime renamed from electron.exe, with Kitsune icon & PE metadata
 //   *.dll, *.pak, *.dat, locales/   Chromium + Electron runtime files
 //   LICENSE, LICENSE.electron.txt   MIT licenses
 //   resources/app/
 //     package.json                  minimal runtime manifest
+//     assets/                       Kitsune icon.ico, icon.png, tray-icon.png, icon.svg
 //     dist/                         lightweight dashboard build (without *.map)
 //     dist-electron/                main.cjs + preload.cjs (without *.map)
 //     shared/agents.json            agent catalog
@@ -21,6 +22,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { rcedit } from 'rcedit';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const pkgPath = path.join(root, 'package.json');
@@ -28,13 +30,17 @@ const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
 
 const version = String(pkg.version || '0.0.0');
 const stageName = 'Kitsune-win-x64-portable';
-const releaseDir = path.join(root, 'release');
+const releaseDir = process.env.KITSUNE_PORTABLE_OUT_DIR
+  ? path.resolve(process.env.KITSUNE_PORTABLE_OUT_DIR)
+  : path.join(root, 'release');
 const stageDir = path.join(releaseDir, stageName);
 const appDir = path.join(stageDir, 'resources', 'app');
 const zipName = `Kitsune-v${version}-win-x64-portable.zip`;
 const zipPath = path.join(releaseDir, zipName);
+const skipZip = process.env.KITSUNE_PORTABLE_SKIP_ZIP === '1';
 
 const electronDistDir = path.join(root, 'node_modules', 'electron', 'dist');
+const assetsDir = path.join(root, 'assets');
 const distDir = path.join(root, 'dist');
 const distElectronDir = path.join(root, 'dist-electron');
 const distServerDir = path.join(root, 'dist-server');
@@ -94,6 +100,9 @@ function verifyInputs() {
     [path.join(vendorDir, 'package.json'), 'Run "npm run fetch:vendor" first.'],
     [path.join(vendorDir, 'renderer', 'index.html'), 'Run "npm run fetch:vendor && npm run purify:vendor" first.'],
     [path.join(root, 'shared', 'agents.json'), 'Missing shared/agents.json.'],
+    [path.join(assetsDir, 'icon.ico'), 'Missing assets/icon.ico.'],
+    [path.join(assetsDir, 'icon.png'), 'Missing assets/icon.png.'],
+    [path.join(assetsDir, 'tray-icon.png'), 'Missing assets/tray-icon.png.'],
     [path.join(root, 'LICENSE'), 'Missing LICENSE.'],
   ];
   for (const [file, hint] of requiredFiles) {
@@ -203,7 +212,35 @@ function compressPortableZip(sourceDir, destinationZip) {
   }
 }
 
-function main() {
+function toWinFileVersion(ver) {
+  const m = String(ver || '').match(/^(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?/);
+  if (!m) return '0.0.0.0';
+  return `${m[1]}.${m[2]}.${m[3]}.${m[4] ?? '0'}`;
+}
+
+async function embedExecutableResources(exePath) {
+  const author = String(pkg.author || 'jay');
+  const iconPath = path.join(assetsDir, 'icon.ico');
+  const fileVersion = toWinFileVersion(version);
+  await rcedit(exePath, {
+    icon: iconPath,
+    'file-version': fileVersion,
+    'product-version': version,
+    'version-string': {
+      ProductName: 'Kitsune',
+      FileDescription: 'Kitsune',
+      CompanyName: author,
+      LegalCopyright: `Copyright (c) 2026 ${author}`,
+      OriginalFilename: 'Kitsune.exe',
+      InternalName: 'Kitsune',
+    },
+  });
+  console.log(
+    `[build-portable] embedded Kitsune icon & PE metadata into Kitsune.exe (FileVersion=${fileVersion}, ProductVersion=${version})`,
+  );
+}
+
+async function main() {
   const t0 = Date.now();
   verifyInputs();
 
@@ -212,13 +249,16 @@ function main() {
   fs.rmSync(zipPath, { force: true });
   fs.mkdirSync(stageDir, { recursive: true });
 
-  // 1. Copy Electron Windows runtime (excluding resources/default_app.asar) and rename electron.exe -> Kitsune.exe.
+  // 1. Copy Electron Windows runtime (excluding resources/default_app.asar), rename electron.exe -> Kitsune.exe,
+  //    and embed the Kitsune icon + clean PE version metadata.
   const runtimeStats = copyTree(electronDistDir, stageDir, (rel) => {
     const lower = rel.toLowerCase();
     if (lower === 'resources/default_app.asar') return false;
     return true;
   });
-  fs.renameSync(path.join(stageDir, 'electron.exe'), path.join(stageDir, 'Kitsune.exe'));
+  const kitsuneExePath = path.join(stageDir, 'Kitsune.exe');
+  fs.renameSync(path.join(stageDir, 'electron.exe'), kitsuneExePath);
+  await embedExecutableResources(kitsuneExePath);
 
   // Preserve Electron's own license alongside Kitsune's MIT LICENSE.
   const electronLicense = path.join(stageDir, 'LICENSE');
@@ -244,6 +284,7 @@ function main() {
   fs.writeFileSync(path.join(appDir, 'package.json'), JSON.stringify(runtimePkg, null, 2) + '\n', 'utf8');
 
   const noMaps = (rel) => !rel.toLowerCase().endsWith('.map');
+  const assetsStats = copyTree(assetsDir, path.join(appDir, 'assets'));
   const distStats = copyTree(distDir, path.join(appDir, 'dist'), noMaps);
   const electronAppStats = copyTree(distElectronDir, path.join(appDir, 'dist-electron'), noMaps);
 
@@ -262,7 +303,7 @@ function main() {
 
   console.log(
     `[build-portable] staged resources/app/ ` +
-      `(dist: ${distStats.files} files, dist-electron: ${electronAppStats.files} files, vendor: ${vendorStats.files} files / ${fmtBytes(vendorStats.bytes)})`,
+      `(assets: ${assetsStats.files} files, dist: ${distStats.files} files, dist-electron: ${electronAppStats.files} files, vendor: ${vendorStats.files} files / ${fmtBytes(vendorStats.bytes)})`,
   );
 
   // 3. Hygiene verification before archiving.
@@ -272,6 +313,12 @@ function main() {
   );
 
   // 4. Compress to release/Kitsune-v<version>-win-x64-portable.zip.
+  if (skipZip) {
+    const elapsedSec = ((Date.now() - t0) / 1000).toFixed(1);
+    console.log(`[build-portable] staged directory ready (zip skipped): ${stageDir}`);
+    console.log(`[build-portable] completed in ${elapsedSec}s`);
+    return;
+  }
   console.log(`[build-portable] compressing ${zipName} ...`);
   compressPortableZip(stageDir, zipPath);
 
@@ -284,4 +331,6 @@ function main() {
   console.log(`[build-portable] completed in ${elapsedSec}s`);
 }
 
-main();
+main().catch((err) => {
+  fail(err && err.stack ? err.stack : String(err));
+});

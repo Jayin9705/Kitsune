@@ -84,11 +84,52 @@ export interface VendorInfo {
   agents: number;
 }
 
+export type TrayIconPreference = 'auto' | 'show' | 'hide';
+export type CloseAction = 'quit' | 'tray';
+
+export interface TrayIconState {
+  preference: TrayIconPreference;
+  visible: boolean;
+  available: boolean;
+  closeToTray: boolean;
+}
+
+export interface CloseActionState {
+  action: CloseAction;
+  trayAvailable: boolean;
+  trayHidden: boolean;
+}
+
+export interface ShortcutState {
+  accelerator: string | null;
+  registered: boolean;
+  defaultAccelerator: string | null;
+}
+
+export interface RenderModeState {
+  running: boolean;
+  pending: boolean;
+  auto: boolean;
+  env: boolean;
+}
+
+export interface AccessibilityModeState {
+  running: boolean;
+  pending: boolean;
+  pinned: boolean;
+}
+
 export interface PortalSettings {
   theme: 'dark' | 'light';
   ui: 'rebuilt' | 'original';
   port: number;
   keepBackendOnQuit: boolean;
+  trayIcon?: TrayIconPreference;
+  closeAction?: CloseAction;
+  windowShortcut?: string | null;
+  softwareRender?: boolean;
+  limitedAccessibility?: boolean;
+  notifySound?: boolean;
 }
 
 /** Cursor-based backend log snapshot returned when `sinceSeq` is supplied. */

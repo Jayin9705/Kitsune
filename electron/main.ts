@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, Menu, nativeTheme, session, shell } from 'electron';
+import { app, BrowserWindow, globalShortcut, ipcMain, Menu, nativeTheme, session, shell } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,6 +11,7 @@ import {
 import { Backend, isValidPort } from './backend';
 import { broadcastServerStatus, registerIpc } from './ipc';
 import {
+  appRoot,
   defaultPort,
   distDir,
   distElectronDir,
@@ -19,9 +20,11 @@ import {
   ensureStateDirs,
   homeDir,
   projectRoot,
+  resourcesRoot,
   vendorDir,
 } from './paths';
-import { readSettings, writeSettings } from './settings';
+import { readSettings, writeSettings, type ResolvedPortalSettings } from './settings';
+import { resolveAppIconPath, TrayController } from './tray';
 import type { PortalSettings, ServerInfo } from '../shared/types';
 
 const SMOKE = process.env.KITSUNE_SMOKE === '1';
@@ -35,10 +38,19 @@ let rendererMounted = false;
 let quitting = false;
 let relaunching = false;
 let fallbackTimer: NodeJS.Timeout | null = null;
+let softwareRenderEnv = false;
+let softwareRenderRunning = false;
+let limitedAccessibilityRunning = false;
 
 const backend = new Backend();
 const guardedSessions = new WeakSet<Electron.Session>();
 const bootBroadcastTimers = new Set<NodeJS.Timeout>();
+
+const trayController = new TrayController({
+  getWindow: () => mainWindow,
+  ensureWindow: () => ensureWindow(),
+  onQuitRequested: () => requestQuit(),
+});
 
 function resolveUiVariant(fallback: 'rebuilt' | 'original'): 'rebuilt' | 'original' {
   const raw = process.env.KITSUNE_UI?.trim();
@@ -67,6 +79,38 @@ function clearFallbackTimer(): void {
     clearTimeout(fallbackTimer);
     fallbackTimer = null;
   }
+}
+
+function cleanupShellResources(): void {
+  clearBootBroadcastTimers();
+  clearFallbackTimer();
+  try {
+    if (app.isReady()) globalShortcut.unregisterAll();
+  } catch {
+    /* ignore globalShortcut cleanup failure */
+  }
+  trayController.destroy();
+}
+
+function requestQuit(): void {
+  if (quitting || relaunching) return;
+  quitting = true;
+  cleanupShellResources();
+  if (readSettings().keepBackendOnQuit) {
+    app.exit(0);
+    return;
+  }
+  void backend
+    .stop()
+    .catch(() => undefined)
+    .finally(() => {
+      app.exit(0);
+    });
+}
+
+function ensureWindow(): BrowserWindow {
+  if (mainWindow && !mainWindow.isDestroyed()) return mainWindow;
+  return createWindow(readSettings());
 }
 
 function installSessionGuards(sess: Electron.Session, allowFn: (url: string) => boolean): void {
@@ -222,6 +266,7 @@ function installWebContentsGuards(): void {
 }
 
 function createWindow(settings: PortalSettings): BrowserWindow {
+  const windowIcon = resolveAppIconPath([appRoot, resourcesRoot]);
   const win = new BrowserWindow({
     width: 1280,
     height: 840,
@@ -230,6 +275,7 @@ function createWindow(settings: PortalSettings): BrowserWindow {
     show: false,
     backgroundColor: settings.theme === 'light' ? '#f7f7f8' : '#16161a',
     title: 'Kitsune',
+    ...(windowIcon ? { icon: windowIcon } : {}),
     autoHideMenuBar: process.platform !== 'darwin',
     webPreferences: {
       preload: preloadPath(),
@@ -250,6 +296,12 @@ function createWindow(settings: PortalSettings): BrowserWindow {
   });
   win.on('enter-full-screen', () => safeSend(win, CH.windowFullscreenChange, true));
   win.on('leave-full-screen', () => safeSend(win, CH.windowFullscreenChange, false));
+  win.on('close', (event) => {
+    if (!quitting && !relaunching && trayController.shouldMinimizeOnClose()) {
+      event.preventDefault();
+      win.hide();
+    }
+  });
   win.on('closed', () => {
     clearBootBroadcastTimers();
     clearFallbackTimer();
@@ -339,8 +391,7 @@ function installWorkbenchFallback(win: BrowserWindow): void {
 async function switchUiAndRelaunch(nextUi: 'rebuilt' | 'original'): Promise<void> {
   if (relaunching) return;
   relaunching = true;
-  clearBootBroadcastTimers();
-  clearFallbackTimer();
+  cleanupShellResources();
   writeSettings({ ui: nextUi });
   delete process.env.KITSUNE_UI;
   try {
@@ -362,7 +413,11 @@ function buildMenu(): void {
           click: () => void shell.openPath(homeDir()).catch(() => undefined),
         },
         { type: 'separator' },
-        { role: 'quit', label: '退出' },
+        {
+          label: '退出',
+          accelerator: 'CmdOrCtrl+Q',
+          click: () => requestQuit(),
+        },
       ],
     },
     {
@@ -421,18 +476,31 @@ function scheduleBootStatusBroadcasts(): void {
   }
 }
 
-async function boot(settings: PortalSettings, backendStartPromise: Promise<ServerInfo>): Promise<void> {
+async function boot(
+  settings: ResolvedPortalSettings,
+  backendStartPromise: Promise<ServerInfo>,
+): Promise<void> {
   nativeTheme.themeSource = settings.theme === 'light' ? 'light' : 'dark';
   installNetworkGuards();
   installWebContentsGuards();
   buildMenu();
+  trayController.init(settings);
 
   // Register IPC before creating BrowserWindow so preload sendSync calls never race.
   registerIpc({
     backend,
     getWindow: () => mainWindow,
+    ensureWindow: () => ensureWindow(),
+    tray: trayController,
     ui: uiVariant,
     productVersion: PRODUCT_VERSION,
+    renderModeRunning: softwareRenderRunning,
+    renderModeEnv: softwareRenderEnv,
+    limitedAccessibilityRunning,
+    onBeforeRelaunch: () => {
+      relaunching = true;
+      cleanupShellResources();
+    },
   });
 
   // Cancel fallback broadcasts and mount timeout as soon as the workbench renderer mounts.
@@ -479,8 +547,7 @@ async function runSmoke(info: ServerInfo): Promise<void> {
   } catch (err) {
     console.error('[smoke] failed', err);
   } finally {
-    clearBootBroadcastTimers();
-    clearFallbackTimer();
+    cleanupShellResources();
     await backend.stop();
     app.exit(0);
   }
@@ -496,6 +563,17 @@ if (!app.requestSingleInstanceLock()) {
   const initialSettings = readSettings();
   uiVariant = resolveUiVariant(initialSettings.ui);
 
+  // Apply startup rendering & accessibility flags BEFORE app.whenReady().
+  softwareRenderEnv = process.env.KITSUNE_SOFTWARE_RENDER === '1';
+  softwareRenderRunning = softwareRenderEnv || initialSettings.softwareRender;
+  if (softwareRenderRunning) {
+    app.disableHardwareAcceleration();
+  }
+  limitedAccessibilityRunning = initialSettings.limitedAccessibility;
+  if (limitedAccessibilityRunning) {
+    app.commandLine.appendSwitch('force-renderer-accessibility', 'basic');
+  }
+
   // Kick off backend boot immediately so V8 module load overlaps Chromium initialization.
   const preferredPort = process.env.KITSUNE_PORT
     ? defaultPort()
@@ -505,6 +583,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on('second-instance', () => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       if (mainWindow.isMinimized()) mainWindow.restore();
+      if (!mainWindow.isVisible()) mainWindow.show();
       mainWindow.focus();
     } else if (app.isReady()) {
       createWindow(readSettings());
@@ -516,6 +595,7 @@ if (!app.requestSingleInstanceLock()) {
     if (!mainWindow || mainWindow.isDestroyed()) {
       createWindow(readSettings());
     } else {
+      if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.show();
       mainWindow.focus();
     }
@@ -525,8 +605,7 @@ if (!app.requestSingleInstanceLock()) {
     .then(() => boot(initialSettings, backendStartPromise))
     .catch(async (err) => {
       console.error('[main] boot failed', err);
-      clearBootBroadcastTimers();
-      clearFallbackTimer();
+      cleanupShellResources();
       try {
         await backend.stop();
       } catch {
@@ -540,11 +619,11 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.on('before-quit', (event) => {
-    clearBootBroadcastTimers();
-    clearFallbackTimer();
-    if (quitting || relaunching || readSettings().keepBackendOnQuit) return;
-    event.preventDefault();
+    cleanupShellResources();
+    if (quitting || relaunching) return;
     quitting = true;
+    if (readSettings().keepBackendOnQuit) return;
+    event.preventDefault();
     void backend
       .stop()
       .catch(() => undefined)

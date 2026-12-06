@@ -17,6 +17,7 @@ vi.mock('electron', async () => {
 import {
   DEFAULT_SETTINGS,
   invalidateSettingsCache,
+  isValidAccelerator,
   readSettings,
   sanitizeSettings,
   writeSettings,
@@ -43,12 +44,18 @@ afterEach(() => {
 });
 
 describe('settings persistence & sanitization (electron/settings.ts)', () => {
-  it('returns defaults when shell.json is absent and sanitizes invalid theme/ui/port fields', () => {
+  it('returns defaults when shell.json is absent and sanitizes invalid fields', () => {
     expect(readSettings()).toEqual({
       theme: 'dark',
       ui: 'original',
       port: 4970,
       keepBackendOnQuit: false,
+      trayIcon: 'auto',
+      closeAction: 'quit',
+      windowShortcut: null,
+      softwareRender: false,
+      limitedAccessibility: false,
+      notifySound: true,
     });
 
     // Poison attempts via writeSettings must never corrupt shell.json
@@ -57,6 +64,12 @@ describe('settings persistence & sanitization (electron/settings.ts)', () => {
       ui: '../../etc/passwd',
       port: 80,
       keepBackendOnQuit: 'yes',
+      trayIcon: 'always',
+      closeAction: 'minimize',
+      windowShortcut: 'A',
+      softwareRender: 1,
+      limitedAccessibility: 'true',
+      notifySound: 'no',
       extraInjected: true,
     });
     expect(written).toEqual(DEFAULT_SETTINGS);
@@ -72,7 +85,7 @@ describe('settings persistence & sanitization (electron/settings.ts)', () => {
     expect(sanitizeSettings({ port: 1024 }).port).toBe(1024);
     expect(sanitizeSettings({ port: 65535 }).port).toBe(65535);
 
-    // Corrupted on-disk shell.json falls back cleanly per invalid field
+    // Legacy 4-field shell.json stays fully backward-compatible with sensible defaults
     fs.writeFileSync(
       shellSettingsFile(),
       JSON.stringify({ theme: 'light', ui: 'broken', port: 99999, keepBackendOnQuit: true, foo: 'bar' }),
@@ -80,6 +93,7 @@ describe('settings persistence & sanitization (electron/settings.ts)', () => {
     );
     invalidateSettingsCache();
     expect(readSettings()).toEqual({
+      ...DEFAULT_SETTINGS,
       theme: 'light',
       ui: 'original',
       port: 4970,
@@ -87,9 +101,51 @@ describe('settings persistence & sanitization (electron/settings.ts)', () => {
     });
   });
 
+  it('validates and persists tray, closeAction, windowShortcut, render, accessibility, and notifySound', () => {
+    for (const good of ['Alt+Shift+K', 'Control+Alt+Space', 'Command+Shift+F12', 'F8', 'Shift+F5', 'Control+[']) {
+      expect(isValidAccelerator(good), good).toBe(true);
+    }
+    for (const bad of ['', '   ', 'A', 'Shift+A', 'Control+', '+K', 'Control++K', 'Control+K\n', 'Foo+K', 'Alt+Alt+K', 123, null]) {
+      expect(isValidAccelerator(bad), String(bad)).toBe(false);
+    }
+
+    const updated = writeSettings({
+      trayIcon: 'show',
+      closeAction: 'tray',
+      windowShortcut: 'Alt+Shift+K',
+      softwareRender: true,
+      limitedAccessibility: true,
+      notifySound: false,
+    });
+    expect(updated).toEqual({
+      ...DEFAULT_SETTINGS,
+      trayIcon: 'show',
+      closeAction: 'tray',
+      windowShortcut: 'Alt+Shift+K',
+      softwareRender: true,
+      limitedAccessibility: true,
+      notifySound: false,
+    });
+
+    invalidateSettingsCache();
+    expect(readSettings()).toEqual(updated);
+
+    // Clearing windowShortcut with null persists cleanly, while invalid string keeps previous value
+    expect(writeSettings({ windowShortcut: 'invalid++chord' }).windowShortcut).toBe('Alt+Shift+K');
+    expect(writeSettings({ windowShortcut: null }).windowShortcut).toBeNull();
+    invalidateSettingsCache();
+    expect(readSettings().windowShortcut).toBeNull();
+  });
+
   it('uses write-through cache, invalidates on writeSettings(), and writes atomically', () => {
     const first = writeSettings({ theme: 'light', ui: 'rebuilt', port: 5123, keepBackendOnQuit: true });
-    expect(first).toEqual({ theme: 'light', ui: 'rebuilt', port: 5123, keepBackendOnQuit: true });
+    expect(first).toEqual({
+      ...DEFAULT_SETTINGS,
+      theme: 'light',
+      ui: 'rebuilt',
+      port: 5123,
+      keepBackendOnQuit: true,
+    });
 
     // No temp files left next to shell.json
     const dir = path.dirname(shellSettingsFile());
@@ -108,7 +164,13 @@ describe('settings persistence & sanitization (electron/settings.ts)', () => {
 
     // Partial write updates both cache and disk atomically
     const updated = writeSettings({ port: 5200 });
-    expect(updated).toEqual({ theme: 'light', ui: 'rebuilt', port: 5200, keepBackendOnQuit: true });
+    expect(updated).toEqual({
+      ...DEFAULT_SETTINGS,
+      theme: 'light',
+      ui: 'rebuilt',
+      port: 5200,
+      keepBackendOnQuit: true,
+    });
     expect(readSettings()).toEqual(updated);
     expect(readSpy).not.toHaveBeenCalled();
 
