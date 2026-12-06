@@ -257,6 +257,22 @@ function purifyServerMain() {
   src = r.src;
   report.safeOpenUrlFwe = r.status;
 
+  const liteOpenOld =
+    'function liteOpenBrowserUrl(url) {\n  if (!url || !/^https?:\\/\\//i.test(url)) return;\n  if (process.env.JAY_TEST_NO_OPEN === "1") return;\n  try {\n    const { spawn } = require("node:child_process");\n    if (process.platform === "win32") {\n      spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "Start-Process -FilePath $env:LITE_OPEN_URL"], {\n        env: { ...process.env, LITE_OPEN_URL: url },\n        detached: true,\n        stdio: "ignore",\n        windowsHide: true\n      }).unref();\n    } else if (process.platform === "darwin") {\n      spawn("open", [url], { detached: true, stdio: "ignore" }).unref();\n    } else {\n      spawn("xdg-open", [url], { detached: true, stdio: "ignore" }).unref();\n    }\n  } catch {}\n}';
+  const liteOpenPatched =
+    'function liteOpenBrowserUrl(url) {\n  const u = typeof url === "string" ? url.trim() : "";\n  if (!u || /[\\r\\n\\0]/.test(u) || !/^https?:\\/\\//i.test(u)) return;\n  if (process.env.JAY_TEST_NO_OPEN === "1") return;\n  try {\n    const { spawn } = require("node:child_process");\n    const ev = { ...process.env };\n    delete ev.ELECTRON_RUN_AS_NODE;\n    if (process.platform === "win32") {\n      const ps = (process.env.SystemRoot || "C:\\\\Windows") + "\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe";\n      const bin = require("node:fs").existsSync(ps) ? ps : "powershell.exe";\n      spawn(bin, ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ' +
+    JSON.stringify(psOpenCmd) +
+    '], {\n        env: { ...ev, KITSUNE_OPEN_URL: u },\n        detached: true,\n        stdio: "ignore",\n        windowsHide: true\n      }).unref();\n    } else if (process.platform === "darwin") {\n      spawn("open", [u], { env: ev, detached: true, stdio: "ignore" }).unref();\n    } else {\n      spawn("xdg-open", [u], { env: ev, detached: true, stdio: "ignore" }).unref();\n    }\n  } catch {}\n}';
+  r = replaceAnchor(
+    src,
+    'safe external URL opener liteOpenBrowserUrl',
+    liteOpenOld,
+    liteOpenPatched,
+    (s) => s.includes(liteOpenPatched),
+  );
+  src = r.src;
+  report.safeOpenUrlLite = r.status;
+
   // 7) Strip email URI scheme from app linkifiers and safeHref (prefiltered single pass)
   const mailScheme = ['mail', 'to:'].join('');
   let mailStripped = 0;

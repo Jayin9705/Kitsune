@@ -146,6 +146,25 @@ function verifyInputs() {
     if (mismatches > 0) fail(`vendor/renderer/integrity.json has ${mismatches} mismatches.`);
     console.log(`[build-portable] verified renderer integrity (${checked} files)`);
   }
+
+  // Verify purified Windows OAuth external URL opener invariants before packaging.
+  const vendorServerSrc = fs.readFileSync(path.join(vendorDir, 'server-main.cjs'), 'utf8');
+  if (
+    vendorServerSrc.includes('["cmd",["/c","start","",a10]]') ||
+    !vendorServerSrc.includes('Start-Process -FilePath $u')
+  ) {
+    fail('vendor/server-main.cjs is missing safe Windows URL opener patches — run "npm run purify:vendor && npm run build:server" first.');
+  }
+  const desktopAppBundle = path.join(vendorDir, 'renderer', 'assets', 'desktop-app-CxaLn7oG.js');
+  if (fs.existsSync(desktopAppBundle)) {
+    const desktopAppSrc = fs.readFileSync(desktopAppBundle, 'utf8');
+    if (
+      desktopAppSrc.includes('uz(r,n.mode==="remote",') ||
+      !desktopAppSrc.includes('uz(r,!0,u.useMemo(()=>pz(')
+    ) {
+      fail('vendor/renderer desktop-app bundle is missing local desktop shellRegister patch — run "npm run purify:vendor" first.');
+    }
+  }
 }
 
 function verifyStageClean(dir) {
@@ -248,12 +267,61 @@ async function embedExecutableResources(exePath) {
   );
 }
 
+function cleanStageDir(dir) {
+  if (!fs.existsSync(dir)) return;
+  try {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 150 });
+    return;
+  } catch (err) {
+    const code = err && typeof err === 'object' && 'code' in err ? String(err.code) : '';
+    if (code !== 'EBUSY' && code !== 'EPERM' && code !== 'EACCES' && code !== 'ENOTEMPTY') {
+      throw err;
+    }
+  }
+
+  // Fallback: remove every file and empty subdirectory inside `dir`. If any file (such as a running
+  // Kitsune.exe) is locked, fail clearly; if only an empty directory has a CWD handle, reuse it.
+  const lockedFiles = [];
+  const purge = (curr) => {
+    for (const entry of fs.readdirSync(curr, { withFileTypes: true })) {
+      const full = path.join(curr, entry.name);
+      if (entry.isDirectory()) {
+        purge(full);
+        try {
+          fs.rmdirSync(full);
+        } catch (err) {
+          const code = err && typeof err === 'object' && 'code' in err ? String(err.code) : '';
+          if (code !== 'EBUSY' && code !== 'EPERM' && code !== 'ENOTEMPTY') throw err;
+        }
+      } else {
+        try {
+          fs.unlinkSync(full);
+        } catch (err) {
+          const code = err && typeof err === 'object' && 'code' in err ? String(err.code) : String(err);
+          lockedFiles.push(`${path.relative(dir, full)} (${code})`);
+        }
+      }
+    }
+  };
+  purge(dir);
+  if (lockedFiles.length > 0) {
+    fail(
+      `cannot replace locked file(s) in ${dir}:\n  ${lockedFiles.slice(0, 8).join('\n  ')}\nClose any running Kitsune.exe in that folder before running build:portable so the unpacked directory stays in sync with the ZIP.`,
+    );
+  }
+  try {
+    fs.rmdirSync(dir);
+  } catch {
+    /* empty directory shell held as CWD; safe to repopulate cleanly */
+  }
+}
+
 async function main() {
   const t0 = Date.now();
   verifyInputs();
 
   fs.mkdirSync(releaseDir, { recursive: true });
-  fs.rmSync(stageDir, { recursive: true, force: true });
+  cleanStageDir(stageDir);
   fs.rmSync(zipPath, { force: true });
   fs.mkdirSync(stageDir, { recursive: true });
 

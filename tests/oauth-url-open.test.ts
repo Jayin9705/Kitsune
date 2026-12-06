@@ -44,10 +44,11 @@ describe('OAuth external URL opening regression guard', () => {
     expect(canOpenExternal(`${SAMPLE_GOOGLE_OAUTH_URL}\0`)).toBe(false);
   });
 
-  it('purify-server.mjs patches nUs and fwe away from Windows cmd /c start URL truncation', () => {
+  it('purify-server.mjs patches nUs, fwe, and liteOpenBrowserUrl away from Windows cmd /c start URL truncation', () => {
     const scriptSrc = fs.readFileSync(path.join(root, 'scripts', 'purify-server.mjs'), 'utf8');
     expect(scriptSrc).toContain('safe external URL opener nUs');
     expect(scriptSrc).toContain('safe external URL opener fwe');
+    expect(scriptSrc).toContain('safe external URL opener liteOpenBrowserUrl');
     expect(scriptSrc).toContain('KITSUNE_OPEN_URL');
     expect(scriptSrc).toContain('Start-Process -FilePath $u');
 
@@ -57,8 +58,19 @@ describe('OAuth external URL opening regression guard', () => {
       expect(bundle).not.toContain('["cmd",["/c","start","",a10]]');
       expect(bundle).toContain('function nUs(a10,b10,c10){let u=typeof a10=="string"?a10["trim"]():"";');
       expect(bundle).toContain('function fwe(a10){let u=typeof a10=="string"?a10["trim"]():"";');
+      expect(bundle).toContain('function liteOpenBrowserUrl(url) {\n  const u = typeof url === "string" ? url.trim() : "";');
       expect(bundle).toContain('Start-Process -FilePath $u');
     }
+  });
+
+  it('electron main and portable packager enforce trimmed external URLs and purified openers', () => {
+    const mainSrc = fs.readFileSync(path.join(root, 'electron', 'main.ts'), 'utf8');
+    expect(mainSrc).toContain('shell.openExternal(url.trim())');
+    expect(mainSrc).not.toContain('shell.openExternal(url)');
+
+    const packagerSrc = fs.readFileSync(path.join(root, 'scripts', 'build-portable-win.mjs'), 'utf8');
+    expect(packagerSrc).toContain('["cmd",["/c","start","",a10]]');
+    expect(packagerSrc).toContain('uz(r,!0,u.useMemo(()=>pz(');
   });
 
   it('purify-renderer.mjs registers desktop shell openUrl capability in local mode too', () => {

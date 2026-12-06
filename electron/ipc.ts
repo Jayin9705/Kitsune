@@ -695,7 +695,9 @@ export function registerIpc({
   };
   handle(CH.shellOpenExternal, doOpenExternal);
   on(CH.shellOpenExternal, ((e: Electron.IpcMainEvent, url: string) => {
-    void doOpenExternal(e, url).catch(() => {});
+    void doOpenExternal(e, url).catch((err) => {
+      console.warn('[ipc] openExternal failed:', err instanceof Error ? err.message : String(err));
+    });
   }) as never);
   handle(CH.shellOpenDroppedPath, async (_e, target: unknown) => {
     const resolved = resolveAllowedOpenPath(target);

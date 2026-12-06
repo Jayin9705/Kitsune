@@ -227,7 +227,9 @@ function installWebContentsGuards(): void {
     // Only allow external link opening from the main application window, never untrusted <webview>s.
     contents.setWindowOpenHandler(({ url }) => {
       if (isMainContents() && canOpenExternal(url)) {
-        void shell.openExternal(url).catch(() => undefined);
+        void shell.openExternal(url.trim()).catch((err) => {
+          console.warn('[main] openExternal failed:', err instanceof Error ? err.message : String(err));
+        });
       }
       return { action: 'deny' };
     });
@@ -240,7 +242,11 @@ function installWebContentsGuards(): void {
       if (isMainContents()) {
         if (!isAllowedRendererUrl(url)) {
           event.preventDefault();
-          if (canOpenExternal(url)) void shell.openExternal(url).catch(() => undefined);
+          if (canOpenExternal(url)) {
+            void shell.openExternal(url.trim()).catch((err) => {
+              console.warn('[main] openExternal failed:', err instanceof Error ? err.message : String(err));
+            });
+          }
         }
         return;
       }
