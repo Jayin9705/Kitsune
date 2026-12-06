@@ -13,7 +13,8 @@
 //     dist-electron/                main.cjs + preload.cjs (without *.map)
 //     shared/agents.json            agent catalog
 //     vendor/                       single deduplicated backend (server-main.cjs + server-shim.cjs),
-//                                   purified workbench renderer/, preload.cjs, agents.json, manifests
+//                                   native/ (node-pty + ConPTY + ripgrep + launcher), optional gui/
+//                                   and UIA helper, purified workbench renderer/, preload.cjs, manifests
 //
 // User state (.kitsune-data/, accounts/, cli-tools/) is created beside Kitsune.exe on first run
 // and is NEVER included in the portable package.
@@ -99,6 +100,13 @@ function verifyInputs() {
     [path.join(vendorDir, 'agents.json'), 'Run "npm run fetch:vendor" first.'],
     [path.join(vendorDir, 'package.json'), 'Run "npm run fetch:vendor" first.'],
     [path.join(vendorDir, 'renderer', 'index.html'), 'Run "npm run fetch:vendor && npm run purify:vendor" first.'],
+    [path.join(vendorDir, 'native', 'node-pty', 'package.json'), 'Run "npm run fetch:vendor" to bundle native PTY support.'],
+    [path.join(vendorDir, 'native', 'node-pty', 'lib', 'index.js'), 'Run "npm run fetch:vendor" to bundle native PTY support.'],
+    [path.join(vendorDir, 'native', 'node-pty', 'prebuilds', 'win32-x64', 'conpty.node'), 'Run "npm run fetch:vendor" to bundle Windows ConPTY addon.'],
+    [path.join(vendorDir, 'native', 'node-pty', 'prebuilds', 'win32-x64', 'conpty_console_list.node'), 'Run "npm run fetch:vendor" to bundle Windows ConPTY console list addon.'],
+    [path.join(vendorDir, 'native', 'node-pty', 'prebuilds', 'win32-x64', 'conpty', 'conpty.dll'), 'Run "npm run fetch:vendor" to bundle conpty.dll.'],
+    [path.join(vendorDir, 'native', 'node-pty', 'prebuilds', 'win32-x64', 'conpty', 'OpenConsole.exe'), 'Run "npm run fetch:vendor" to bundle OpenConsole.exe.'],
+    [path.join(vendorDir, 'native', 'rg.exe'), 'Run "npm run fetch:vendor" to bundle ripgrep (rg.exe).'],
     [path.join(root, 'shared', 'agents.json'), 'Missing shared/agents.json.'],
     [path.join(assetsDir, 'icon.ico'), 'Missing assets/icon.ico.'],
     [path.join(assetsDir, 'icon.png'), 'Missing assets/icon.png.'],
@@ -305,6 +313,21 @@ async function main() {
     `[build-portable] staged resources/app/ ` +
       `(assets: ${assetsStats.files} files, dist: ${distStats.files} files, dist-electron: ${electronAppStats.files} files, vendor: ${vendorStats.files} files / ${fmtBytes(vendorStats.bytes)})`,
   );
+
+  // Verify essential native PTY & ripgrep binaries were staged into resources/app/vendor/native/.
+  const requiredStagedNative = [
+    'resources/app/vendor/native/node-pty/lib/index.js',
+    'resources/app/vendor/native/node-pty/prebuilds/win32-x64/conpty.node',
+    'resources/app/vendor/native/node-pty/prebuilds/win32-x64/conpty_console_list.node',
+    'resources/app/vendor/native/node-pty/prebuilds/win32-x64/conpty/conpty.dll',
+    'resources/app/vendor/native/node-pty/prebuilds/win32-x64/conpty/OpenConsole.exe',
+    'resources/app/vendor/native/rg.exe',
+  ];
+  for (const rel of requiredStagedNative) {
+    if (!fs.existsSync(path.join(stageDir, rel))) {
+      fail(`missing staged native runtime file: ${rel}`);
+    }
+  }
 
   // 3. Hygiene verification before archiving.
   const stageTotals = verifyStageClean(stageDir);

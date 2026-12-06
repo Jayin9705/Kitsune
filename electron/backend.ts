@@ -20,6 +20,7 @@ import {
   runDir,
   vendorDir,
 } from './paths';
+import { buildNativeRuntimeEnv } from './native-env';
 import type { ServerInfo } from '../shared/types';
 
 export interface BackendOpcodes {
@@ -300,8 +301,16 @@ export class Backend extends EventEmitter {
 
       const localWebDist = path.join(projectRoot, 'resources', 'web');
       const webDist = process.env.JAY_WEB_DIST?.trim() || (fs.existsSync(localWebDist) ? localWebDist : '');
+      const nativeEnv = buildNativeRuntimeEnv({
+        entry,
+        searchRoots: [vendorDir, resourcesRoot],
+        runDir: runDir(),
+        execPath: process.execPath,
+        baseEnv: process.env,
+      });
       const env: NodeJS.ProcessEnv = {
         ...process.env,
+        ...nativeEnv,
         ELECTRON_RUN_AS_NODE: '1',
         JAY_HOME: homeDir(),
         JAY_CONFIG: configFile(),

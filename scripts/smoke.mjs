@@ -10,9 +10,17 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const distShimEntry = path.join(root, 'dist-server', 'server-shim.cjs');
 const distServerEntry = path.join(root, 'dist-server', 'server-main.cjs');
+const vendorShimEntry = path.join(root, 'vendor', 'server-shim.cjs');
 const vendorServerEntry = path.join(root, 'vendor', 'server-main.cjs');
-const backendEntry = fs.existsSync(distServerEntry) ? distServerEntry : vendorServerEntry;
+const backendEntry =
+  [distShimEntry, distServerEntry, vendorShimEntry, vendorServerEntry].find((p) => fs.existsSync(p)) ??
+  vendorServerEntry;
+const nativeDir = path.join(path.dirname(backendEntry), 'native');
+const nodePath = fs.existsSync(nativeDir)
+  ? [nativeDir, process.env.NODE_PATH].filter(Boolean).join(path.delimiter)
+  : process.env.NODE_PATH;
 const home = path.join(root, '.kitsune-data', 'home');
 const runDir = path.join(home, 'run');
 
@@ -55,6 +63,7 @@ const child = spawn(process.execPath, [backendEntry, 'serve', '--port', String(p
     JAY_SPACE_API_PORT: '0',
     JAYCHANNEL_REMOTE: '0',
     NO_COLOR: '1',
+    ...(nodePath ? { NODE_PATH: nodePath } : {}),
   },
   stdio: ['ignore', 'pipe', 'pipe'],
   windowsHide: true,

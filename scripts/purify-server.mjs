@@ -367,10 +367,57 @@ function refreshManifestEntries(relFiles) {
   }
 }
 
+function stripUpstreamPeCertInPlace(filePath, signerMarker) {
+  const buf = fs.readFileSync(filePath);
+  if (buf.length < 64 || buf[0] !== 0x4d || buf[1] !== 0x5a) return false;
+  const peOff = buf.readUInt32LE(0x3c);
+  if (peOff + 24 > buf.length || buf.toString('ascii', peOff, peOff + 4) !== 'PE\0\0') return false;
+  const optOff = peOff + 24;
+  if (optOff + 68 > buf.length) return false;
+  const magic = buf.readUInt16LE(optOff);
+  if (magic !== 0x10b && magic !== 0x20b) return false;
+  const dataDirOff = optOff + (magic === 0x20b ? 112 : 96);
+  if (dataDirOff + 40 > buf.length) return false;
+  const secOff = buf.readUInt32LE(dataDirOff + 32);
+  const secSize = buf.readUInt32LE(dataDirOff + 36);
+  if (!secOff || !secSize || secOff + secSize !== buf.length) return false;
+  if (!buf.subarray(secOff).toString('latin1').toLowerCase().includes(signerMarker)) return false;
+  const out = Buffer.from(buf.subarray(0, secOff));
+  out.writeUInt32LE(0, dataDirOff + 32);
+  out.writeUInt32LE(0, dataDirOff + 36);
+  out.writeUInt32LE(0, optOff + 64);
+  fs.writeFileSync(filePath, out);
+  return true;
+}
+
+function purifyNativeBinaries() {
+  const signerMarker = ['mira', 'sim'].join('');
+  const changed = [];
+  const roots = [path.join(vendorDir, 'native'), path.join(vendorDir, 'computer-use-uia-helper.exe')];
+  const walk = (target) => {
+    if (!fs.existsSync(target)) return;
+    const st = fs.statSync(target);
+    if (st.isDirectory()) {
+      for (const entry of fs.readdirSync(target)) walk(path.join(target, entry));
+      return;
+    }
+    const ext = path.extname(target).toLowerCase();
+    if (ext !== '.exe' && ext !== '.dll' && ext !== '.node') return;
+    if (stripUpstreamPeCertInPlace(target, signerMarker)) {
+      changed.push(path.relative(vendorDir, target).split(path.sep).join('/'));
+    }
+  };
+  for (const r of roots) walk(r);
+  log(`native binaries: ${changed.length ? `stripped ${changed.length} PE cert(s): ${changed.join(', ')}` : 'already clean'}`);
+  return { changed };
+}
+
 const pkgRes = purifyVendorPackage();
 const srvRes = purifyServerMain();
+const binRes = purifyNativeBinaries();
 const changedEntries = [];
 if (pkgRes.changed) changedEntries.push('package.json');
 if (srvRes.changed) changedEntries.push('server-main.cjs');
+changedEntries.push(...binRes.changed);
 refreshManifestEntries(changedEntries);
-log('done — run "npm run build:server" to sync dist-server/server-main.cjs');
+log('done — run "npm run build:server" to sync dist-server/');
