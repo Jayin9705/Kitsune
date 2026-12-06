@@ -218,6 +218,7 @@ export function isWebviewRequestAllowed(raw: unknown): boolean {
  */
 export function canOpenExternal(raw: unknown): boolean {
   if (typeof raw !== 'string') return false;
+  if (/[\r\n\0]/.test(raw)) return false;
   const trimmed = fastTrim(raw);
   if (!trimmed) return false;
 

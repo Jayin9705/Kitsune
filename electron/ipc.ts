@@ -690,7 +690,7 @@ export function registerIpc({
   // ------------------------------------------------------------------ shell / dialogs
   const doOpenExternal = async (_e: Electron.IpcMainEvent | IpcMainInvokeEvent, url: string) => {
     if (!canOpenExternal(url)) return false;
-    await shell.openExternal(url);
+    await shell.openExternal(url.trim());
     return true;
   };
   handle(CH.shellOpenExternal, doOpenExternal);

@@ -507,6 +507,16 @@ editFile('assets/desktop-app-CxaLn7oG.js', (s, f) => {
     already: 'u.useEffect(()=>{return;if(!(!e||!n))return jM(',
   });
 
+  // Register desktop shell openUrl capability in local mode too so backend openExternal
+  // frames route directly to Electron's native shell.openExternal (Win32 ShellExecuteExW)
+  // instead of falling back to a subprocess URL opener.
+  s = patchOnce(s, f, {
+    label: 'enable uz desktop shellRegister openUrl in local mode',
+    find: 'fz(r,n.mode==="remote"),uz(r,n.mode==="remote",u.useMemo(()=>pz(',
+    replace: 'fz(r,n.mode==="remote"),uz(r,!0,u.useMemo(()=>pz(',
+    already: 'fz(r,n.mode==="remote"),uz(r,!0,u.useMemo(()=>pz(',
+  });
+
   return s;
 });
 

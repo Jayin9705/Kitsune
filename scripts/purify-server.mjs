@@ -220,6 +220,43 @@ function purifyServerMain() {
   src = r.src;
   report.rentalRelease = r.status;
 
+  // 6c) Replace Windows `cmd /c start "" <url>` in nUs and fwe with PowerShell Start-Process
+  //     reading the URL from an env var (KITSUNE_OPEN_URL). On Windows, Node's spawn passes
+  //     space-free URLs unquoted to cmd.exe, which splits at the first `&` and drops OAuth
+  //     query parameters such as `&client_id=...&response_type=code&state=...` (causing
+  //     Google 400 invalid_request: Required parameter is missing: response_type) while also
+  //     exposing shell metacharacters. Passing via env avoids all shell parsing and clears
+  //     the env var before launching the browser.
+  const psOpenCmd =
+    '$u=$env:KITSUNE_OPEN_URL;Remove-Item Env:KITSUNE_OPEN_URL -ErrorAction SilentlyContinue;if($u){Start-Process -FilePath $u}';
+  const nUsPatched =
+    'function nUs(a10,b10,c10){let u=typeof a10=="string"?a10["trim"]():"";if(!u||/[\\r\\n\\0]/["test"](u)||!/^(?:https?|vscode):\\/\\//i["test"](u))return;if(process["env"]["JAY_TEST_NO_OPEN"]==="1")return;let d10,f10,ev=tTt();if(process["platform"]==="darwin"){d10="open",f10=[u]}else if(process["platform"]==="win32"){let p0=(process["env"]["SystemRoot"]||"C:\\\\Windows")+"\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe";d10=eUs["default"]["existsSync"](p0)?p0:"powershell.exe",f10=["-NoProfile","-NonInteractive","-WindowStyle","Hidden","-Command",' +
+    JSON.stringify(psOpenCmd) +
+    '],ev={...ev,"KITSUNE_OPEN_URL":u}}else{d10="xdg-open",f10=[u]}try{let g4=(0,H2n["spawn"])(d10,f10,{"stdio":"ignore","detached":true,"env":ev,"windowsHide":true});g4["on"]("error",h10=>c10("could not open the "+b10+": "+h10["message"])),g4["unref"]()}catch(h10){c10("could not open the "+b10+": "+h10["message"])}}';
+  r = replaceAnchor(
+    src,
+    'safe external URL opener nUs',
+    'function nUs(a10,b10,c10){let[d10,f10]=process["platform"]==="darwin"?["open",[a10]]:process["platform"]==="win32"?["cmd",["/c","start","",a10]]:["xdg-open",[a10]];try{let g4=(0,H2n["spawn"])(d10,f10,{"stdio":"ignore","detached":true,"env":tTt(),"windowsHide":true});g4["on"]("error",h10=>c10("could not open the "+b10+": "+h10["message"])),g4["unref"]()}catch(h10){c10("could not open the "+b10+": "+h10["message"])}}',
+    nUsPatched,
+    (s) => s.includes(nUsPatched),
+  );
+  src = r.src;
+  report.safeOpenUrlNUs = r.status;
+
+  const fwePatched =
+    'function fwe(a10){let u=typeof a10=="string"?a10["trim"]():"";if(!u||/[\\r\\n\\0]/["test"](u)||!/^https?:\\/\\//i["test"](u))return;if(process["env"]["JAY_TEST_NO_OPEN"]==="1")return;let b10,c10,ev={...process["env"]};delete ev["ELECTRON_RUN_AS_NODE"];if(process["platform"]==="darwin"){b10="open",c10=[u]}else if(process["platform"]==="win32"){let p0=(process["env"]["SystemRoot"]||"C:\\\\Windows")+"\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe";b10=require("node:fs")["existsSync"](p0)?p0:"powershell.exe",c10=["-NoProfile","-NonInteractive","-WindowStyle","Hidden","-Command",' +
+    JSON.stringify(psOpenCmd) +
+    '],ev={...ev,"KITSUNE_OPEN_URL":u}}else{b10="xdg-open",c10=[u]}try{let d10=(0,ygs["spawn"])(b10,c10,{"stdio":"ignore","detached":true,"env":ev,"windowsHide":true});d10["on"]("error",()=>{}),d10["unref"]()}catch{}}';
+  r = replaceAnchor(
+    src,
+    'safe external URL opener fwe',
+    'function fwe(a10){let[b10,c10]=process["platform"]==="darwin"?["open",[a10]]:process["platform"]==="win32"?["cmd",["/c","start","",a10]]:["xdg-open",[a10]];try{let d10=(0,ygs["spawn"])(b10,c10,{"stdio":"ignore","detached":true,"windowsHide":true});d10["on"]("error",()=>{}),d10["unref"]()}catch{}}',
+    fwePatched,
+    (s) => s.includes(fwePatched),
+  );
+  src = r.src;
+  report.safeOpenUrlFwe = r.status;
+
   // 7) Strip email URI scheme from app linkifiers and safeHref (prefiltered single pass)
   const mailScheme = ['mail', 'to:'].join('');
   let mailStripped = 0;
