@@ -1,0 +1,49 @@
+{
+  "name": "kitsune-rebuilt",
+  "version": "0.0.867",
+  "private": true,
+  "author": "jay",
+  "description": "Local-first open-source multi-agent AI desktop workbench (Electron + React + TypeScript).",
+  "license": "MIT",
+  "main": "dist-electron/main.cjs",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "fetch:vendor": "node scripts/fetch-vendor.mjs",
+    "purify:server": "node scripts/purify-server.mjs",
+    "purify:renderer": "node scripts/purify-renderer.mjs",
+    "patch:ui": "node scripts/patch-ui.mjs",
+    "purify:vendor": "npm run purify:server && npm run purify:renderer && npm run patch:ui",
+    "dev": "node scripts/dev.mjs",
+    "build": "npm run build:renderer && npm run build:electron && npm run build:server",
+    "build:renderer": "vite build",
+    "build:electron": "node scripts/build-electron.mjs",
+    "build:server": "node scripts/build-server.mjs",
+    "build:portable": "node scripts/build-portable-win.mjs",
+    "start": "electron .",
+    "start:original": "cross-env KITSUNE_UI=original electron .",
+    "smoke": "node scripts/smoke.mjs",
+    "smoke:ui": "cross-env KITSUNE_SMOKE=1 electron .",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.node.json --noEmit",
+    "test": "vitest run",
+    "clean": "node -e \"for (const p of ['dist','dist-electron','dist-server']) require('node:fs').rmSync(p,{recursive:true,force:true})\""
+  },
+  "dependencies": {
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "@types/react": "^18.3.17",
+    "@types/react-dom": "^18.3.5",
+    "@vitejs/plugin-react": "^4.3.4",
+    "cross-env": "^7.0.3",
+    "electron": "45.4.1",
+    "esbuild": "^0.24.2",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.7",
+    "vitest": "^2.1.8"
+  }
+}

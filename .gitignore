@@ -1,0 +1,27 @@
+# Dependencies
+node_modules/
+
+# Build & release outputs
+dist/
+dist-electron/
+dist-server/
+release/
+
+# Local runtime state, accounts, CLI tools & bundles (NEVER commit)
+.kitsune-data/
+accounts/
+cli-tools/
+vendor/
+*.key
+*.token
+.env
+.env.*
+
+# Smoke screenshots & logs
+smoke-window-*.png
+smoke-window*.png
+*.log
+
+# OS metadata
+.DS_Store
+Thumbs.db

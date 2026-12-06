@@ -1,0 +1,250 @@
+{
+  "generatedAt": "2026-12-05T16:22:42.746Z",
+  "source": "local agent catalog",
+  "count": 15,
+  "agents": [
+    {
+      "id": "claude",
+      "label": "Claude Code",
+      "kind": "cli",
+      "bin": "claude",
+      "binEnv": "JAY_CLAUDE_BIN",
+      "npmPackage": "@anthropic-ai/claude-code",
+      "upstreamBaseURL": "https://api.anthropic.com",
+      "baseUrlEnv": "ANTHROPIC_BASE_URL",
+      "authTokenEnv": "ANTHROPIC_AUTH_TOKEN",
+      "protocol": "stream-json",
+      "install": {
+        "mirrorLayout": "claude-native",
+        "vendorScript": "https://claude.ai/install.sh",
+        "vendorScriptWin": "https://claude.ai/install.ps1"
+      },
+      "selfUpdateArgs": [
+        "update"
+      ],
+      "statusSurface": {
+        "chainFrom": "claude-settings"
+      }
+    },
+    {
+      "id": "claude-science",
+      "label": "Claude Science",
+      "kind": "cli",
+      "bin": "claude-science",
+      "binEnv": "JAY_CLAUDE_SCIENCE_BIN",
+      "upstreamBaseURL": "https://api.anthropic.com",
+      "baseUrlEnv": "ANTHROPIC_BASE_URL",
+      "protocol": "serve",
+      "defaultArgs": [
+        "serve"
+      ]
+    },
+    {
+      "id": "codex",
+      "label": "Codex",
+      "kind": "cli",
+      "bin": "codex",
+      "binEnv": "JAY_CODEX_BIN",
+      "npmPackage": "@openai/codex",
+      "protocol": "JSON-RPC (app-server)",
+      "install": {
+        "releaseAsset": {
+          "darwin-arm64": "https://github.com/openai/codex/releases/latest/download/codex-aarch64-apple-darwin.tar.gz",
+          "darwin-x64": "https://github.com/openai/codex/releases/latest/download/codex-x86_64-apple-darwin.tar.gz"
+        },
+        "releaseCompanions": {
+          "codex-code-mode-host": {
+            "darwin-arm64": "https://github.com/openai/codex/releases/latest/download/codex-code-mode-host-aarch64-apple-darwin.tar.gz",
+            "darwin-x64": "https://github.com/openai/codex/releases/latest/download/codex-code-mode-host-x86_64-apple-darwin.tar.gz"
+          }
+        },
+        "approxBytes": {
+          "darwin-arm64": 125179385,
+          "darwin-x64": 126909788
+        }
+      },
+      "selfUpdateArgs": [
+        "update"
+      ],
+      "statusSurface": {
+        "titleOffArgs": [
+          "-c",
+          "tui.terminal_title=[]"
+        ]
+      },
+      "minVersion": "0.146.0"
+    },
+    {
+      "id": "dsh",
+      "label": "DSH",
+      "kind": "cli",
+      "bin": "dsh",
+      "binEnv": "JAY_DSH_BIN",
+      "npmPackage": "@deepseek-ai/dsh",
+      "upstreamBaseURL": "https://api.deepseek.com/anthropic",
+      "baseUrlEnv": "DEEPSEEK_BASE_URL",
+      "authTokenEnv": "DEEPSEEK_API_KEY",
+      "protocol": "CLI (web)",
+      "install": {},
+      "statusSurface": {
+        "titleOffArgs": []
+      },
+      "defaultArgs": [
+        "web"
+      ],
+      "minVersion": "0.1.7-alpha.1"
+    },
+    {
+      "id": "pi",
+      "label": "Pi",
+      "kind": "cli",
+      "bin": "pi",
+      "binEnv": "JAY_PI_BIN",
+      "npmPackage": "@earendil-works/pi-coding-agent",
+      "baseUrlEnv": "JAY_PI_GATEWAY_URL",
+      "authTokenEnv": "JAY_PI_GATEWAY_KEY",
+      "protocol": "CLI",
+      "install": {},
+      "selfUpdateArgs": [
+        "update",
+        "self"
+      ],
+      "statusSurface": {
+        "statusLineEnv": "JAY_PI_STATUS_LINE"
+      }
+    },
+    {
+      "id": "antigravity",
+      "label": "Antigravity",
+      "kind": "cli",
+      "bin": "agy",
+      "binEnv": "JAY_ANTIGRAVITY_BIN",
+      "protocol": "ACP",
+      "install": {
+        "vendorScript": "https://antigravity.google/cli/install.sh",
+        "vendorScriptWin": "https://antigravity.google/cli/install.ps1",
+        "vendorScriptSkipsExisting": true
+      },
+      "selfUpdateArgs": [
+        "update"
+      ]
+    },
+    {
+      "id": "kimi",
+      "label": "Kimi Code",
+      "kind": "cli",
+      "bin": "kimi",
+      "binEnv": "JAY_KIMI_BIN",
+      "npmPackage": "@moonshot-ai/kimi-code",
+      "protocol": "ACP",
+      "install": {
+        "vendorScript": "https://code.kimi.com/kimi-code/install.sh",
+        "vendorScriptWin": "https://code.kimi.com/kimi-code/install.ps1"
+      },
+      "selfUpdateArgs": [
+        "upgrade"
+      ]
+    },
+    {
+      "id": "gemini",
+      "label": "Gemini CLI",
+      "kind": "cli",
+      "bin": "gemini",
+      "binEnv": "JAY_GEMINI_BIN",
+      "npmPackage": "@google/gemini-cli",
+      "upstreamBaseURL": "https://cloudcode-pa.googleapis.com",
+      "baseUrlEnv": "CODE_ASSIST_ENDPOINT",
+      "protocol": "unknown",
+      "install": {}
+    },
+    {
+      "id": "qwen",
+      "label": "Qwen Code",
+      "kind": "cli",
+      "bin": "qwen",
+      "binEnv": "JAY_QWEN_BIN",
+      "npmPackage": "@qwen-code/qwen-code",
+      "upstreamBaseURL": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "baseUrlEnv": "OPENAI_BASE_URL",
+      "authTokenEnv": "OPENAI_API_KEY",
+      "protocol": "ACP",
+      "install": {}
+    },
+    {
+      "id": "grok",
+      "label": "Grok Build",
+      "kind": "cli",
+      "bin": "grok",
+      "binEnv": "JAY_GROK_BIN",
+      "npmPackage": "@xai-official/grok",
+      "protocol": "ACP",
+      "install": {
+        "vendorScript": "https://x.ai/cli/install.sh",
+        "vendorScriptWin": "https://x.ai/cli/install.ps1"
+      },
+      "selfUpdateArgs": [
+        "update"
+      ]
+    },
+    {
+      "id": "opencode",
+      "label": "OpenCode",
+      "kind": "cli",
+      "bin": "opencode",
+      "binEnv": "JAY_OPENCODE_BIN",
+      "npmPackage": "opencode-ai",
+      "baseUrlEnv": "JAY_OPENCODE_GATEWAY_URL",
+      "authTokenEnv": "JAY_OPENCODE_GATEWAY_KEY",
+      "protocol": "ACP",
+      "install": {
+        "vendorScript": "https://opencode.ai/install"
+      },
+      "selfUpdateArgs": [
+        "upgrade"
+      ]
+    },
+    {
+      "id": "zcode",
+      "label": "ZCode CLI",
+      "kind": "cli",
+      "bin": "zcode",
+      "binEnv": "JAY_ZCODE_BIN",
+      "npmPackage": "zcode-app-cli",
+      "upstreamBaseURL": "https://api.z.ai/api/anthropic",
+      "baseUrlEnv": "ZCODE_MODEL_BASE_URL",
+      "authTokenEnv": "ZCODE_API_KEY",
+      "protocol": "ACP + JSON-RPC",
+      "install": {}
+    },
+    {
+      "id": "codebuddy",
+      "label": "CodeBuddy Code",
+      "kind": "cli",
+      "bin": "codebuddy",
+      "binEnv": "JAY_CODEBUDDY_BIN",
+      "npmPackage": "@tencent-ai/codebuddy-code",
+      "protocol": "ACP",
+      "install": {},
+      "selfUpdateArgs": [
+        "update"
+      ]
+    },
+    {
+      "id": "vibe",
+      "label": "Vibe",
+      "kind": "cli",
+      "bin": "vibe",
+      "binEnv": "JAY_VIBE_BIN",
+      "protocol": "ACP",
+      "note": "account files live in accounts\\vibe\\<id>\\.vibe\\.env (MISTRAL_API_KEY)"
+    },
+    {
+      "id": "gui",
+      "label": "GUI",
+      "kind": "cli",
+      "bin": "jay-cu",
+      "binEnv": "JAY_GUI_BIN",
+      "protocol": "MCP (stdio)"
+    }
+  ]
+}

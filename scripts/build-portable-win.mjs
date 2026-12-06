@@ -1,0 +1,287 @@
+// Packages a standalone Windows x64 portable distribution into:
+//   release/Kitsune-win-x64-portable/Kitsune.exe
+//   release/Kitsune-v<version>-win-x64-portable.zip
+//
+// Layout inside release/Kitsune-win-x64-portable/:
+//   Kitsune.exe                     Electron runtime renamed from electron.exe
+//   *.dll, *.pak, *.dat, locales/   Chromium + Electron runtime files
+//   LICENSE, LICENSE.electron.txt   MIT licenses
+//   resources/app/
+//     package.json                  minimal runtime manifest
+//     dist/                         lightweight dashboard build (without *.map)
+//     dist-electron/                main.cjs + preload.cjs (without *.map)
+//     shared/agents.json            agent catalog
+//     vendor/                       single deduplicated backend (server-main.cjs + server-shim.cjs),
+//                                   purified workbench renderer/, preload.cjs, agents.json, manifests
+//
+// User state (.kitsune-data/, accounts/, cli-tools/) is created beside Kitsune.exe on first run
+// and is NEVER included in the portable package.
+import { spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const pkgPath = path.join(root, 'package.json');
+const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+
+const version = String(pkg.version || '0.0.0');
+const stageName = 'Kitsune-win-x64-portable';
+const releaseDir = path.join(root, 'release');
+const stageDir = path.join(releaseDir, stageName);
+const appDir = path.join(stageDir, 'resources', 'app');
+const zipName = `Kitsune-v${version}-win-x64-portable.zip`;
+const zipPath = path.join(releaseDir, zipName);
+
+const electronDistDir = path.join(root, 'node_modules', 'electron', 'dist');
+const distDir = path.join(root, 'dist');
+const distElectronDir = path.join(root, 'dist-electron');
+const distServerDir = path.join(root, 'dist-server');
+const vendorDir = path.join(root, 'vendor');
+
+function fail(msg) {
+  console.error(`[build-portable] ERROR: ${msg}`);
+  process.exit(1);
+}
+
+function sha256File(filePath) {
+  const hash = crypto.createHash('sha256');
+  hash.update(fs.readFileSync(filePath));
+  return hash.digest('hex');
+}
+
+function fmtBytes(bytes) {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${bytes} B`;
+}
+
+function copyTree(src, dst, filterFn = () => true) {
+  let files = 0;
+  let bytes = 0;
+  const walk = (from, to) => {
+    const stat = fs.lstatSync(from);
+    if (stat.isDirectory()) {
+      fs.mkdirSync(to, { recursive: true });
+      for (const entry of fs.readdirSync(from)) {
+        const nextFrom = path.join(from, entry);
+        const rel = path.relative(src, nextFrom).replace(/\\/g, '/');
+        if (!filterFn(rel, nextFrom)) continue;
+        walk(nextFrom, path.join(to, entry));
+      }
+      return;
+    }
+    fs.mkdirSync(path.dirname(to), { recursive: true });
+    fs.copyFileSync(from, to);
+    files += 1;
+    bytes += stat.size;
+  };
+  walk(src, dst);
+  return { files, bytes };
+}
+
+function verifyInputs() {
+  const requiredFiles = [
+    [path.join(electronDistDir, 'electron.exe'), 'Run "npm install" to restore Electron runtime.'],
+    [path.join(distDir, 'index.html'), 'Run "npm run build:renderer" first.'],
+    [path.join(distElectronDir, 'main.cjs'), 'Run "npm run build:electron" first.'],
+    [path.join(distElectronDir, 'preload.cjs'), 'Run "npm run build:electron" first.'],
+    [path.join(vendorDir, 'server-main.cjs'), 'Run "npm run fetch:vendor && npm run purify:vendor" first.'],
+    [path.join(vendorDir, 'server-shim.cjs'), 'Run "npm run fetch:vendor" first.'],
+    [path.join(vendorDir, 'preload.cjs'), 'Run "npm run fetch:vendor" first.'],
+    [path.join(vendorDir, 'agents.json'), 'Run "npm run fetch:vendor" first.'],
+    [path.join(vendorDir, 'package.json'), 'Run "npm run fetch:vendor" first.'],
+    [path.join(vendorDir, 'renderer', 'index.html'), 'Run "npm run fetch:vendor && npm run purify:vendor" first.'],
+    [path.join(root, 'shared', 'agents.json'), 'Missing shared/agents.json.'],
+    [path.join(root, 'LICENSE'), 'Missing LICENSE.'],
+  ];
+  for (const [file, hint] of requiredFiles) {
+    if (!fs.existsSync(file)) fail(`missing ${path.relative(root, file)} — ${hint}`);
+  }
+
+  // Ensure vendor/server-main.cjs and dist-server/server-main.cjs (if built) are in sync.
+  const distServerMain = path.join(distServerDir, 'server-main.cjs');
+  if (fs.existsSync(distServerMain)) {
+    const a = sha256File(path.join(vendorDir, 'server-main.cjs'));
+    const b = sha256File(distServerMain);
+    if (a !== b) {
+      fail('vendor/server-main.cjs and dist-server/server-main.cjs differ — run "npm run build:server" first.');
+    }
+  }
+
+  // Verify purified renderer integrity manifest before packaging.
+  const integrityPath = path.join(vendorDir, 'renderer', 'integrity.json');
+  if (fs.existsSync(integrityPath)) {
+    const manifest = JSON.parse(fs.readFileSync(integrityPath, 'utf8'));
+    const entries = manifest.files && typeof manifest.files === 'object' ? manifest.files : manifest;
+    let checked = 0;
+    let mismatches = 0;
+    for (const [rel, meta] of Object.entries(entries)) {
+      if (!meta || typeof meta !== 'object' || typeof meta.sha256 !== 'string') continue;
+      const target = path.join(vendorDir, 'renderer', rel);
+      if (!fs.existsSync(target) || sha256File(target) !== meta.sha256) {
+        console.error(`[build-portable] integrity mismatch: vendor/renderer/${rel}`);
+        mismatches += 1;
+      }
+      checked += 1;
+    }
+    if (mismatches > 0) fail(`vendor/renderer/integrity.json has ${mismatches} mismatches.`);
+    console.log(`[build-portable] verified renderer integrity (${checked} files)`);
+  }
+}
+
+function verifyStageClean(dir) {
+  const forbiddenDirs = new Set([
+    '.kitsune-data',
+    'accounts',
+    'cli-tools',
+    'node_modules',
+    'tests',
+    '.git',
+  ]);
+  const forbiddenNames = new Set([
+    'default_app.asar',
+    'electron.exe',
+    '.env',
+  ]);
+  const leaks = [];
+  let totalFiles = 0;
+  let totalBytes = 0;
+
+  const walk = (curr) => {
+    for (const entry of fs.readdirSync(curr, { withFileTypes: true })) {
+      const full = path.join(curr, entry.name);
+      const rel = path.relative(dir, full).replace(/\\/g, '/');
+      const lower = entry.name.toLowerCase();
+      if (entry.isDirectory()) {
+        if (forbiddenDirs.has(lower)) {
+          leaks.push(rel);
+          continue;
+        }
+        walk(full);
+        continue;
+      }
+      totalFiles += 1;
+      totalBytes += fs.statSync(full).size;
+      if (
+        forbiddenNames.has(lower) ||
+        lower.startsWith('.env.') ||
+        lower.startsWith('smoke-window') ||
+        lower.endsWith('.key') ||
+        lower.endsWith('.token') ||
+        lower.endsWith('.log')
+      ) {
+        leaks.push(rel);
+      }
+    }
+  };
+  walk(dir);
+
+  if (leaks.length > 0) {
+    fail(`forbidden files found in staged package:\n  ${leaks.join('\n  ')}`);
+  }
+  return { totalFiles, totalBytes };
+}
+
+function compressPortableZip(sourceDir, destinationZip) {
+  if (process.platform !== 'win32') {
+    fail('build-portable-win.mjs must be run on Windows to create the Windows portable ZIP.');
+  }
+  const psScript = [
+    "$ErrorActionPreference = 'Stop'",
+    'Add-Type -AssemblyName System.IO.Compression.FileSystem',
+    `if (Test-Path -LiteralPath '${destinationZip.replace(/'/g, "''")}') { Remove-Item -LiteralPath '${destinationZip.replace(/'/g, "''")}' -Force }`,
+    `[System.IO.Compression.ZipFile]::CreateFromDirectory('${sourceDir.replace(/'/g, "''")}', '${destinationZip.replace(/'/g, "''")}', [System.IO.Compression.CompressionLevel]::Optimal, $true)`,
+  ].join('; ');
+
+  const res = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript], {
+    stdio: 'inherit',
+  });
+  if (res.status !== 0) {
+    fail(`ZIP compression failed with exit code ${res.status}`);
+  }
+}
+
+function main() {
+  const t0 = Date.now();
+  verifyInputs();
+
+  fs.mkdirSync(releaseDir, { recursive: true });
+  fs.rmSync(stageDir, { recursive: true, force: true });
+  fs.rmSync(zipPath, { force: true });
+  fs.mkdirSync(stageDir, { recursive: true });
+
+  // 1. Copy Electron Windows runtime (excluding resources/default_app.asar) and rename electron.exe -> Kitsune.exe.
+  const runtimeStats = copyTree(electronDistDir, stageDir, (rel) => {
+    const lower = rel.toLowerCase();
+    if (lower === 'resources/default_app.asar') return false;
+    return true;
+  });
+  fs.renameSync(path.join(stageDir, 'electron.exe'), path.join(stageDir, 'Kitsune.exe'));
+
+  // Preserve Electron's own license alongside Kitsune's MIT LICENSE.
+  const electronLicense = path.join(stageDir, 'LICENSE');
+  if (fs.existsSync(electronLicense)) {
+    fs.renameSync(electronLicense, path.join(stageDir, 'LICENSE.electron.txt'));
+  }
+  fs.copyFileSync(path.join(root, 'LICENSE'), path.join(stageDir, 'LICENSE'));
+  console.log(`[build-portable] staged Electron runtime (${runtimeStats.files} files, ${fmtBytes(runtimeStats.bytes)})`);
+
+  // 2. Stage minimal resources/app/ payload.
+  fs.mkdirSync(appDir, { recursive: true });
+  const runtimePkg = {
+    name: 'kitsune',
+    productName: 'Kitsune',
+    version,
+    private: true,
+    author: pkg.author || 'jay',
+    description: pkg.description || 'Local-first open-source multi-agent AI desktop workbench.',
+    license: pkg.license || 'MIT',
+    main: 'dist-electron/main.cjs',
+    type: 'module',
+  };
+  fs.writeFileSync(path.join(appDir, 'package.json'), JSON.stringify(runtimePkg, null, 2) + '\n', 'utf8');
+
+  const noMaps = (rel) => !rel.toLowerCase().endsWith('.map');
+  const distStats = copyTree(distDir, path.join(appDir, 'dist'), noMaps);
+  const electronAppStats = copyTree(distElectronDir, path.join(appDir, 'dist-electron'), noMaps);
+
+  fs.mkdirSync(path.join(appDir, 'shared'), { recursive: true });
+  fs.copyFileSync(path.join(root, 'shared', 'agents.json'), path.join(appDir, 'shared', 'agents.json'));
+
+  // Keep a single deduplicated backend copy under resources/app/vendor/ (server-main.cjs + server-shim.cjs).
+  // electron/backend.ts automatically resolves vendor/server-shim.cjs when dist-server/ is omitted,
+  // while electron/agents.ts vendorInfo() and vendor/manifest.json both expect vendor/server-main.cjs.
+  // This saves ~18 MB uncompressed without breaking any runtime or UI diagnostics.
+  const vendorStats = copyTree(vendorDir, path.join(appDir, 'vendor'), (rel) => {
+    const lower = rel.toLowerCase();
+    if (lower.endsWith('.map') || lower.endsWith('.log')) return false;
+    return true;
+  });
+
+  console.log(
+    `[build-portable] staged resources/app/ ` +
+      `(dist: ${distStats.files} files, dist-electron: ${electronAppStats.files} files, vendor: ${vendorStats.files} files / ${fmtBytes(vendorStats.bytes)})`,
+  );
+
+  // 3. Hygiene verification before archiving.
+  const stageTotals = verifyStageClean(stageDir);
+  console.log(
+    `[build-portable] verified clean stage: ${stageTotals.totalFiles} files, ${fmtBytes(stageTotals.totalBytes)} uncompressed`,
+  );
+
+  // 4. Compress to release/Kitsune-v<version>-win-x64-portable.zip.
+  console.log(`[build-portable] compressing ${zipName} ...`);
+  compressPortableZip(stageDir, zipPath);
+
+  const zipStat = fs.statSync(zipPath);
+  const zipHash = sha256File(zipPath);
+  const elapsedSec = ((Date.now() - t0) / 1000).toFixed(1);
+  console.log(`[build-portable] ready: ${zipPath}`);
+  console.log(`[build-portable] size: ${fmtBytes(zipStat.size)} (${zipStat.size} bytes)`);
+  console.log(`[build-portable] sha256: ${zipHash}`);
+  console.log(`[build-portable] completed in ${elapsedSec}s`);
+}
+
+main();

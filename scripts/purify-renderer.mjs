@@ -1,0 +1,1094 @@
+// Reproducible, idempotent purification script for vendor/renderer/**.
+// Strips cloud spaces, leaderboard, inbox chrome, purchase/billing/Plus/redeem/campaign UI,
+// remote content/docs fetches, external brand domains/emails, and updates integrity.json.
+//
+// Usage: node scripts/purify-renderer.mjs
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const rendererDir = path.join(root, 'vendor', 'renderer');
+const assetsDir = path.join(rendererDir, 'assets');
+
+const stats = { filesChanged: 0, patchesApplied: 0, patchesAlready: 0 };
+
+function patchOnce(src, file, { label, find, replace, already }) {
+  const isReg = find instanceof RegExp;
+  const matched = isReg ? find.test(src) : src.includes(find);
+  if (isReg) find.lastIndex = 0;
+
+  if (matched) {
+    const next = isReg ? src.replace(find, replace) : src.replace(find, replace);
+    if (next !== src) {
+      stats.patchesApplied += 1;
+      return next;
+    }
+    stats.patchesAlready += 1;
+    return src;
+  }
+
+  const ok =
+    typeof already === 'function'
+      ? already(src)
+      : already instanceof RegExp
+        ? already.test(src)
+        : typeof already === 'string'
+          ? src.includes(already)
+          : false;
+  if (ok) {
+    stats.patchesAlready += 1;
+    return src;
+  }
+  throw new Error(`[purify-renderer] Anchor not found in ${file} (${label})`);
+}
+
+function findBalancedEnd(str, openIdx, openCh, closeCh) {
+  let depth = 0;
+  let inStr = null;
+  let esc = false;
+  for (let i = openIdx; i < str.length; i++) {
+    const ch = str[i];
+    if (inStr) {
+      if (esc) esc = false;
+      else if (ch === '\\') esc = true;
+      else if (ch === inStr) inStr = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      inStr = ch;
+      continue;
+    }
+    if (ch === openCh) depth += 1;
+    else if (ch === closeCh) {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function replaceBalancedLiteral(src, file, { label, prefix, openCh, closeCh, replacement }) {
+  const idx = src.indexOf(prefix);
+  if (idx === -1) {
+    throw new Error(`[purify-renderer] Prefix not found in ${file} (${label})`);
+  }
+  const openIdx = idx + prefix.length - 1;
+  if (src[openIdx] !== openCh) {
+    throw new Error(`[purify-renderer] Expected '${openCh}' at ${label} in ${file}`);
+  }
+  const endIdx = findBalancedEnd(src, openIdx, openCh, closeCh);
+  if (endIdx === -1) {
+    throw new Error(`[purify-renderer] Unbalanced '${openCh}...${closeCh}' at ${label} in ${file}`);
+  }
+  const current = src.slice(openIdx, endIdx + 1);
+  if (current === replacement) {
+    stats.patchesAlready += 1;
+    return src;
+  }
+  stats.patchesApplied += 1;
+  return src.slice(0, openIdx) + replacement + src.slice(endIdx + 1);
+}
+
+function replaceAllBalancedAfterKey(src, file, { label, keyPrefix, openCh, closeCh, replacement, expectedMin = 1 }) {
+  let out = src;
+  let cursor = 0;
+  let seen = 0;
+  let changed = 0;
+  while (true) {
+    const idx = out.indexOf(keyPrefix, cursor);
+    if (idx === -1) break;
+    const openIdx = idx + keyPrefix.length - 1;
+    if (out[openIdx] !== openCh) {
+      cursor = idx + keyPrefix.length;
+      continue;
+    }
+    const endIdx = findBalancedEnd(out, openIdx, openCh, closeCh);
+    if (endIdx === -1) {
+      throw new Error(`[purify-renderer] Unbalanced block for ${label} in ${file}`);
+    }
+    seen += 1;
+    const current = out.slice(openIdx, endIdx + 1);
+    if (current !== replacement) {
+      out = out.slice(0, openIdx) + replacement + out.slice(endIdx + 1);
+      changed += 1;
+      cursor = openIdx + replacement.length;
+    } else {
+      cursor = endIdx + 1;
+    }
+  }
+  if (seen < expectedMin) {
+    throw new Error(`[purify-renderer] Expected >=${expectedMin} blocks for ${label} in ${file}, found ${seen}`);
+  }
+  if (changed > 0) stats.patchesApplied += 1;
+  else stats.patchesAlready += 1;
+  return out;
+}
+
+function editFile(relPath, transform) {
+  const fullPath = path.join(rendererDir, relPath);
+  if (!fs.existsSync(fullPath)) {
+    throw new Error(`[purify-renderer] Missing file: ${relPath}`);
+  }
+  const before = fs.readFileSync(fullPath, 'utf8');
+  const after = transform(before, relPath);
+  if (after !== before) {
+    fs.writeFileSync(fullPath, after, 'utf8');
+    stats.filesChanged += 1;
+    console.log(`[purify-renderer] patched ${relPath}`);
+  } else {
+    console.log(`[purify-renderer] unchanged ${relPath}`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 1. HTML CSP & Titles (index.html, screenshot.html)
+// ---------------------------------------------------------------------------
+const SAFE_CSP_TOKEN =
+  /^(?:'self'|'unsafe-inline'|'wasm-unsafe-eval'|'sha256-[A-Za-z0-9+/=]+'|data:|blob:|jay-media:|(?:http|ws):\/\/(?:127\.0\.0\.1|localhost):\*)$/;
+
+function rewriteCspHtml(html, relPath, newTitle) {
+  let out = patchOnce(html, relPath, {
+    label: 'local-only CSP',
+    find: /(<meta\s+http-equiv="Content-Security-Policy"\s+content=")([^"]+)("\s*\/>)/,
+    replace: (_, pre, content, post) => {
+      const cleaned = content
+        .split(';')
+        .map((dir) => dir.trim())
+        .filter(Boolean)
+        .map((dir) => {
+          const parts = dir.split(/\s+/);
+          const name = parts[0];
+          const kept = parts.slice(1).filter((tok) => SAFE_CSP_TOKEN.test(tok));
+          return [name, ...(kept.length ? kept : ["'self'"])].join(' ');
+        })
+        .join('; ');
+      return `${pre}${cleaned}${post}`;
+    },
+    already: (s) => /<meta\s+http-equiv="Content-Security-Policy"/.test(s),
+  });
+  if (newTitle) {
+    out = patchOnce(out, relPath, {
+      label: 'HTML title',
+      find: /<title>[^<]*<\/title>/,
+      replace: `<title>${newTitle}</title>`,
+      already: `<title>${newTitle}</title>`,
+    });
+  }
+  return out;
+}
+
+editFile('index.html', (s, f) => rewriteCspHtml(s, f, null));
+editFile('screenshot.html', (s, f) => rewriteCspHtml(s, f, 'Kitsune Screenshot'));
+
+// ---------------------------------------------------------------------------
+// 2. desktop-app-CxaLn7oG.js
+//    (Cloud spaces, leaderboard polling & search, inbox beside layer, campaigns,
+//     forced-update overlay, analytics sync, external docs/changelog links)
+// ---------------------------------------------------------------------------
+const PURGED_SEARCH_IDS = new Set([
+  'traffic.leaderboardSync',
+  'labs.leaderboard',
+  'space.general',
+  'space.members',
+  'space.invite',
+  'space.credit',
+  'space.apps',
+  'space.environment',
+  'space.plus',
+  'space.net',
+  'space.load',
+  'space.log',
+  'space.vault',
+  'network.remote',
+  'system.shareLinks',
+  'system.analytics',
+  'system.updateChannel',
+  'git-connections',
+  'connector-accounts',
+  'aws-connection',
+  'lark-connection',
+  'account.identity',
+  'account.signOut',
+  'account.privacy',
+  'privacy.blocked',
+  'privacy.delete',
+  'quota.sources',
+  'account.credit',
+  'account.seats',
+  'account.plans',
+  'account.redeem',
+]);
+
+const PURGED_LEDGER_ALIASES = new Set([
+  '排行榜',
+  'leaderboard',
+  '排行',
+  '榜单',
+  'ランキング',
+  'リーダーボード',
+  '云空间',
+  'クラウドスペース',
+]);
+
+function filterSettingsSearchArray(src, relPath) {
+  const marker = 'const th=[';
+  const start = src.indexOf(marker);
+  if (start === -1) throw new Error(`[purify-renderer] const th=[ not found in ${relPath}`);
+  const openIdx = start + marker.length - 1;
+  const endIdx = findBalancedEnd(src, openIdx, '[', ']');
+  if (endIdx === -1) throw new Error(`[purify-renderer] Unbalanced const th=[ in ${relPath}`);
+
+  const inner = src.slice(openIdx + 1, endIdx);
+  const items = [];
+  let depth = 0;
+  let inStr = null;
+  let esc = false;
+  let itemStart = -1;
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i];
+    if (inStr) {
+      if (esc) esc = false;
+      else if (ch === '\\') esc = true;
+      else if (ch === inStr) inStr = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      inStr = ch;
+      continue;
+    }
+    if (ch === '{') {
+      if (depth === 0) itemStart = i;
+      depth += 1;
+    } else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0 && itemStart >= 0) {
+        items.push(inner.slice(itemStart, i + 1));
+        itemStart = -1;
+      }
+    }
+  }
+
+  const kept = [];
+  for (let raw of items) {
+    const id = raw.match(/id:"([^"]+)"/)?.[1];
+    if (id && PURGED_SEARCH_IDS.has(id)) continue;
+    if (id === 'traffic.ledger') {
+      raw = raw.replace(/alias:\[([^\]]*)\]/, (_, list) => {
+        const filtered = list
+          .split(',')
+          .map((t) => t.trim())
+          .filter(Boolean)
+          .filter((tok) => {
+            const val = tok.replace(/^"|"$/g, '');
+            return !PURGED_LEDGER_ALIASES.has(val.toLowerCase()) && !PURGED_LEDGER_ALIASES.has(val);
+          });
+        return `alias:[${filtered.join(',')}]`;
+      });
+    }
+    kept.push(raw);
+  }
+
+  const rebuilt = `[${kept.join(',')}]`;
+  const current = src.slice(openIdx, endIdx + 1);
+  if (rebuilt === current) {
+    stats.patchesAlready += 1;
+    return src;
+  }
+  stats.patchesApplied += 1;
+  return src.slice(0, openIdx) + rebuilt + src.slice(endIdx + 1);
+}
+
+editFile('assets/desktop-app-CxaLn7oG.js', (s, f) => {
+  // Inbox beside layer iR + lR
+  s = patchOnce(s, f, {
+    label: 'stub iR beside inbox',
+    find: 'function iR(){const{nav:e,store:n}=ue()',
+    replace: 'function iR(){return null;const{nav:e,store:n}=ue()',
+    already: 'function iR(){return null;',
+  });
+  s = patchOnce(s, f, {
+    label: 'guard lR inbox branch',
+    find: 'e.kind==="inbox"?t.jsx("div",{className:"mx-beside-layer","data-mx-layer":"inbox","data-mx-layer-id":"inbox",children:t.jsx(iR,{})}):',
+    replace: 'e.kind==="inbox"?null:',
+    already: 'e.kind==="inbox"?null:',
+  });
+
+  // Embed external origin cf / NX / SX
+  s = patchOnce(s, f, {
+    label: 'neutralize cf/NX/SX embed helper',
+    find: /const cf="https:\/\/[^"]+";function NX\(e,n,s,a=\{\}\)\{[\s\S]*?\}function SX\(e\)\{[\s\S]*?\}(?=const CX=)/,
+    replace: 'const cf="";function NX(){return""}function SX(){return""}',
+    already: 'const cf="";function NX(){return""}function SX(){return""}',
+  });
+
+  // Campaign rail door l6 & dialog loader Ry
+  s = patchOnce(s, f, {
+    label: 'stub l6 campaign rail door',
+    find: 'function l6({client:e,t:n}){const s=s6(e,n)',
+    replace: 'function l6({client:e,t:n}){return null;const s=s6(e,n)',
+    already: 'function l6({client:e,t:n}){return null;',
+  });
+  s = patchOnce(s, f, {
+    label: 'stub Ry campaign dialog loader',
+    find: 'function Ry({client:e,t:n}){const[s]=u.useState',
+    replace: 'function Ry({client:e,t:n}){return null;const[s]=u.useState',
+    already: 'function Ry({client:e,t:n}){return null;',
+  });
+
+  // Cloud space i18n copy (ja, zh, en)
+  s = patchOnce(s, f, {
+    label: 'scrub add.cloud.none/full (ja)',
+    find: /"add\.cloud\.none":"[^"]+","add\.cloud\.full":"[^"]+","add\.cloud\.buy":"クラウドスペースを購入"/,
+    replace: '"add.cloud.none":"","add.cloud.full":"","add.cloud.buy":""',
+    already: '"add.cloud.none":"","add.cloud.full":"","add.cloud.buy":""',
+  });
+  s = patchOnce(s, f, {
+    label: 'scrub add.cloud.none/full (zh)',
+    find: /"add\.cloud\.none":"[^"]+","add\.cloud\.full":"[^"]+","add\.cloud\.buy":"购买云空间"/,
+    replace: '"add.cloud.none":"","add.cloud.full":"","add.cloud.buy":""',
+    already: '"add.cloud.none":"","add.cloud.full":"","add.cloud.buy":""',
+  });
+  s = patchOnce(s, f, {
+    label: 'scrub add.cloud.none/full (en)',
+    find: /"add\.cloud\.none":"[^"]+","add\.cloud\.full":"[^"]+","add\.cloud\.buy":"Buy a cloud space"/,
+    replace: '"add.cloud.none":"","add.cloud.full":"","add.cloud.buy":""',
+    already: '"add.cloud.none":"","add.cloud.full":"","add.cloud.buy":""',
+  });
+
+  // First-run cloud wizard H6
+  s = patchOnce(s, f, {
+    label: 'stub H6 first-run cloud wizard',
+    find: 'function H6({client:e,t:n,locale:s,toast:a,onDone:o,setEndpoint:r}){const i=fa(e)?.login??null',
+    replace: 'function H6({client:e,t:n,locale:s,toast:a,onDone:o,setEndpoint:r}){return null;const i=fa(e)?.login??null',
+    already: 'function H6({client:e,t:n,locale:s,toast:a,onDone:o,setEndpoint:r}){return null;',
+  });
+
+  // Cloud & forced-update overlays (dW, EW, AW, KW, XW, aB, nq) + eq download URL
+  for (const [fn, bodyStart] of [
+    ['function dW({client:e,t:n}){', 'const{endpoint:s}=Xe()'],
+    ['function EW({client:e,t:n}){', 'const{endpoint:s}=Xe()'],
+    ['function AW({client:e,t:n}){', 'const{endpoint:s}=Xe()'],
+    ['function KW({client:e,t:n}){', 'const{endpoint:s}=Xe()'],
+    ['function XW({t:e}){', 'const{personal:n'],
+    ['function aB({client:e,t:n}){', 'const{endpoint:s}=Xe()'],
+    ['function nq({client:e}){', 'const n=D(b=>b.locale)'],
+  ]) {
+    s = patchOnce(s, f, {
+      label: `stub overlay ${fn}`,
+      find: fn + bodyStart,
+      replace: `${fn}return null;${bodyStart}`,
+      already: `${fn}return null;`,
+    });
+  }
+  s = patchOnce(s, f, {
+    label: 'clear eq download URL',
+    find: /const eq="https:\/\/[^"]+",Rd=/,
+    replace: 'const eq="",Rd=',
+    already: 'const eq="",Rd=',
+  });
+
+  // Help menu Gq: remove external docs quickstart entry
+  s = patchOnce(s, f, {
+    label: 'remove help:docs external link in Gq',
+    find: /function Gq\(\{client:e,t:n,close:s\}\)\{return\[\{key:"help:docs"[\s\S]*?,\.\.\.Xt\("tips\.open"\)/,
+    replace: 'function Gq({client:e,t:n,close:s}){return[...Xt("tips.open")',
+    already: 'function Gq({client:e,t:n,close:s}){return[...Xt("tips.open")',
+  });
+
+  // Background leaderboard sync wK
+  s = patchOnce(s, f, {
+    label: 'stub wK leaderboard sync timer',
+    find: 'function wK(e,n){const s=Lk(e?n:null)',
+    replace: 'function wK(e,n){return;const s=Lk(e?n:null)',
+    already: 'function wK(e,n){return;',
+  });
+
+  // Publish handle address display
+  s = patchOnce(s, f, {
+    label: 'scrub publish handle receipt address',
+    find: /replace\("\{address\}",`[^`]+\/@\$\{j\}`\)/,
+    replace: 'replace("{address}",`@${j}`)',
+    already: 'replace("{address}",`@${j}`)',
+  });
+  s = patchOnce(s, f, {
+    label: 'scrub publish handle prefix',
+    find: /className:"shrink-0 font-mono text-\[13px\] text-fg-4",children:"[^"]+\/@"/,
+    replace: 'className:"shrink-0 font-mono text-[13px] text-fg-4",children:"@"',
+    already: 'className:"shrink-0 font-mono text-[13px] text-fg-4",children:"@"',
+  });
+
+  // Add Space modal L7: disable cloud buy handler & cloud pick card
+  s = patchOnce(s, f, {
+    label: 'disable L7 buy cloud action',
+    find: 'N=()=>{H("machine.add.step",{step:"buy"}),Nm(i,E7),d(m("add.cloud.buyOpened")),n()}',
+    replace: 'N=()=>{n()}',
+    already: 'w=h!==null&&h.left===0,N=()=>{n()}',
+  });
+  s = patchOnce(s, f, {
+    label: 'hide L7 cloud card',
+    find: 'children:[a&&t.jsx(ki,{kind:"cloud",',
+    replace: 'children:[!1&&t.jsx(ki,{kind:"cloud",',
+    already: 'children:[!1&&t.jsx(ki,{kind:"cloud",',
+  });
+
+  // WV space switcher: force J=!1, Ae=!1, strip attach/members/credit from ln, Co=null, O7 cloudEnabled:!1
+  s = patchOnce(s, f, {
+    label: 'force WV J=!1 (cloudEnabled)',
+    find: ',J=B&&z.enabled===!0,ke=B7(',
+    replace: ',J=!1,ke=B7(',
+    already: ',J=!1,ke=B7(',
+  });
+  s = patchOnce(s, f, {
+    label: 'force WV Ae=!1 (attachAllowed)',
+    find: ',Ae=q?.canAttach===!0,We=e8(',
+    replace: ',Ae=!1,We=e8(',
+    already: ',Ae=!1,We=e8(',
+  });
+  s = patchOnce(s, f, {
+    label: 'strip attach/members/credit from space menu ln & disable Co newCloud',
+    find: /ln=u\.useMemo\(\(\)=>\{const W=mt=>\(\)=>\{Ze\.setOpen\(!1\),Ue\.openSpace\("current",mt\)\},me=Je\+Ee,Ke=\[\];return yt&&Ke\.push\(\{key:"attach"[\s\S]*?Co=u\.useMemo\(\(\)=>yt\?\{key:"newCloud"[\s\S]*?:null,\[yt,p\]\)/,
+    replace:
+      'ln=u.useMemo(()=>{const W=mt=>()=>{Ze.setOpen(!1),Ue.openSpace("current",mt)};return[{key:"settings",label:p("menu.spaceSettings"),onOpen:W("general")}]},[p]),Co=null',
+    already: 'onOpen:W("general")}]},[p]),Co=null',
+  });
+  s = patchOnce(s, f, {
+    label: 'force O7 cloudEnabled:!1,attachAllowed:!1',
+    find: 't.jsx(O7,{open:lt!==!1,...lt==="cloud"?{start:"cloud"}:{},onClose:()=>st(!1),seats:q,cloudEnabled:J,attachAllowed:Ae,',
+    replace: 't.jsx(O7,{open:lt!==!1,onClose:()=>st(!1),seats:q,cloudEnabled:!1,attachAllowed:!1,',
+    already: 't.jsx(O7,{open:lt!==!1,onClose:()=>st(!1),seats:q,cloudEnabled:!1,attachAllowed:!1,',
+  });
+
+  // Version changelog external URL Hn
+  s = patchOnce(s, f, {
+    label: 'disable Hn changelog external link',
+    find: /Hn=\(\)=>\{const Rt=`https:\/\/[\s\S]*?H\("update\.notes\.open",\{version:yt\|\|""\}\),At\?s\.openExternal\(Rt\):e\.post\(\{type:"openExternal",url:Rt\}\)\}/,
+    replace: 'Hn=()=>{}',
+    already: 'yt=q0(g,a)??a,Hn=()=>{},kt=',
+  });
+
+  // Japanese search index map: strip leaderboard entries & ledger leaderboard/cloud aliases
+  s = patchOnce(s, f, {
+    label: 'remove ja traffic.leaderboardSync & labs.leaderboard map entries',
+    find: /"traffic\.leaderboardSync":\{[^}]+\},"traffic\.ledger":\{alias:\[[^\]]+\]\}/,
+    replace:
+      '"traffic.ledger":{alias:["トラフィック","使用量","トークン","コスト","費用","エクスポート","アカウント","自分のアカウント","モデル","利用枠"]}',
+    already: '"traffic.ledger":{alias:["トラフィック","使用量","トークン","コスト","費用","エクスポート","アカウント","自分のアカウント","モデル","利用枠"]}',
+  });
+  s = patchOnce(s, f, {
+    label: 'remove ja labs.leaderboard map entry',
+    find: /,"labs\.leaderboard":\{[^}]+\}/,
+    replace: '',
+    already: (x) => !x.includes('"labs.leaderboard":{'),
+  });
+
+  // Settings search index array th
+  s = filterSettingsSearchArray(s, f);
+
+  // Publish Plus notice button
+  s = patchOnce(s, f, {
+    label: 'hide publish-notice plus banner',
+    find: 'children:[J&&t.jsxs("button",{type:"button",onClick:()=>{Rn.closeLauncher(),cr("publish","publish")},',
+    replace: 'children:[!1&&t.jsxs("button",{type:"button",onClick:()=>{Rn.closeLauncher(),cr("publish","publish")},',
+    already: 'children:[!1&&t.jsxs("button",{type:"button",onClick:()=>{Rn.closeLauncher(),cr("publish","publish")},',
+  });
+
+  // Analytics preference sync jM
+  s = patchOnce(s, f, {
+    label: 'disable jM analytics sync effect',
+    find: 'u.useEffect(()=>{if(!(!e||!n))return jM(n,sX(e),{analyticsNow:()=>SM(),setAnalytics:s=>{NM(s),e.post({type:"setAnalyticsEnabled",enabled:s})},',
+    replace: 'u.useEffect(()=>{return;if(!(!e||!n))return jM(n,sX(e),{analyticsNow:()=>SM(),setAnalytics:s=>{NM(s),e.post({type:"setAnalyticsEnabled",enabled:s})},',
+    already: 'u.useEffect(()=>{return;if(!(!e||!n))return jM(',
+  });
+
+  return s;
+});
+
+// ---------------------------------------------------------------------------
+// 3. reading-zoom-qwdZ1T5c.js
+//    (Desktop/mobile inbox/triage header buttons, gentle inbox banner, i18n)
+// ---------------------------------------------------------------------------
+editFile('assets/reading-zoom-qwdZ1T5c.js', (s, f) => {
+  s = patchOnce(s, f, {
+    label: 'stub NR desktop triage/inbox button',
+    find: 'function NR({room:e,globalActive:s}){const{client:n,nav:a}=V()',
+    replace: 'function NR({room:e,globalActive:s}){return null;const{client:n,nav:a}=V()',
+    already: 'function NR({room:e,globalActive:s}){return null;',
+  });
+  s = patchOnce(s, f, {
+    label: 'stub AR mobile triage/inbox button',
+    find: 'function AR({room:e,globalActive:s}){const{client:n}=V()',
+    replace: 'function AR({room:e,globalActive:s}){return null;const{client:n}=V()',
+    already: 'function AR({room:e,globalActive:s}){return null;',
+  });
+  s = patchOnce(s, f, {
+    label: 'hide XF gentle inbox banner',
+    find: 'children:[o&&t.jsxs("div",{className:"mx-at-gentle-banner","data-mx-at-gentle-banner":""',
+    replace: 'children:[!1&&t.jsxs("div",{className:"mx-at-gentle-banner","data-mx-at-gentle-banner":""',
+    already: 'children:[!1&&t.jsxs("div",{className:"mx-at-gentle-banner","data-mx-at-gentle-banner":""',
+  });
+  s = patchOnce(s, f, {
+    label: 'scrub err.fetch (zh)',
+    find: /"err\.fetch":"那台电脑下载安装脚本失败。[^"]+"/,
+    replace: '"err.fetch":"那台电脑下载安装脚本失败，请检查网络连接。"',
+    already: '"err.fetch":"那台电脑下载安装脚本失败，请检查网络连接。"',
+  });
+  s = patchOnce(s, f, {
+    label: 'scrub err.not-enabled (zh)',
+    find: /"err\.not-enabled":"当前账号暂不支持将电脑设为协作空间[^"]+"/,
+    replace: '"err.not-enabled":"本地版本未启用该功能。"',
+    already: '"err.not-enabled":"本地版本未启用该功能。"',
+  });
+  s = patchOnce(s, f, {
+    label: 'scrub err.fetch (en)',
+    find: /"err\.fetch":"That computer couldn’t download the installer\.[^"]+"/,
+    replace: '"err.fetch":"That computer could not download the installer. Check its network connection."',
+    already: '"err.fetch":"That computer could not download the installer. Check its network connection."',
+  });
+  s = patchOnce(s, f, {
+    label: 'scrub err.not-enabled (en)',
+    find: /"err\.not-enabled":"This account can’t make computers collab spaces yet\.[^"]+"/,
+    replace: '"err.not-enabled":"This feature is not enabled in the local build."',
+    already: '"err.not-enabled":"This feature is not enabled in the local build."',
+  });
+  return s;
+});
+
+// ---------------------------------------------------------------------------
+// 4. triage-live-board-DcMj1ZyG.js
+//    (Channels inbox button, $99/30d cloud pricing cards, onboarding.json fetch,
+//     external support/origin URLs)
+// ---------------------------------------------------------------------------
+editFile('assets/triage-live-board-DcMj1ZyG.js', (s, f) => {
+  s = patchOnce(s, f, {
+    label: 'clear xs pricing webp URLs',
+    find: /xs=\{lite:"https:\/\/[^"]+",std:"https:\/\/[^"]+",pro:"https:\/\/[^"]+"\}/,
+    replace: 'xs={lite:"",std:"",pro:""}',
+    already: 'xs={lite:"",std:"",pro:""}',
+  });
+  s = replaceAllBalancedAfterKey(s, f, {
+    label: 'neutralize cloud pricing copy objects',
+    keyPrefix: ',cloud:{',
+    openCh: '{',
+    closeCh: '}',
+    replacement: '{title:"",price:"",points:[],action:""}',
+    expectedMin: 3,
+  });
+  s = replaceAllBalancedAfterKey(s, f, {
+    label: 'clear pricing plans arrays',
+    keyPrefix: ',plans:[',
+    openCh: '[',
+    closeCh: ']',
+    replacement: '[]',
+    expectedMin: 3,
+  });
+  s = patchOnce(s, f, {
+    label: 'scrub buyInfo strings across locales',
+    find: /buyInfo:"[^"]+"/g,
+    replace: 'buyInfo:""',
+    already: (x) => !/buyInfo:"[^"]+"/.test(x) && x.includes('buyInfo:""'),
+  });
+  s = replaceBalancedLiteral(s, f, {
+    label: 'clear om basic pricing fallback',
+    prefix: ',om={',
+    openCh: '{',
+    closeCh: '}',
+    replacement:
+      '{"zh-CN":{id:"basic",name:"",fit:"",price:"",gift:"",facts:[],mark:""},en:{id:"basic",name:"",fit:"",price:"",gift:"",facts:[],mark:""},ja:{id:"basic",name:"",fit:"",price:"",gift:"",facts:[],mark:""}}',
+  });
+  s = patchOnce(s, f, {
+    label: 'disable Hn/YB onboarding config & remote links',
+    find: /Hn="https:\/\/[^"]+",YB=`\$\{Hn\}\/config\/onboarding\.json`,Db="jay\.start-config\.v1",Yi=\{version:1,plan:"lite",trial:!1,choices:\["cloud","computer"\],invite:!0,commerce:\{[^}]+\},links:\{[\s\S]*?\},(?=copy:)/,
+    replace:
+      'Hn="",YB="",Db="jay.start-config.v1",Yi={version:1,plan:"lite",trial:!1,choices:["computer"],invite:!1,commerce:{ios:"off",android:"off","android-play":"off",web:"off",desktop:"off"},links:{buy:"",download:"",pricing:""},',
+    already: 'Hn="",YB="",Db="jay.start-config.v1",Yi={version:1,plan:"lite",trial:!1,choices:["computer"],',
+  });
+  s = patchOnce(s, f, {
+    label: 'restrict onboarding URL allowlist to localhost only',
+    find: /const n=new URL\(e\.trim\(\)\),a=n\.protocol==="https:"&&\([\s\S]*?\),r=n\.protocol==="http:"&&\(n\.hostname==="localhost"\|\|n\.hostname==="127\.0\.0\.1"\);/,
+    replace:
+      'const n=new URL(e.trim()),a=!1,r=n.protocol==="http:"&&(n.hostname==="localhost"||n.hostname==="127.0.0.1");',
+    already: 'const n=new URL(e.trim()),a=!1,r=n.protocol==="http:"&&(n.hostname==="localhost"||n.hostname==="127.0.0.1");',
+  });
+  s = patchOnce(s, f, {
+    label: 'stub QB remote onboarding.json fetch',
+    find: 'async function QB(e,s,n=fetch){const a=typeof AbortController',
+    replace: 'async function QB(e,s,n=fetch){return null;const a=typeof AbortController',
+    already: 'async function QB(e,s,n=fetch){return null;',
+  });
+  s = patchOnce(s, f, {
+    label: 'clear vM support site URL',
+    find: /const vM="https:\/\/[^"]+";async function tW/,
+    replace: 'const vM="";async function tW',
+    already: 'const vM="";async function tW',
+  });
+  s = patchOnce(s, f, {
+    label: 'clear ZA site URL',
+    find: /const ZA="https:\/\/[^"]+";function FW/,
+    replace: 'const ZA="";function FW',
+    already: 'const ZA="";function FW',
+  });
+  s = patchOnce(s, f, {
+    label: 'clear vh & Zz origin allowlist',
+    find: /const vh="https:\/\/[^"]+",Zz=new Set\(\[[^\]]+\]\);/,
+    replace: 'const vh="",Zz=new Set;',
+    already: 'const vh="",Zz=new Set;',
+  });
+  s = patchOnce(s, f, {
+    label: 'remove data-channels-inbox sidebar button',
+    find: /children:\[p\.delegations\?t\.jsx\(h\$,\{selected:v\("inbox"\),onOpenList:\(\)=>w\("inbox"\)\}\):t\.jsxs\("button",\{type:"button",onClick:\(\)=>w\("inbox"\),"aria-pressed":f==="inbox",className:j\(Ik,zk\(f==="inbox"\)\),"data-channels-inbox":"",children:\[[\s\S]*?children:y>99\?"99\+":y\}\)\]\}\),p\.items&&/,
+    replace: 'children:[null,p.items&&',
+    already: 'children:[null,p.items&&t.jsx(mL,{on:k,onOpen:()=>w("items")})',
+  });
+  return s;
+});
+
+// ---------------------------------------------------------------------------
+// 5. locked-section-Dwrh7pYh.js
+//    (Payments/Redeem Xf/Jf, Plus section Ch, LeaderboardSyncSection & sj/board,
+//     external domain check Sv — leaves LiteAccountsHub completely untouched!)
+// ---------------------------------------------------------------------------
+editFile('assets/locked-section-Dwrh7pYh.js', (s, f) => {
+  s = patchOnce(s, f, {
+    label: 'stub Xf payments/redeem section',
+    find: 'function Xf({relay:t,locale:s,title:n,client:a,toast:r,rows:l}){const i=Jf(s)',
+    replace: 'function Xf({relay:t,locale:s,title:n,client:a,toast:r,rows:l}){return null;const i=Jf(s)',
+    already: 'function Xf({relay:t,locale:s,title:n,client:a,toast:r,rows:l}){return null;',
+  });
+  s = patchOnce(s, f, {
+    label: 'stub Ch Plus subscription section',
+    find: 'function Ch({ent:t,client:s,windowIsLocal:n,t:a}){const r=Te(',
+    replace: 'function Ch({ent:t,client:s,windowIsLocal:n,t:a}){return null;const r=Te(',
+    already: 'function Ch({ent:t,client:s,windowIsLocal:n,t:a}){return null;',
+  });
+  s = patchOnce(s, f, {
+    label: 'ensure LeaderboardSyncSection returns null',
+    find: /function \w+\(\{client:t,t:s,locale:n,onOpenLabs:a,className:r,onlyJoined:l=!1\}\)\{(?!return null;)/,
+    replace: (m) => `${m}return null;`,
+    already: 't:s,locale:n,onOpenLabs:a,className:r,onlyJoined:l=!1}){return null;',
+  });
+  s = patchOnce(s, f, {
+    label: 'neutralize Sv external upstream host check',
+    find: /function Sv\(t\)\{const s=t\.trim\(\)\.toLowerCase\(\)\.split\(":"\)\[0\]\?\?"";return s==="[^"]+"\|\|s\.endsWith\("[^"]+"\)\}/,
+    replace: 'function Sv(){return!1}',
+    already: 'function Sv(){return!1}',
+  });
+  s = patchOnce(s, f, {
+    label: 'ensure sj global leaderboard card returns null',
+    find: /function sj\(\{status:t,t:s,locale:n,bare:a=!1\}\)\{(?!return null;)/,
+    replace: (m) => `${m}return null;`,
+    already: 'status:t,t:s,locale:n,bare:a=!1}){return null;',
+  });
+  s = patchOnce(s, f, {
+    label: 'prevent pushing board leaderboard card in traffic view',
+    find: ',w&&d&&Oe.push({key:"board",icon:e.jsx(Lm,{...Xe}),title:s("traffic.globalLbTitle"),',
+    replace: ',!1&&w&&d&&Oe.push({key:"board",icon:e.jsx(Lm,{...Xe}),title:s("traffic.globalLbTitle"),',
+    already: ',!1&&w&&d&&Oe.push({key:"board",icon:e.jsx(Lm,{...Xe}),title:s("traffic.globalLbTitle"),',
+  });
+  return s;
+});
+
+// ---------------------------------------------------------------------------
+// 6. triage-pending-lCQ0IVcJ.js
+//    (Brand-Intro modal & tables, remote manifest/docs fetches, external URL builders,
+//     brief-open-inbox & assistant inbox sub-entry, app-level email scheme regexes,
+//     icon alias, i18n strings — leaves composer/quota untouched!)
+// ---------------------------------------------------------------------------
+editFile('assets/triage-pending-lCQ0IVcJ.js', (s, f) => {
+  s = patchOnce(s, f, {
+    label: 'scrub deleteAccount.err.noEmail (en)',
+    find: /"deleteAccount\.err\.noEmail":"This account has no email that can get the code\.[^"]+"/,
+    replace: '"deleteAccount.err.noEmail":"Account deletion is not available in the local build."',
+    already: '"deleteAccount.err.noEmail":"Account deletion is not available in the local build."',
+  });
+  s = patchOnce(s, f, {
+    label: 'scrub deleteAccount.err.noEmail (zh)',
+    find: /"deleteAccount\.err\.noEmail":"这个账号没有能收信的邮箱[^"]+"/,
+    replace: '"deleteAccount.err.noEmail":"本地版本不支持在线注销账号。"',
+    already: '"deleteAccount.err.noEmail":"本地版本不支持在线注销账号。"',
+  });
+  s = patchOnce(s, f, {
+    label: 'neutralize K3s default site origin',
+    find: /function K3s\(e,t="https:\/\/[^"]+"\)\{return`\$\{t\.replace\(\/\\\/\+\$\/,""\)\}\/@\$\{e\}`\}/,
+    replace: 'function K3s(e,t=""){return t?`${t.replace(/\\/+$/,"")}/@${e}`:""}',
+    already: 'function K3s(e,t=""){return t?`${t.replace(/\\/+$/,"")}/@${e}`:""}',
+  });
+  s = patchOnce(s, f, {
+    label: 'remove legacy icon alias entry',
+    find: /postgresql:"postgres",[^,]+:"eval-studio",wechat:"weixin"/,
+    replace: 'postgresql:"postgres",wechat:"weixin"',
+    already: 'postgresql:"postgres",wechat:"weixin"',
+  });
+  s = patchOnce(s, f, {
+    label: 'neutralize external terms/pricing/download/account/org URL builders',
+    find: /const uSs="https:\/\/[^"]+",hSs="https:\/\/[^"]+";[\s\S]*?const jSs="curl -fsSL https:\/\/[^"]+"(?=,Qte=)/,
+    replace:
+      'const uSs="",hSs="";function fSs(){return""}function pSs(){return""}function kI(){return""}const pRt=new Set(["fail_card","send_bar","quota_card","first_send","setup","credit_page","plan_dialog","pplus"]);function mSs(e){return e&&pRt.has(e)?e:null}function mRt(){return""}function gRt(){return""}function gSs(){return""}function xSs(){return""}function xRt(){return""}const Vte="",bSs="";function wSs(){return""}function ySs(){return""}function vSs(){return""}function kSs(){return""}function ASs(){return""}const jSs=""',
+    already: 'const uSs="",hSs="";function fSs(){return""}function pSs(){return""}function kI(){return""}',
+  });
+  s = patchOnce(s, f, {
+    label: 'neutralize TNs & PNs external docs URL builders',
+    find: /function TNs\(e,t\)\{[\s\S]*?\}function PNs\(e\)\{[\s\S]*?\}(?=const ENs=)/,
+    replace: 'function TNs(){return""}function PNs(){return""}',
+    already: 'function TNs(){return""}function PNs(){return""}',
+  });
+  s = patchOnce(s, f, {
+    label: 'disable Nze/yFt CDN manifest origin',
+    find: /const Nze="https:\/\/[^"]+",yFt=`\$\{Nze\}manifest\.json`/,
+    replace: 'const Nze="",yFt=""',
+    already: 'const Nze="",yFt=""',
+  });
+  s = patchOnce(s, f, {
+    label: 'disable N4 remote CDN manifest fetch',
+    find: 'function N4(){return typeof fetch!="function"?Promise.resolve():(i6&&Date.now()-Bme<kFt',
+    replace: 'function N4(){return Promise.resolve();return typeof fetch!="function"?Promise.resolve():(i6&&Date.now()-Bme<kFt',
+    already: 'function N4(){return Promise.resolve();',
+  });
+  s = replaceBalancedLiteral(s, f, {
+    label: 'clear IFt brand-intro ja copy table',
+    prefix: 'const IFt={',
+    openCh: '{',
+    closeCh: '}',
+    replacement: '{}',
+  });
+  s = patchOnce(s, f, {
+    label: 'clear OFt/DFt brand-intro origins and zFt helper',
+    find: /OFt="https:\/\/[^"]+",DFt="https:\/\/[^"]+";function LFt\(e\)\{[\s\S]*?\}function zFt\(e,t\)\{[\s\S]*?\}(?=const FFt=)/,
+    replace: 'OFt="",DFt="";function LFt(e){return e&&/^zh\\b/i.test(e)?"zh":e&&/^ja\\b/i.test(e)?"ja":"en"}function zFt(){return""}',
+    already: 'OFt="",DFt="";function LFt(e){return e&&/^zh\\b/i.test(e)?"zh":e&&/^ja\\b/i.test(e)?"ja":"en"}function zFt(){return""}',
+  });
+  s = replaceBalancedLiteral(s, f, {
+    label: 'clear FFt brand-intro zh copy table',
+    prefix: 'const FFt={',
+    openCh: '{',
+    closeCh: '}',
+    replacement: '{}',
+  });
+  s = replaceBalancedLiteral(s, f, {
+    label: 'clear BFt brand-intro en copy table',
+    prefix: ',BFt={',
+    openCh: '{',
+    closeCh: '}',
+    replacement: '{}',
+  });
+  s = patchOnce(s, f, {
+    label: 'stub gCs BrandIntro modal',
+    find: 'function gCs({open:e,locale:t,platform:n,cohort:s="existing",noticeId:a="brand.jay",hidePrices:r=!1,cdnBase:i=OFt,onOpenExternal:l,onClose:c}){const d=p.useMemo(',
+    replace: 'function gCs({open:e,locale:t,platform:n,cohort:s="existing",noticeId:a="brand.jay",hidePrices:r=!1,cdnBase:i=OFt,onOpenExternal:l,onClose:c}){return null;const d=p.useMemo(',
+    already: 'function gCs({open:e,locale:t,platform:n,cohort:s="existing",noticeId:a="brand.jay",hidePrices:r=!1,cdnBase:i=OFt,onOpenExternal:l,onClose:c}){return null;',
+  });
+  s = patchOnce(s, f, {
+    label: 'scrub brand domain label inside gCs JSX',
+    find: /className:"mbi-domain-link mbi-mono",onClick:\(\)=>Z\("\/jay"\),children:\["[^"]+",o\.jsx\(c6,\{size:15\}\)\]/,
+    replace: 'className:"mbi-domain-link mbi-mono",onClick:()=>{},children:["",o.jsx(c6,{size:15})]',
+    already: 'className:"mbi-domain-link mbi-mono",onClick:()=>{},children:["",o.jsx(c6,{size:15})]',
+  });
+
+  // App-level link scheme regexes (keep http/https only)
+  s = patchOnce(s, f, {
+    label: 'restrict pVe link helper to http/https',
+    find: /return!t\|\|\/\\s\/\.test\(t\)\?null:\/\^\(https\?:\\\/\\\/\|[a-z]+:\)\/i\.test\(t\)\?t:/,
+    replace: 'return!t||/\\s/.test(t)?null:/^https?:\\/\\//i.test(t)?t:',
+    already: 'return!t||/\\s/.test(t)?null:/^https?:\\/\\//i.test(t)?t:',
+  });
+  s = patchOnce(s, f, {
+    label: 'clear Fln & Bln site origin allowlist',
+    find: /const Fln="https:\/\/[^"]+",Bln=new Set\(\[[^\]]+\]\),Ty=/,
+    replace: 'const Fln="",Bln=new Set,Ty=',
+    already: 'const Fln="",Bln=new Set,Ty=',
+  });
+  s = patchOnce(s, f, {
+    label: 'restrict web link classifier to http/https',
+    find: /if\(\/\^\(https\?:\\\/\\\/\|[a-z]+:\)\/i\.test\(e\)\)return\{kind:"web"\};/,
+    replace: 'if(/^https?:\\/\\//i.test(e))return{kind:"web"};',
+    already: 'if(/^https?:\\/\\//i.test(e))return{kind:"web"};',
+  });
+
+  // tips.playbooksAll (en)
+  s = patchOnce(s, f, {
+    label: 'scrub tips.playbooksAll (en)',
+    find: /"tips\.playbooksAll":"All 12 playbooks on [^"]+"/,
+    replace: '"tips.playbooksAll":"Playbooks"',
+    already: '"tips.playbooksAll":"Playbooks"',
+  });
+
+  // Assistant inbox sub-entry WOs + mke
+  s = patchOnce(s, f, {
+    label: 'guard WOs inbox subpage',
+    find: 'function WOs({sub:e}){const{client:t,t:n}=W()',
+    replace: 'function WOs({sub:e}){if(e==="inbox")return null;const{client:t,t:n}=W()',
+    already: 'function WOs({sub:e}){if(e==="inbox")return null;',
+  });
+  s = patchOnce(s, f, {
+    label: 'remove mke inbox entries in assistant view',
+    find: 'g==="inbox"&&o.jsx(jnt,{alone:u}),g==="background"&&(c?o.jsx(Cnt,{view:c,alone:u}):R),!g&&w==="main"&&(u?o.jsxs(o.Fragment,{children:[o.jsx(mke,{alone:!0,onOpen:()=>v("inbox")}),c?o.jsx(xke,{view:c,alone:!0,local:d==="local"}):R,c&&o.jsx(bke,{view:c,onOpen:()=>v("background")})]}):o.jsxs(o.Fragment,{children:[c?o.jsx(xke,{view:c,alone:!1,local:!1}):R,c&&o.jsx(bke,{view:c,onOpen:()=>v("background")})]})),!g&&w==="mine"&&o.jsxs(o.Fragment,{children:[o.jsx(mke,{alone:!1,onOpen:()=>v("inbox")}),',
+    replace:
+      'g==="background"&&(c?o.jsx(Cnt,{view:c,alone:u}):R),!g&&w==="main"&&(u?o.jsxs(o.Fragment,{children:[c?o.jsx(xke,{view:c,alone:!0,local:d==="local"}):R,c&&o.jsx(bke,{view:c,onOpen:()=>v("background")})]}):o.jsxs(o.Fragment,{children:[c?o.jsx(xke,{view:c,alone:!1,local:!1}):R,c&&o.jsx(bke,{view:c,onOpen:()=>v("background")})]})),!g&&w==="mine"&&o.jsxs(o.Fragment,{children:[',
+    already: '!g&&w==="main"&&(u?o.jsxs(o.Fragment,{children:[c?o.jsx(xke,{view:c,alone:!0,local:d==="local"}):R,',
+  });
+
+  // Brief desk open-inbox button & counter
+  s = patchOnce(s, f, {
+    label: 'remove data-matrix-brief-open-inbox button',
+    find: /oe\?o\.jsxs\("button",\{type:"button",className:"mx-bdesk-inbox",onClick:\(\)=>b\(n\?"mobile_cta":"overflow"\),"data-matrix-brief-open-inbox":"",children:\[[\s\S]*?className:"mx-bdesk-inbox-muted",children:[\s\S]*?\}\):null(?=\]\}\))/,
+    replace: 'null',
+    already: (x) => !x.includes('data-matrix-brief-open-inbox'),
+  });
+
+  // Scs / Ncs / Ccs published web-app notes
+  s = patchOnce(s, f, {
+    label: 'scrub Scs published web-app note (zh)',
+    find: /hint:"空间里上线中的网页或服务。[^"]+",pick:"选一个发布项",none:"这个空间还没有上线中的网页或服务。先在「开放设置」里发布一项。",open:"在浏览器里打开",only:"[^"]+"/,
+    replace: 'hint:"",pick:"",none:"",open:"",only:""',
+    already: 'published:{name:"发布页",desc:"本空间对外发布的一页，成员和试用访客都能看",title:"放哪一页",hint:"",pick:"",none:"",open:"",only:""}',
+  });
+  s = patchOnce(s, f, {
+    label: 'scrub Ncs published web-app note (en)',
+    find: /hint:"A web page or service this space has live\.[^"]+",pick:"Pick a published item",none:"This space has no web page or service live yet\. Publish one in Sharing first\.",open:"Open in the browser",only:"[^"]+"/,
+    replace: 'hint:"",pick:"",none:"",open:"",only:""',
+    already: 'published:{name:"Published page",desc:"One of this space\'s public pages — members and trial visitors see it too",title:"Which page",hint:"",pick:"",none:"",open:"",only:""}',
+  });
+  s = patchOnce(s, f, {
+    label: 'scrub Ccs published web-app note (ja)',
+    find: /hint:"このスペースで公開中の Web ページまたはサービスです。[^"]+",pick:"公開アイテムを選択",none:"このスペースにはまだ公開中の Web ページやサービスがありません。先に「公開設定」から公開してください。",open:"ブラウザーで開く",only:"[^"]+"/,
+    replace: 'hint:"",pick:"",none:"",open:"",only:""',
+    already: 'published:{name:"公開ページ",desc:"このスペースで公開しているページ。メンバーも体験ゲストも閲覧できます",title:"表示するページ",hint:"",pick:"",none:"",open:"",only:""}',
+  });
+
+  s = patchOnce(s, f, {
+    label: 'scrub account.buy.space/tokens (en)',
+    find: '"account.buy.title":"Buy","account.buy.space":"Buy a cloud space","account.buy.tokens":"Buy a token pack"',
+    replace: '"account.buy.title":"","account.buy.space":"","account.buy.tokens":""',
+    already: '"account.buy.title":"","account.buy.space":"","account.buy.tokens":""',
+  });
+  s = patchOnce(s, f, {
+    label: 'scrub account.buy.space/tokens (zh)',
+    find: '"account.buy.title":"购买","account.buy.space":"购买云空间","account.buy.tokens":"购买 Token 包"',
+    replace: '"account.buy.title":"","account.buy.space":"","account.buy.tokens":""',
+    already: '"account.buy.title":"","account.buy.space":"","account.buy.tokens":""',
+  });
+  // Remote docs-index.json fetch Gvs / YNe / Yvs
+  s = patchOnce(s, f, {
+    label: 'disable Gvs & YNe docs-index remote URL',
+    find: /const Gvs="https:\/\/[^"]+",tmt="jay\.docs-index\.v1",Kvs=1,Vvs=30\*6e4,Qvs=8e3,YNe=\/[^;]+\/;/,
+    replace: 'const Gvs="",tmt="jay.docs-index.v1",Kvs=1,Vvs=30*6e4,Qvs=8e3,YNe=/^(?!)/;',
+    already: 'const Gvs="",tmt="jay.docs-index.v1",Kvs=1,Vvs=30*6e4,Qvs=8e3,YNe=/^(?!)/;',
+  });
+  s = patchOnce(s, f, {
+    label: 'disable Yvs docs-index fetch function',
+    find: 'function Yvs(){if(lG||Date.now()-JNe<Vvs)return;',
+    replace: 'function Yvs(){return;if(lG||Date.now()-JNe<Vvs)return;',
+    already: 'function Yvs(){return;',
+  });
+
+  return s;
+});
+
+// ---------------------------------------------------------------------------
+// 7. default-space-zRqZPec6.js, gateway-url-D-wej8PP.js, export-html-s0Y_FPER.js
+// ---------------------------------------------------------------------------
+editFile('assets/default-space-zRqZPec6.js', (s, f) =>
+  patchOnce(s, f, {
+    label: 'clear remote rendezvous wss URL',
+    find: /M="jay-cloud-target",D="wss:\/\/[^"]+"/,
+    replace: 'M="jay-cloud-target",D=""',
+    already: 'M="jay-cloud-target",D=""',
+  }),
+);
+
+editFile('assets/gateway-url-D-wej8PP.js', (s, f) =>
+  patchOnce(s, f, {
+    label: 'remove external cloud gateway domain check',
+    find: /return!!e&&n===e\|\|n==="[^"]+"\|\|n\.endsWith\("[^"]+"\)/,
+    replace: 'return!!e&&n===e',
+    already: 'return!!e&&n===e}',
+  }),
+);
+
+editFile('assets/export-html-s0Y_FPER.js', (s, f) =>
+  patchOnce(s, f, {
+    label: 'clear external share-page URLs in exported HTML',
+    find: /const Ce="https:\/\/[^"]+",Te="https:\/\/[^"]+"/,
+    replace: 'const Ce="",Te=""',
+    already: 'const Ce="",Te=""',
+  }),
+);
+
+// ---------------------------------------------------------------------------
+// 8. back-link-CjrrYOzb.js (leaves email MCP connector catalog untouched!)
+// ---------------------------------------------------------------------------
+editFile('assets/back-link-CjrrYOzb.js', (s, f) => {
+  s = patchOnce(s, f, {
+    label: 'clear noreply legacy domain check',
+    find: /const iee="users\.noreply\.[^"]+",lee=`@\$\{iee\}`;function GE\(e\)\{return typeof e=="string"&&e\.trim\(\)\.toLowerCase\(\)\.endsWith\(lee\)\}/,
+    replace: 'const iee="",lee="";function GE(){return!1}',
+    already: 'const iee="",lee="";function GE(){return!1}',
+  });
+  s = patchOnce(s, f, {
+    label: 'clear retired-plan redeem message Zg',
+    find: /function Zg\(e\)\{const n=N5\(e\)\.replace\(\/\^https:\\\/\\\/\/,""\);return e==="zh-CN"\?`[^`]+`:e==="ja"\?`[^`]+`:`[^`]+`\}/,
+    replace: 'function Zg(){return""}',
+    already: 'function Zg(){return""}',
+  });
+  s = patchOnce(s, f, {
+    label: 'neutralize window.open external site fallback',
+    find: /u\?\.openSite\?u\.openSite\(P\):window\.open\(`https:\/\/[^`]+\$\{P\}`,"_blank","noopener,noreferrer"\)/,
+    replace: 'u?.openSite&&u.openSite(P)',
+    already: 'u?.openSite&&u.openSite(P)',
+  });
+  return s;
+});
+
+// ---------------------------------------------------------------------------
+// 9. index-DFuHRs7B.js & screenshot-B1KVVMiF.js
+// ---------------------------------------------------------------------------
+editFile('assets/index-DFuHRs7B.js', (s, f) => {
+  s = patchOnce(s, f, {
+    label: 'neutralize external profile URL builder',
+    find: /return Ul\.test\(t\)&&!t\.split\("\/"\)\.some\(a=>\/\^\\\.\+\$\/\.test\(a\)\)\?`https:\/\/[^`]+\$\{t\}`:null/,
+    replace: 'return null',
+    already: 'const t=e?.trim()??"";return null}function Vl(',
+  });
+  s = patchOnce(s, f, {
+    label: 'scrub revoked reward email message',
+    find: /revoked:S\("Your reward was taken back\.[^"]+","你的参与奖励已被收回[^"]+","参加特典が取り消されました。[^"]+"\)/,
+    replace: 'revoked:S("Reward unavailable.","奖励不可用。","特典は利用できません。")',
+    already: 'revoked:S("Reward unavailable.","奖励不可用。","特典は利用できません。")',
+  });
+  s = patchOnce(s, f, {
+    label: 'scrub account-disabled reward email message',
+    find: /"account-disabled":S\("This account can't get rewards\.[^"]+","这个账号领不了奖励[^"]+","このアカウントでは特典を受け取れません。[^"]+"\)/,
+    replace: '"account-disabled":S("Not available.","暂不可用。","利用できません。")',
+    already: '"account-disabled":S("Not available.","暂不可用。","利用できません。")',
+  });
+  s = patchOnce(s, f, {
+    label: 'clear external base URL id constant',
+    find: /od=\/\^\[A-Za-z0-9\]\[A-Za-z0-9-\]\{0,38\}\\\/\[A-Za-z0-9\._-\]\{1,100\}\$\/,id="https:\/\/[^"]+"/,
+    replace: 'od=/^[A-Za-z0-9][A-Za-z0-9-]{0,38}\\/[A-Za-z0-9._-]{1,100}$/,id=""',
+    already: 'od=/^[A-Za-z0-9][A-Za-z0-9-]{0,38}\\/[A-Za-z0-9._-]{1,100}$/,id=""',
+  });
+  return s;
+});
+
+editFile('assets/screenshot-B1KVVMiF.js', (s, f) =>
+  patchOnce(s, f, {
+    label: 'restrict screenshot link detector to http/https',
+    find: /const Is=\/\^\(https\?:\\\/\\\/\|[a-z]+:\)\/i;/,
+    replace: 'const Is=/^https?:\\/\\//i;',
+    already: 'const Is=/^https?:\\/\\//i;',
+  }),
+);
+
+// ---------------------------------------------------------------------------
+// 10. Remaining i18n bundles with download/support references
+// ---------------------------------------------------------------------------
+editFile('assets/file-shell-CW3wt3fQ.js', (s, f) => {
+  s = patchOnce(s, f, {
+    label: 'scrub invp.nudge.client.s1 (zh)',
+    find: /"invp\.nudge\.client\.s1":"到 [^"]+ 下载电脑客户端（Mac、Windows、Linux 都有）"/,
+    replace: '"invp.nudge.client.s1":"安装 Kitsune 桌面客户端（支持 Mac、Windows、Linux）"',
+    already: '"invp.nudge.client.s1":"安装 Kitsune 桌面客户端（支持 Mac、Windows、Linux）"',
+  });
+  s = patchOnce(s, f, {
+    label: 'scrub invp.remind.client (zh)',
+    find: /"invp\.remind\.client":`我看你注册了 Kitsune 还没装电脑客户端，三步就能用起来：\n1\. 到 [^`]+`/,
+    replace: '"invp.remind.client":""',
+    already: '"invp.remind.client":""',
+  });
+  s = patchOnce(s, f, {
+    label: 'scrub invp.nudge.client.s1 (en)',
+    find: /"invp\.nudge\.client\.s1":"Get the desktop app at [^"]+"/,
+    replace: '"invp.nudge.client.s1":"Install the Kitsune desktop app (Mac, Windows, and Linux)"',
+    already: '"invp.nudge.client.s1":"Install the Kitsune desktop app (Mac, Windows, and Linux)"',
+  });
+  s = patchOnce(s, f, {
+    label: 'scrub invp.remind.client (en)',
+    find: /"invp\.remind\.client":`[^`]*haven’t installed the desktop app yet[^`]+`/,
+    replace: '"invp.remind.client":""',
+    already: '"invp.remind.client":""',
+  });
+  return s;
+});
+
+editFile('assets/index-BcOibvcg.js', (s, f) => {
+  s = patchOnce(s, f, {
+    label: 'scrub account.buy.title/tokens (ja)',
+    find: '"account.buy.title":"購入","account.buy.tokens":"トークンパックを購入"',
+    replace: '"account.buy.title":"","account.buy.tokens":""',
+    already: '"account.buy.title":"","account.buy.tokens":""',
+  });
+  s = patchOnce(s, f, {
+    label: 'scrub deleteAccount.err.noEmail (ja)',
+    find: /"deleteAccount\.err\.noEmail":"このアカウントにはコードを受け取れるメールアドレスがありません。[^"]+"/,
+    replace: '"deleteAccount.err.noEmail":"ローカル版ではアカウント削除は利用できません。"',
+    already: '"deleteAccount.err.noEmail":"ローカル版ではアカウント削除は利用できません。"',
+  });
+  return s;
+});
+
+editFile('assets/invite-program-i18n-ja-BBrQ5pxn.js', (s, f) => {
+  s = patchOnce(s, f, {
+    label: 'scrub invp.nudge.client.s1 (ja)',
+    find: /"invp\.nudge\.client\.s1":"[^"]+からデスクトップアプリを入手（Mac、Windows、Linux 対応）"/,
+    replace: '"invp.nudge.client.s1":"デスクトップアプリをインストール（Mac、Windows、Linux 対応）"',
+    already: '"invp.nudge.client.s1":"デスクトップアプリをインストール（Mac、Windows、Linux 対応）"',
+  });
+  s = patchOnce(s, f, {
+    label: 'scrub invp.remind.client (ja)',
+    find: /"invp\.remind\.client":`Kitsune に登録したのに、まだデスクトップアプリをインストールしていないみたいですね。[^`]+`/,
+    replace: '"invp.remind.client":""',
+    already: '"invp.remind.client":""',
+  });
+  return s;
+});
+
+editFile('assets/network-add-words-ja-B0T-rnlX.js', (s, f) => {
+  s = patchOnce(s, f, {
+    label: 'scrub err.fetch (ja)',
+    find: /"err\.fetch":"そのコンピューターでインストーラーをダウンロードできませんでした。[^"]+"/,
+    replace: '"err.fetch":"そのコンピューターでインストーラーをダウンロードできませんでした。ネットワーク接続を確認してください。"',
+    already: '"err.fetch":"そのコンピューターでインストーラーをダウンロードできませんでした。ネットワーク接続を確認してください。"',
+  });
+  s = patchOnce(s, f, {
+    label: 'scrub err.not-enabled (ja)',
+    find: /"err\.not-enabled":"このアカウントでは、まだコンピューターを共同作業スペースにできません。[^"]+"/,
+    replace: '"err.not-enabled":"ローカル版ではこの機能は無効です。"',
+    already: '"err.not-enabled":"ローカル版ではこの機能は無効です。"',
+  });
+  return s;
+});
+
+// ---------------------------------------------------------------------------
+// 11. Recompute vendor/renderer/integrity.json
+// ---------------------------------------------------------------------------
+const integrityPath = path.join(rendererDir, 'integrity.json');
+if (fs.existsSync(integrityPath)) {
+  const integrity = JSON.parse(fs.readFileSync(integrityPath, 'utf8'));
+  let updatedEntries = 0;
+  if (integrity && typeof integrity.files === 'object' && integrity.files) {
+    for (const [rel, meta] of Object.entries(integrity.files)) {
+      const target = path.join(rendererDir, rel);
+      if (!fs.existsSync(target)) continue;
+      const buf = fs.readFileSync(target);
+      const size = buf.length;
+      const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
+      if (meta.size !== size || meta.sha256 !== sha256) {
+        integrity.files[rel] = { size, sha256 };
+        updatedEntries += 1;
+      }
+    }
+  }
+  const nextJson = JSON.stringify(integrity, null, 2) + '\n';
+  const prevJson = fs.readFileSync(integrityPath, 'utf8');
+  if (nextJson !== prevJson) {
+    fs.writeFileSync(integrityPath, nextJson, 'utf8');
+    console.log(`[purify-renderer] updated integrity.json (${updatedEntries} entries refreshed)`);
+  } else {
+    console.log('[purify-renderer] integrity.json up to date');
+  }
+}
+
+console.log(
+  `[purify-renderer] done: filesChanged=${stats.filesChanged}, applied=${stats.patchesApplied}, already=${stats.patchesAlready}`,
+);
