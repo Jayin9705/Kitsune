@@ -267,6 +267,13 @@ button { font-family: inherit; }
 .logbox__no { color: var(--line); flex: 0 0 auto; user-select: none; }
 .logbox__text { flex: 1; min-width: 0; }
 
+/* ------------------------------------------------------------------ error boundary */
+.error-boundary {
+  min-height: 100%; display: flex; align-items: center; justify-content: center;
+  padding: 24px; background: var(--bg); color: var(--text);
+}
+.error-boundary__card { width: min(680px, 100%); }
+
 /* ------------------------------------------------------------------ narrow windows */
 @media (max-width: 1180px) {
   .kvline--wide { display: none; }

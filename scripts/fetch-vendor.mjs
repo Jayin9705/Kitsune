@@ -22,7 +22,9 @@ const installCandidates = [
   path.join(root, '..', 'Kitsune-Portable', 'Kitsune-Portable'),
   path.join(root, '..'),
 ].filter(Boolean);
-const install = installCandidates.map((p) => path.resolve(p)).find((p) => fs.existsSync(path.join(p, 'resources', 'app.asar'))) ?? path.resolve(installCandidates[0]);
+const install =
+  installCandidates.map((p) => path.resolve(p)).find((p) => fs.existsSync(path.join(p, 'resources', 'app.asar'))) ??
+  path.resolve(installCandidates[0]);
 const asarPath = path.join(install, 'resources', 'app.asar');
 
 const log = (...a) => console.log('[vendor]', ...a);
@@ -58,8 +60,11 @@ fs.writeFileSync(
     var dir = path.join(home, 'cache', 'compile');
     var enabled = mod.enableCompileCache(dir);
     if (enabled && enabled.status === 1 && typeof mod.flushCompileCache === 'function') {
-      var timer = setTimeout(function () { try { mod.flushCompileCache(); } catch (_) {} }, 15000);
-      if (timer && timer.unref) timer.unref();
+      var flush = function () { try { mod.flushCompileCache(); } catch (_) {} };
+      var early = setTimeout(flush, 2500);
+      if (early && early.unref) early.unref();
+      var late = setTimeout(flush, 15000);
+      if (late && late.unref) late.unref();
     }
   } catch (_) {}
 })();
@@ -73,16 +78,26 @@ log('wrote server-shim.cjs');
 const ASAR = await import('./asar-lib.mjs');
 const archive = ASAR.open(asarPath);
 const wanted = (name) => name.startsWith('/dist/renderer/') || name === '/dist/preload.cjs' || name === '/package.json';
+const vendorRoot = path.resolve(vendor);
 let count = 0;
-for (const [name, meta] of archive.walk()) {
-  if (!wanted(name)) continue;
-  const data = archive.read(meta);
-  if (!data) continue;
-  const rel = name === '/dist/preload.cjs' ? 'preload.cjs' : name.replace(/^\/dist\//, '');
-  const dst = path.join(vendor, rel);
-  fs.mkdirSync(path.dirname(dst), { recursive: true });
-  fs.writeFileSync(dst, data);
-  count += 1;
+try {
+  for (const [name, meta] of archive.walk()) {
+    if (!wanted(name)) continue;
+    if (meta && meta.link !== undefined) continue;
+    const data = archive.read(meta);
+    if (!data) continue;
+    const rel = (name === '/dist/preload.cjs' ? 'preload.cjs' : name.replace(/^\/dist\//, '')).replace(/^\/+/, '');
+    const dst = path.resolve(vendorRoot, rel);
+    const relFromVendor = path.relative(vendorRoot, dst);
+    if (!relFromVendor || relFromVendor.startsWith('..') || path.isAbsolute(relFromVendor)) {
+      throw new Error(`[vendor] refusing unsafe archive path: ${name}`);
+    }
+    fs.mkdirSync(path.dirname(dst), { recursive: true });
+    fs.writeFileSync(dst, data);
+    count += 1;
+  }
+} finally {
+  archive.close();
 }
 log(`extracted ${count} files from app.asar`);
 

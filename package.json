@@ -17,7 +17,7 @@
     "patch:ui": "node scripts/patch-ui.mjs",
     "purify:vendor": "npm run purify:server && npm run purify:renderer && npm run patch:ui",
     "dev": "node scripts/dev.mjs",
-    "build": "npm run build:renderer && npm run build:electron && npm run build:server",
+    "build": "node scripts/build.mjs",
     "build:renderer": "vite build",
     "build:electron": "node scripts/build-electron.mjs",
     "build:server": "node scripts/build-server.mjs",

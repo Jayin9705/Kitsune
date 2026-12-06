@@ -1,7 +1,9 @@
+import { memo } from 'react';
 import type { ServerInfo } from '@shared/types';
 import { bridgeReason, hasBridge } from '@/lib/bridge';
-import { fmtUptime, maskToken, phaseLabel } from '@/lib/format';
+import { maskToken, phaseLabel } from '@/lib/format';
 import { Badge, type BadgeTone } from './Card';
+import { Uptime } from './Uptime';
 
 function phaseTone(phase: ServerInfo['phase'] | undefined): BadgeTone {
   if (phase === 'ready') return 'ok';
@@ -21,7 +23,14 @@ export interface StatusBarProps {
 }
 
 /** 顶部状态条：phase / 端口 / 版本 / pid / token 掩码 / 后端日志入口。 */
-export function StatusBar({ server, error, version, onOpenLogs, onRestart, restarting }: StatusBarProps) {
+export const StatusBar = memo(function StatusBar({
+  server,
+  error,
+  version,
+  onOpenLogs,
+  onRestart,
+  restarting,
+}: StatusBarProps) {
   const phase = server?.phase ?? 'stopped';
   const token = maskToken(server?.token);
   return (
@@ -60,7 +69,9 @@ export function StatusBar({ server, error, version, onOpenLogs, onRestart, resta
         </span>
         <span className="kvline kvline--wide">
           <span className="kvline__k">uptime</span>
-          <span className="mono">{server?.startedAt ? fmtUptime(server.startedAt) : '—'}</span>
+          <span className="mono">
+            <Uptime startedAt={server?.startedAt} active={phase === 'ready'} />
+          </span>
         </span>
       </div>
 
@@ -89,4 +100,4 @@ export function StatusBar({ server, error, version, onOpenLogs, onRestart, resta
       </div>
     </header>
   );
-}
+});

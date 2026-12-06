@@ -10,8 +10,9 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const vendor = path.join(root, 'vendor');
-const backendEntry = path.join(vendor, 'server-main.cjs');
+const distServerEntry = path.join(root, 'dist-server', 'server-main.cjs');
+const vendorServerEntry = path.join(root, 'vendor', 'server-main.cjs');
+const backendEntry = fs.existsSync(distServerEntry) ? distServerEntry : vendorServerEntry;
 const home = path.join(root, '.kitsune-data', 'home');
 const runDir = path.join(home, 'run');
 
@@ -29,11 +30,13 @@ if (!fs.existsSync(keyFile)) fs.writeFileSync(keyFile, crypto.randomBytes(32).to
 const key = fs.readFileSync(keyFile, 'utf8').trim();
 
 const freePort = () =>
-  new Promise((resolve) => {
+  new Promise((resolve, reject) => {
     const srv = net.createServer();
+    srv.once('error', reject);
     srv.listen(0, '127.0.0.1', () => {
-      const p = srv.address().port;
-      srv.close(() => resolve(p));
+      const addr = srv.address();
+      const p = typeof addr === 'object' && addr ? addr.port : 0;
+      srv.close((err) => (err ? reject(err) : resolve(p)));
     });
   });
 const port = Number(process.env.KITSUNE_PORT) || (await freePort());
@@ -90,10 +93,8 @@ for (let i = 0; i < 80; i++) {
   }
 }
 
-const tokenFile = fs.existsSync(runDir)
-  ? fs.readdirSync(runDir).find((f) => f.startsWith(`local-${port}.token`))
-  : null;
-const token = tokenFile ? fs.readFileSync(path.join(runDir, tokenFile), 'utf8').trim() : '';
+const tokenPath = path.join(runDir, `local-${port}.token`);
+const token = fs.existsSync(tokenPath) ? fs.readFileSync(tokenPath, 'utf8').trim() : '';
 
 let state = null;
 if (health) {

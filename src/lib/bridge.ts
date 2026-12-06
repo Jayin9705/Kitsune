@@ -35,6 +35,7 @@ const MOCK_SERVER: ServerInfo = {
 
 const MOCK_APP: AppInfo = {
   name: 'Kitsune · mock',
+  isPackaged: false,
   productVersion: '0.0.867',
   electron: '—',
   chrome: '—',
@@ -48,6 +49,7 @@ const MOCK_APP: AppInfo = {
 };
 
 const MOCK_SETTINGS: PortalSettings = { theme: 'dark', ui: 'rebuilt', port: 4970, keepBackendOnQuit: false };
+const MOCK_LOG_LINES = ['[mock] 没有后端日志：window.jay 未注入。'];
 const MOCK_VENDOR: VendorInfo = {
   present: false,
   vendorDir: '—',
@@ -61,11 +63,10 @@ const ok = <T,>(value: T): Promise<T> => Promise.resolve(value);
 const unsubscribe = (): void => {};
 
 function mockApi(): JayApi {
+  let mockSettings: PortalSettings = { ...MOCK_SETTINGS };
   return {
     platform: 'browser' as unknown as JayApi['platform'],
-    get isPackaged(): boolean {
-      return false;
-    },
+    isPackaged: false,
     app: {
       info: () => ok<AppInfo>({ ...MOCK_APP }),
       relaunch: () => ok<void>(undefined),
@@ -73,7 +74,9 @@ function mockApi(): JayApi {
     getServerInfo: () => ok<ServerInfo>({ ...MOCK_SERVER }),
     onServerStatus: () => unsubscribe,
     restartServer: () => ok<ServerInfo>({ ...MOCK_SERVER }),
-    getBackendLog: () => ok<string[]>(['[mock] 没有后端日志：window.jay 未注入。']),
+    getBackendLog: () => ok<string[]>([...MOCK_LOG_LINES]),
+    getBackendLogDelta: (sinceSeq: number) =>
+      ok({ seq: 0, lines: sinceSeq < 0 ? [...MOCK_LOG_LINES] : [], changed: sinceSeq < 0 }),
     window: {
       minimize: () => ok<void>(undefined),
       close: () => ok<void>(undefined),
@@ -104,8 +107,11 @@ function mockApi(): JayApi {
     agents: { list: () => ok<AgentEntry[]>([]) },
     vendor: { info: () => ok<VendorInfo>({ ...MOCK_VENDOR }) },
     settings: {
-      get: () => ok<PortalSettings>({ ...MOCK_SETTINGS }),
-      set: (patch) => ok<PortalSettings>({ ...MOCK_SETTINGS, ...patch }),
+      get: () => ok<PortalSettings>({ ...mockSettings }),
+      set: (patch) => {
+        mockSettings = { ...mockSettings, ...patch };
+        return ok<PortalSettings>({ ...mockSettings });
+      },
     },
   };
 }
@@ -127,10 +133,10 @@ export const bridgeReason: string | null = hasBridge ? null : NO_BRIDGE_REASON;
 export const jay: JayApi = realBridge ?? mockApi();
 
 export function errText(err: unknown): string {
-  if (err instanceof Error) return err.message;
+  if (err instanceof Error) return err.message || err.name || 'Error';
   if (typeof err === 'string') return err;
   try {
-    return JSON.stringify(err);
+    return JSON.stringify(err) ?? String(err);
   } catch {
     return String(err);
   }
@@ -215,21 +221,23 @@ export function useServerInfo(): ServerState {
 
   useEffect(() => {
     let alive = true;
-    void safe('getServerInfo', () => jay.getServerInfo(), MOCK_SERVER).then((result) => {
-      if (!alive) return;
-      setServer(result.data);
-      setError(result.error);
-    });
+    let pushed = false;
     let off: (() => void) | null = null;
     try {
       off = jay.onServerStatus((info) => {
         if (!alive) return;
+        pushed = true;
         setServer(info);
         setError(null);
       });
     } catch (err) {
       setError(errText(err));
     }
+    void safe('getServerInfo', () => jay.getServerInfo(), MOCK_SERVER).then((result) => {
+      if (!alive || pushed) return;
+      setServer(result.data);
+      setError(result.error);
+    });
     return () => {
       alive = false;
       if (off) off();

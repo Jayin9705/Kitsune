@@ -1,13 +1,14 @@
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell, type IpcMainInvokeEvent } from 'electron';
 import fs from 'node:fs';
+import path from 'node:path';
 import { ALL_JAY_CHANNELS } from '../shared/all-channels';
 import { CH } from '../shared/channels';
 import { canOpenExternal } from '../shared/network-guard';
-import type { AppInfo, ServerInfo } from '../shared/types';
+import type { AppInfo, BackendLogDelta, ServerInfo } from '../shared/types';
 import { readAgents, vendorInfo } from './agents';
 import type { Backend } from './backend';
-import { postMessage, readLog, readRooms } from './chat';
-import { homeDir, projectRoot, ensureStateDirs } from './paths';
+import { isValidRoomId, postMessage, readLog, readRoomsAsync } from './chat';
+import { ensureStateDirs, homeDir, portableRoot, projectRoot } from './paths';
 import { readSettings, writeSettings } from './settings';
 
 interface Deps {
@@ -17,8 +18,134 @@ interface Deps {
   productVersion: string;
 }
 
+type BackendWithDelta = Backend & {
+  tailSince?: (sinceSeq?: number) => BackendLogDelta;
+};
+
 const registered = new Set<string>();
-const registeredOn = new Set<string>();
+const registeredOn = new Map<string, (...args: never[]) => void>();
+
+const UNC_PREFIX_RE = /^(\\\\|\/\/)/;
+
+/** Executables, scripts, shortcuts, and OS handlers that `shell.openPath` must never execute. */
+const BLOCKED_OPEN_EXTENSIONS = new Set([
+  '.exe',
+  '.bat',
+  '.cmd',
+  '.lnk',
+  '.ps1',
+  '.psm1',
+  '.psd1',
+  '.vbs',
+  '.vbe',
+  '.js',
+  '.jse',
+  '.mjs',
+  '.cjs',
+  '.wsf',
+  '.wsh',
+  '.msi',
+  '.msp',
+  '.mst',
+  '.scr',
+  '.com',
+  '.pif',
+  '.hta',
+  '.cpl',
+  '.msc',
+  '.jar',
+  '.reg',
+  '.inf',
+  '.scf',
+  '.url',
+  '.appref-ms',
+  '.sh',
+  '.command',
+  '.app',
+  '.dmg',
+  '.pkg',
+  '.dll',
+  '.ocx',
+  '.sys',
+  '.drv',
+  '.vb',
+  '.py',
+  '.pyw',
+  '.rb',
+  '.pl',
+]);
+
+function isSafeLocalAbsolutePath(target: unknown): target is string {
+  if (typeof target !== 'string' || target.length === 0) return false;
+  if (target.includes('\0')) return false;
+  if (UNC_PREFIX_RE.test(target)) return false;
+  return path.isAbsolute(target);
+}
+
+function tryRealpath(p: string): string {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    return path.resolve(p);
+  }
+}
+
+function isPathInsideRoot(candidateReal: string, root: string): boolean {
+  const rootReal = tryRealpath(root);
+  const a = process.platform === 'win32' ? candidateReal.toLowerCase() : candidateReal;
+  const b = process.platform === 'win32' ? rootReal.toLowerCase() : rootReal;
+  const rel = path.relative(b, a);
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+}
+
+function resolveAllowedOpenPath(target: unknown): { ok: true; realPath: string } | { ok: false; reason: string } {
+  if (!isSafeLocalAbsolutePath(target)) return { ok: false, reason: 'invalid' };
+  let real: string;
+  let st: fs.Stats;
+  try {
+    real = fs.realpathSync(target);
+    if (UNC_PREFIX_RE.test(real)) return { ok: false, reason: 'blocked' };
+    st = fs.statSync(real);
+  } catch {
+    return { ok: false, reason: 'invalid' };
+  }
+
+  if (st.isDirectory()) {
+    return { ok: true, realPath: real };
+  }
+
+  if (!st.isFile()) {
+    return { ok: false, reason: 'blocked' };
+  }
+
+  // Reject Windows Alternate Data Streams (e.g. `file.txt:payload.exe`).
+  if (path.basename(real).includes(':')) {
+    return { ok: false, reason: 'blocked' };
+  }
+
+  const ext = path.extname(real).toLowerCase();
+  if (BLOCKED_OPEN_EXTENSIONS.has(ext)) {
+    return { ok: false, reason: 'blocked' };
+  }
+  if (process.platform !== 'win32' && (st.mode & 0o111) !== 0) {
+    return { ok: false, reason: 'blocked' };
+  }
+
+  const allowedRoots = [homeDir(), projectRoot, portableRoot];
+  const insideAllowedRoot = allowedRoots.some((root) => isPathInsideRoot(real, root));
+  if (!insideAllowedRoot) {
+    return { ok: false, reason: 'blocked' };
+  }
+
+  return { ok: true, realPath: real };
+}
+
+function safeSend(win: BrowserWindow | null | undefined, channel: string, ...args: unknown[]): void {
+  if (!win || win.isDestroyed()) return;
+  const wc = win.webContents;
+  if (!wc || wc.isDestroyed()) return;
+  wc.send(channel, ...args);
+}
 
 /**
  * Safe inert return shapes for workbench IPC channels that are disabled or not backed by
@@ -133,10 +260,11 @@ function handle<T>(channel: string, fn: (event: IpcMainInvokeEvent, ...args: nev
 }
 
 function on(channel: string, fn: (...args: never[]) => void): void {
-  ipcMain.removeAllListeners(channel);
+  const prev = registeredOn.get(channel);
+  if (prev) ipcMain.removeListener(channel, prev as never);
   ipcMain.on(channel, fn as never);
   registered.add(channel);
-  registeredOn.add(channel);
+  registeredOn.set(channel, fn);
 }
 
 /**
@@ -144,6 +272,16 @@ function on(channel: string, fn: (...args: never[]) => void): void {
  * inert safe stubs so invoke()/sendSync() calls always resolve cleanly.
  */
 export function registerIpc({ backend, getWindow, ui, productVersion }: Deps): void {
+  // Cleanly remove any previous handlers/listeners registered by this module before re-registering.
+  for (const ch of registered) {
+    ipcMain.removeHandler(ch);
+  }
+  for (const [ch, listener] of registeredOn) {
+    ipcMain.removeListener(ch, listener as never);
+  }
+  registered.clear();
+  registeredOn.clear();
+
   const shapeDefaults = buildShapeDefaults(productVersion);
 
   // ------------------------------------------------------------------ app
@@ -170,12 +308,24 @@ export function registerIpc({ backend, getWindow, ui, productVersion }: Deps): v
   on('jay:internal:is-packaged', ((event: Electron.IpcMainEvent) => {
     event.returnValue = app.isPackaged;
   }) as never);
-  const doRelaunch = () => {
+
+  let relaunching = false;
+  const doRelaunch = async (): Promise<void> => {
+    if (relaunching) return;
+    relaunching = true;
+    try {
+      await backend.stop();
+    } catch {
+      /* proceed with relaunch even if backend stop reports an error */
+    }
+    delete process.env.KITSUNE_UI;
     app.relaunch();
     app.exit(0);
   };
   handle(CH.appRelaunch, doRelaunch);
-  on(CH.appRelaunch, doRelaunch as never);
+  on(CH.appRelaunch, (() => {
+    void doRelaunch().catch(() => {});
+  }) as never);
 
   // ------------------------------------------------------------------ backend
   handle<ServerInfo>(CH.serverGetInfo, () => backend.status());
@@ -186,11 +336,25 @@ export function registerIpc({ backend, getWindow, ui, productVersion }: Deps): v
     }
     return backend.status();
   });
-  handle<string[]>('jay:internal:backend-log', () => backend.tail(400));
+  handle<string[] | BackendLogDelta>('jay:internal:backend-log', (_e, sinceSeq?: unknown) => {
+    if (typeof sinceSeq === 'number' && Number.isFinite(sinceSeq)) {
+      const withDelta = backend as BackendWithDelta;
+      if (typeof withDelta.tailSince === 'function') {
+        return withDelta.tailSince(sinceSeq);
+      }
+      const lines = backend.tail(400);
+      return { seq: lines.length, lines, changed: sinceSeq !== lines.length };
+    }
+    return backend.tail(400);
+  });
 
   // ------------------------------------------------------------------ window
-  const senderWin = (sender?: Electron.WebContents) =>
-    (sender ? BrowserWindow.fromWebContents(sender) : null) ?? getWindow();
+  const senderWin = (sender?: Electron.WebContents): BrowserWindow | null => {
+    const win =
+      (sender && !sender.isDestroyed() ? BrowserWindow.fromWebContents(sender) : null) ??
+      getWindow();
+    return win && !win.isDestroyed() ? win : null;
+  };
   const doMinimize = (e: Electron.IpcMainEvent | IpcMainInvokeEvent) => senderWin(e.sender)?.minimize();
   const doClose = (e: Electron.IpcMainEvent | IpcMainInvokeEvent) => senderWin(e.sender)?.close();
   const doToggleFullscreen = (e: Electron.IpcMainEvent | IpcMainInvokeEvent) => {
@@ -202,7 +366,7 @@ export function registerIpc({ backend, getWindow, ui, productVersion }: Deps): v
   };
   const doSetZoom = (e: Electron.IpcMainEvent | IpcMainInvokeEvent, factor: number) => {
     const win = senderWin(e.sender);
-    if (!win || typeof factor !== 'number' || !Number.isFinite(factor)) return 1;
+    if (!win || win.webContents.isDestroyed() || typeof factor !== 'number' || !Number.isFinite(factor)) return 1;
     const clamped = Math.min(Math.max(factor, 0.5), 3);
     win.webContents.setZoomFactor(clamped);
     return clamped;
@@ -223,7 +387,7 @@ export function registerIpc({ backend, getWindow, ui, productVersion }: Deps): v
   handle(CH.windowFullscreenGet, (e) => senderWin(e.sender)?.isFullScreen() ?? false);
   handle(CH.windowZoomSet, doSetZoom);
   on(CH.windowZoomSet, doSetZoom as never);
-  handle(CH.windowZoomGet, (e) => e.sender.getZoomFactor());
+  handle(CH.windowZoomGet, (e) => (e.sender && !e.sender.isDestroyed() ? e.sender.getZoomFactor() : 1));
   handle('jay:window:ids', () =>
     BrowserWindow.getAllWindows()
       .filter((w) => !w.isDestroyed())
@@ -296,7 +460,7 @@ export function registerIpc({ backend, getWindow, ui, productVersion }: Deps): v
     if (typeof enabled !== 'boolean') return;
     notifySound = enabled;
     for (const win of BrowserWindow.getAllWindows()) {
-      if (!win.isDestroyed()) win.webContents.send('jay:notify:sound-changed', notifySound);
+      safeSend(win, 'jay:notify:sound-changed', notifySound);
     }
   }) as never);
 
@@ -307,16 +471,21 @@ export function registerIpc({ backend, getWindow, ui, productVersion }: Deps): v
     return true;
   };
   handle(CH.shellOpenExternal, doOpenExternal);
-  on(CH.shellOpenExternal, doOpenExternal as never);
-  handle(CH.shellOpenDroppedPath, async (_e, target: string) => {
-    if (typeof target !== 'string' || !target) return 'invalid';
-    return await shell.openPath(target);
+  on(CH.shellOpenExternal, ((e: Electron.IpcMainEvent, url: string) => {
+    void doOpenExternal(e, url).catch(() => {});
+  }) as never);
+  handle(CH.shellOpenDroppedPath, async (_e, target: unknown) => {
+    const resolved = resolveAllowedOpenPath(target);
+    if (!resolved.ok) return resolved.reason;
+    return await shell.openPath(resolved.realPath);
   });
   handle(CH.dialogPickFolder, async (e, defaultPath?: string) => {
     const win = senderWin(e.sender);
     const opts: Electron.OpenDialogOptions = {
       properties: ['openDirectory', 'createDirectory'],
-      ...(typeof defaultPath === 'string' && defaultPath ? { defaultPath } : {}),
+      ...(typeof defaultPath === 'string' && defaultPath && isSafeLocalAbsolutePath(defaultPath)
+        ? { defaultPath }
+        : {}),
     };
     const res = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
     return res.canceled ? null : (res.filePaths[0] ?? null);
@@ -325,25 +494,37 @@ export function registerIpc({ backend, getWindow, ui, productVersion }: Deps): v
     const win = senderWin(e.sender);
     const opts: Electron.OpenDialogOptions = {
       properties: ['openDirectory', 'createDirectory', 'multiSelections'],
-      ...(typeof defaultPath === 'string' && defaultPath ? { defaultPath } : {}),
+      ...(typeof defaultPath === 'string' && defaultPath && isSafeLocalAbsolutePath(defaultPath)
+        ? { defaultPath }
+        : {}),
     };
     const res = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
     return res.canceled ? [] : res.filePaths;
   });
-  handle(CH.filesReveal, (_e, target: string) => {
-    if (typeof target !== 'string' || !fs.existsSync(target)) return false;
-    shell.showItemInFolder(target);
+  handle(CH.filesReveal, (_e, target: unknown) => {
+    if (!isSafeLocalAbsolutePath(target)) return false;
+    let real: string;
+    try {
+      real = fs.realpathSync(target);
+    } catch {
+      return false;
+    }
+    if (UNC_PREFIX_RE.test(real)) return false;
+    shell.showItemInFolder(real);
     return true;
   });
   handle(CH.clipboardFilePaths, () => []);
 
   // ------------------------------------------------------------------ local collaboration layer
   ensureStateDirs();
-  handle(CH.chatRooms, () => readRooms());
-  handle(CH.chatLog, (_e, room: string, limit?: number) => readLog(String(room ?? ''), Number(limit) || 200));
-  handle(CH.chatWrite, (_e, input: { room: string; text: string }) => {
-    const room = String(input?.room ?? 'general');
-    const text = String(input?.text ?? '').slice(0, 8000);
+  handle(CH.chatRooms, () => readRoomsAsync());
+  handle(CH.chatLog, (_e, room: unknown, limit?: unknown) =>
+    readLog(typeof room === 'string' ? room : '', limit === undefined ? undefined : Number(limit)),
+  );
+  handle(CH.chatWrite, (_e, input: { room?: unknown; text?: unknown } | null | undefined) => {
+    const room = input?.room === undefined ? 'general' : typeof input.room === 'string' ? input.room : '';
+    if (!isValidRoomId(room)) throw new Error('invalid room id');
+    const text = typeof input?.text === 'string' ? input.text.slice(0, 8000) : '';
     if (!text.trim()) throw new Error('empty message');
     const id = postMessage({ room, text });
     return { id, room, path: `spool/new/${id}.json` };
@@ -353,9 +534,14 @@ export function registerIpc({ backend, getWindow, ui, productVersion }: Deps): v
   handle(CH.agentsList, () => readAgents());
   handle(CH.vendorInfo, () => vendorInfo());
   handle(CH.settingsGet, () => readSettings());
-  handle(CH.settingsSet, (_e, patch: Record<string, unknown>) => {
-    const next = writeSettings(patch ?? {});
-    if (next.theme) nativeTheme.themeSource = next.theme;
+  handle(CH.settingsSet, (_e, patch: unknown) => {
+    if (typeof patch !== 'object' || patch === null || Array.isArray(patch)) {
+      throw new Error('invalid settings patch');
+    }
+    const next = writeSettings(patch);
+    if (next.theme === 'dark' || next.theme === 'light') {
+      nativeTheme.themeSource = next.theme;
+    }
     return next;
   });
 
@@ -369,15 +555,17 @@ export function registerIpc({ backend, getWindow, ui, productVersion }: Deps): v
       stubbed += 1;
     }
     if (registeredOn.has(channel)) continue;
-    ipcMain.on(channel, (event) => {
+    const stubListener = ((event: Electron.IpcMainEvent) => {
       if (event.returnValue === undefined) event.returnValue = null;
-    });
+    }) as (...args: never[]) => void;
+    ipcMain.on(channel, stubListener as never);
+    registeredOn.set(channel, stubListener);
   }
   console.log(`[ipc] ${registered.size - stubbed} active handlers, ${stubbed} inert stubs (of ${ALL_JAY_CHANNELS.length} channels)`);
 }
 
 export function broadcastServerStatus(info: ServerInfo): void {
   for (const win of BrowserWindow.getAllWindows()) {
-    if (!win.isDestroyed()) win.webContents.send(CH.serverStatus, info);
+    safeSend(win, CH.serverStatus, info);
   }
 }

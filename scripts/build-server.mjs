@@ -2,32 +2,65 @@
 //   vendor/server-main.cjs -> dist-server/server-main.cjs
 //   vendor/server-shim.cjs -> dist-server/server-shim.cjs
 // electron/backend.ts prefers dist-server/ and falls back to vendor/.
+// Uses mtimeMs + size skip + utimesSync for fast incremental builds.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const thisFile = fileURLToPath(import.meta.url);
+const root = path.resolve(path.dirname(thisFile), '..');
 const vendor = path.join(root, 'vendor');
 const out = path.join(root, 'dist-server');
-fs.mkdirSync(out, { recursive: true });
 
-const pairs = [
+const PAIRS = [
   ['server-main.cjs', true],
   ['server-shim.cjs', false],
 ];
-let total = 0;
-for (const [name, required] of pairs) {
-  const from = path.join(vendor, name);
-  if (!fs.existsSync(from)) {
-    if (required) {
-      console.error(`[build-server] missing ${from} — run "npm run fetch:vendor" first`);
-      process.exit(1);
-    }
-    continue;
+
+function safeStat(p) {
+  try {
+    return fs.statSync(p);
+  } catch {
+    return null;
   }
-  const to = path.join(out, name);
-  fs.copyFileSync(from, to);
-  total += fs.statSync(to).size;
-  console.log(`[build-server] ${name} ${(fs.statSync(to).size / 1024 / 1024).toFixed(1)} MB`);
 }
-console.log(`[build-server] dist-server ready (${(total / 1024 / 1024).toFixed(1)} MB)`);
+
+export function buildServer() {
+  fs.mkdirSync(out, { recursive: true });
+  let total = 0;
+  let copied = 0;
+  for (const [name, required] of PAIRS) {
+    const from = path.join(vendor, name);
+    const srcStat = safeStat(from);
+    if (!srcStat) {
+      if (required) {
+        console.error(`[build-server] missing ${from} — run "npm run fetch:vendor" first`);
+        process.exit(1);
+      }
+      continue;
+    }
+    const to = path.join(out, name);
+    const dstStat = safeStat(to);
+    const upToDate =
+      dstStat !== null &&
+      dstStat.size === srcStat.size &&
+      Math.abs(dstStat.mtimeMs - srcStat.mtimeMs) < 1;
+    if (!upToDate) {
+      fs.copyFileSync(from, to);
+      fs.utimesSync(to, srcStat.atime, srcStat.mtime);
+      copied += 1;
+    }
+    total += srcStat.size;
+    console.log(
+      `[build-server] ${name} ${(srcStat.size / 1024 / 1024).toFixed(1)} MB${upToDate ? ' (up-to-date)' : ''}`,
+    );
+  }
+  console.log(
+    `[build-server] dist-server ready (${(total / 1024 / 1024).toFixed(1)} MB, copied=${copied})`,
+  );
+  return { total, copied };
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(thisFile)) {
+  buildServer();
+}

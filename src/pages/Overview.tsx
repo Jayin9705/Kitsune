@@ -1,8 +1,9 @@
-import { useState } from 'react';
-import type { ServerInfo } from '@shared/types';
-import { jay, safe, useBridgeData, useServerInfo } from '@/lib/bridge';
-import { dash, fmtBytes, fmtTime, fmtUptime, maskToken, phaseLabel, shortHash } from '@/lib/format';
+import { useEffect, useRef, useState } from 'react';
+import type { AppInfo, ServerInfo } from '@shared/types';
+import { jay, safe, useBridgeData, type SafeResult } from '@/lib/bridge';
+import { dash, fmtBytes, fmtTime, maskToken, phaseLabel, shortHash } from '@/lib/format';
 import { Badge, Card, Empty, ErrorNote, Hint, KV, type BadgeTone } from '@/components/Card';
+import { Uptime } from '@/components/Uptime';
 
 const EMPTY_SERVER: ServerInfo = {
   phase: 'stopped',
@@ -22,35 +23,58 @@ function tone(phase: string): BadgeTone {
   return 'muted';
 }
 
-/** `jay.isPackaged` 是 sendSync 的 getter，浏览器/mock 下可能抛，读的时候兜一层。 */
-function readPackaged(): string {
-  try {
-    return String(jay.isPackaged);
-  } catch {
-    return 'unknown';
-  }
+export interface OverviewProps {
+  server: ServerInfo | null;
+  serverError: string | null;
+  offline: boolean;
+  appInfo: AppInfo | null;
+  appLoading: boolean;
+  appError: string | null;
+  restarting: boolean;
+  onRestart: () => Promise<SafeResult<ServerInfo | null>>;
+  onReloadApp: () => void;
 }
 
-export function Overview() {
-  const { server, error, offline } = useServerInfo();
-  const app = useBridgeData(() => jay.app.info(), null);
+export function Overview({
+  server,
+  serverError,
+  offline,
+  appInfo,
+  appLoading,
+  appError,
+  restarting,
+  onRestart,
+  onReloadApp,
+}: OverviewProps) {
   const vendor = useBridgeData(() => jay.vendor.info(), null);
-  const [busy, setBusy] = useState(false);
   const [flash, setFlash] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const current = server ?? EMPTY_SERVER;
 
   const restart = async () => {
-    setBusy(true);
+    if (restarting) return;
     setFlash(null);
-    const result = await safe('restartServer', () => jay.restartServer(), current);
-    setFlash(result.error ? `重启失败：${result.error}` : `已请求重启，phase = ${phaseLabel(result.data.phase)}`);
-    setBusy(false);
+    const result = await onRestart();
+    if (!mountedRef.current) return;
+    if (result.error) {
+      setFlash(`重启失败：${result.error}`);
+    } else if (result.data) {
+      setFlash(`已请求重启，phase = ${phaseLabel(result.data.phase)}`);
+    }
   };
 
   const openPath = async (target: string | undefined) => {
-    if (!target) return;
+    if (!target || target === '—') return;
     const result = await safe('shell.openPath', () => jay.shell.openPath(target), '');
+    if (!mountedRef.current) return;
     setFlash(result.error ? `打开失败：${result.error}` : result.data ? `打开返回：${result.data}` : `已打开 ${target}`);
   };
 
@@ -62,14 +86,14 @@ export function Overview() {
         actions={
           <>
             <Badge tone={tone(current.phase)}>🚦 {phaseLabel(current.phase)}</Badge>
-            <button type="button" className="btn btn--ghost" onClick={() => void restart()} disabled={busy}>
-              {busy ? '重启中…' : '重启后端'}
+            <button type="button" className="btn btn--ghost" onClick={() => void restart()} disabled={restarting}>
+              {restarting ? '重启中…' : '重启后端'}
             </button>
           </>
         }
       >
         {offline ? <Hint>no bridge：当前在浏览器里运行，展示的是 mock 数据，界面功能保持可用。</Hint> : null}
-        {error ? <ErrorNote>{error}</ErrorNote> : null}
+        {serverError ? <ErrorNote>{serverError}</ErrorNote> : null}
         {current.error ? <ErrorNote>{current.error}</ErrorNote> : null}
         {flash ? <Hint>{flash}</Hint> : null}
         <KV
@@ -82,7 +106,14 @@ export function Overview() {
             { k: 'pid', v: <span className="mono">{dash(current.pid)}</span> },
             { k: '版本', v: <span className="mono">{dash(current.version)}</span> },
             { k: '启动时间', v: fmtTime(current.startedAt) },
-            { k: 'uptime', v: <span className="mono">{current.startedAt ? fmtUptime(current.startedAt) : '—'}</span> },
+            {
+              k: 'uptime',
+              v: (
+                <span className="mono">
+                  <Uptime startedAt={current.startedAt} active={current.phase === 'ready'} />
+                </span>
+              ),
+            },
             {
               k: 'token',
               v: (
@@ -103,28 +134,28 @@ export function Overview() {
           <button
             type="button"
             className="btn btn--ghost"
-            onClick={() => app.reload()}
-            disabled={app.loading}
+            onClick={onReloadApp}
+            disabled={appLoading}
           >
             刷新
           </button>
         }
       >
-        {app.error ? <ErrorNote>{app.error}</ErrorNote> : null}
-        {app.data ? (
+        {appError ? <ErrorNote>{appError}</ErrorNote> : null}
+        {appInfo ? (
           <KV
             columns={2}
             rows={[
-              { k: 'name', v: dash(app.data.name) },
-              { k: 'productVersion', v: <span className="mono">{dash(app.data.productVersion)}</span> },
-              { k: 'electron', v: <span className="mono">{dash(app.data.electron)}</span> },
-              { k: 'chrome', v: <span className="mono">{dash(app.data.chrome)}</span> },
-              { k: 'node', v: <span className="mono">{dash(app.data.node)}</span> },
-              { k: 'v8', v: <span className="mono">{dash(app.data.v8)}</span> },
-              { k: 'platform', v: <span className="mono">{dash(app.data.platform)}</span> },
-              { k: 'arch', v: <span className="mono">{dash(app.data.arch)}</span> },
-              { k: 'ui', v: <Badge tone={app.data.ui === 'rebuilt' ? 'gold' : 'warn'}>{app.data.ui}</Badge> },
-              { k: 'isPackaged', v: <span className="mono">{readPackaged()}</span> },
+              { k: 'name', v: dash(appInfo.name) },
+              { k: 'productVersion', v: <span className="mono">{dash(appInfo.productVersion)}</span> },
+              { k: 'electron', v: <span className="mono">{dash(appInfo.electron)}</span> },
+              { k: 'chrome', v: <span className="mono">{dash(appInfo.chrome)}</span> },
+              { k: 'node', v: <span className="mono">{dash(appInfo.node)}</span> },
+              { k: 'v8', v: <span className="mono">{dash(appInfo.v8)}</span> },
+              { k: 'platform', v: <span className="mono">{dash(appInfo.platform)}</span> },
+              { k: 'arch', v: <span className="mono">{dash(appInfo.arch)}</span> },
+              { k: 'ui', v: <Badge tone={appInfo.ui === 'rebuilt' ? 'gold' : 'warn'}>{appInfo.ui}</Badge> },
+              { k: 'isPackaged', v: <span className="mono">{String(appInfo.isPackaged ?? jay.isPackaged)}</span> },
             ]}
           />
         ) : (
@@ -188,14 +219,19 @@ export function Overview() {
       <Card title="目录路径" subtitle="点右侧按钮用 shell.openPath 在系统文件管理器里打开">
         <div className="pathlist">
           {[
-            { k: 'appPath', v: app.data?.appPath },
-            { k: 'home', v: app.data?.home },
+            { k: 'appPath', v: appInfo?.appPath },
+            { k: 'home', v: appInfo?.home },
             { k: 'vendorDir', v: vendor.data?.vendorDir },
           ].map((row) => (
             <div className="pathlist__row" key={row.k}>
               <span className="pathlist__k">{row.k}</span>
               <code className="pathlist__v mono break">{dash(row.v)}</code>
-              <button type="button" className="btn btn--ghost" onClick={() => void openPath(row.v)}>
+              <button
+                type="button"
+                className="btn btn--ghost"
+                onClick={() => void openPath(row.v)}
+                disabled={!row.v || row.v === '—'}
+              >
                 打开
               </button>
             </div>

@@ -1,40 +1,60 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { PortalSettings } from '@shared/types';
-import { jay, safe, useBridgeData } from '@/lib/bridge';
+import { jay, safe, type AsyncState } from '@/lib/bridge';
 import { Badge, Card, ErrorNote, Hint, KV } from '@/components/Card';
 
-const DEFAULT_SETTINGS: PortalSettings = { theme: 'dark', ui: 'rebuilt', port: 4970, keepBackendOnQuit: false };
-
 export interface SettingsProps {
+  /** 来自 App 的共享设置读取状态，避免重复调用 `jay.settings.get()`。 */
+  loaded: AsyncState<PortalSettings>;
   /** 设置变更后回传，App 负责把主题写到 <html data-theme>。 */
   onSettingsChanged: (next: PortalSettings) => void;
 }
 
-export function Settings({ onSettingsChanged }: SettingsProps) {
-  const loaded = useBridgeData(() => jay.settings.get(), DEFAULT_SETTINGS);
-  const [form, setForm] = useState<PortalSettings>(DEFAULT_SETTINGS);
-  const [portText, setPortText] = useState(String(DEFAULT_SETTINGS.port));
+export function Settings({ loaded, onSettingsChanged }: SettingsProps) {
+  const [persisted, setPersisted] = useState<PortalSettings>(loaded.data);
+  const [form, setForm] = useState<PortalSettings>(loaded.data);
+  const [portText, setPortText] = useState(() => String(loaded.data.port));
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
   const [flash, setFlash] = useState<string | null>(null);
+  const dirtyRef = useRef(false);
+  const mountedRef = useRef(true);
 
   useEffect(() => {
-    if (dirty) return;
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  // 仅在 loaded.data 变化时同步持久化值；不要监听 dirty，避免保存端口后把表单回滚到旧快照。
+  useEffect(() => {
+    setPersisted(loaded.data);
     setForm(loaded.data);
-    setPortText(String(loaded.data.port));
-  }, [loaded.data, dirty]);
+    if (!dirtyRef.current) {
+      setPortText(String(loaded.data.port));
+    }
+  }, [loaded.data]);
 
   const apply = async (patch: Partial<PortalSettings>) => {
     setBusy(true);
     setFlash(null);
     const result = await safe('settings.set', () => jay.settings.set(patch), { ...form, ...patch });
+    if (!mountedRef.current) return;
     setForm(result.data);
+    if (!result.error) {
+      setPersisted(result.data);
+    }
     // 只有真的保存了端口才覆盖输入框，避免顺手切主题时把没保存的端口输入冲掉。
     if (patch.port !== undefined) {
       setPortText(String(result.data.port));
+      dirtyRef.current = false;
       setDirty(false);
     }
     onSettingsChanged(result.data);
+    if (!result.error) {
+      loaded.reload();
+    }
     setFlash(result.error ? `保存失败：${result.error}（界面已按本地值生效）` : '已保存');
     setBusy(false);
   };
@@ -55,6 +75,8 @@ export function Settings({ onSettingsChanged }: SettingsProps) {
       setFlash(`重载失败：${err instanceof Error ? err.message : String(err)}`);
     }
   };
+
+  const portUnsaved = dirty && portText.trim() !== String(persisted.port);
 
   return (
     <div className="stack">
@@ -88,7 +110,7 @@ export function Settings({ onSettingsChanged }: SettingsProps) {
       <Card
         title="后端"
         subtitle="端口变更后需要重启后端才会生效；scope 只影响本机 127.0.0.1"
-        actions={<Badge tone={form.port === loaded.data.port ? 'ok' : 'warn'}>{form.port}</Badge>}
+        actions={<Badge tone={portUnsaved ? 'warn' : 'ok'}>{persisted.port}</Badge>}
       >
         <div className="fieldrow">
           <label className="fieldrow__label" htmlFor="port">
@@ -101,6 +123,7 @@ export function Settings({ onSettingsChanged }: SettingsProps) {
             value={portText}
             onChange={(e) => {
               setPortText(e.target.value);
+              dirtyRef.current = true;
               setDirty(true);
             }}
           />
@@ -111,9 +134,11 @@ export function Settings({ onSettingsChanged }: SettingsProps) {
             type="button"
             className="btn btn--ghost"
             onClick={() => {
+              dirtyRef.current = false;
               setDirty(false);
-              setPortText(String(loaded.data.port));
-              setForm(loaded.data);
+              setPortText(String(persisted.port));
+              setForm(persisted);
+              setFlash(null);
             }}
             disabled={busy}
           >
@@ -124,7 +149,7 @@ export function Settings({ onSettingsChanged }: SettingsProps) {
         <KV
           columns={2}
           rows={[
-            { k: '当前生效', v: <span className="mono">{loaded.data.port}</span> },
+            { k: '当前生效', v: <span className="mono">{persisted.port}</span> },
             { k: '待保存', v: <span className="mono">{portText}</span> },
             { k: 'ui', v: <span className="mono">{form.ui}</span> },
             { k: 'keepBackendOnQuit', v: <span className="mono">{String(form.keepBackendOnQuit)}</span> },

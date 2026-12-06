@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { Fragment, useMemo, useState } from 'react';
 import type { AgentEntry } from '@shared/types';
 import { jay, useBridgeData } from '@/lib/bridge';
 import { Badge, Card, Empty, ErrorNote, KV, type BadgeTone } from '@/components/Card';
@@ -12,9 +12,13 @@ function protoTone(protocol: string | undefined): BadgeTone {
   return 'muted';
 }
 
-function matches(agent: AgentEntry, q: string): boolean {
-  if (!q) return true;
-  const hay = [
+interface IndexedAgent {
+  agent: AgentEntry;
+  haystack: string;
+}
+
+function buildHaystack(agent: AgentEntry): string {
+  return [
     agent.id,
     agent.label,
     agent.kind,
@@ -26,7 +30,6 @@ function matches(agent: AgentEntry, q: string): boolean {
     .filter((v): v is string => typeof v === 'string')
     .join(' ')
     .toLowerCase();
-  return hay.includes(q);
 }
 
 export function Agents() {
@@ -34,8 +37,27 @@ export function Agents() {
   const [query, setQuery] = useState('');
   const [openId, setOpenId] = useState<string | null>(null);
 
+  const indexed = useMemo<IndexedAgent[]>(
+    () => agents.data.map((agent) => ({ agent, haystack: buildHaystack(agent) })),
+    [agents.data],
+  );
+
   const q = query.trim().toLowerCase();
-  const rows = agents.data.filter((a) => matches(a, q));
+  const rows = useMemo(
+    () => (q ? indexed.filter((item) => item.haystack.includes(q)).map((item) => item.agent) : agents.data),
+    [indexed, agents.data, q],
+  );
+
+  const openDetail = useMemo(() => {
+    if (!openId) return null;
+    const target = agents.data.find((a) => a.id === openId);
+    if (!target) return null;
+    return {
+      id: target.id,
+      installJson: target.install ? JSON.stringify(target.install, null, 2) : '—',
+      rawJson: JSON.stringify(target, null, 2),
+    };
+  }, [agents.data, openId]);
 
   return (
     <Card
@@ -52,7 +74,7 @@ export function Agents() {
             placeholder="搜索 id / label / bin / npm / protocol"
             onChange={(e) => setQuery(e.target.value)}
           />
-          <button type="button" className="btn btn--ghost" onClick={() => agents.reload()} disabled={agents.loading}>
+          <button type="button" className="btn btn--ghost" onClick={agents.reload} disabled={agents.loading}>
             {agents.loading ? '读取中…' : '刷新'}
           </button>
         </>
@@ -76,50 +98,47 @@ export function Agents() {
             </thead>
             <tbody>
               {rows.map((agent) => {
-                const open = openId === agent.id;
-                return [
-                  <tr
-                    key={agent.id}
-                    className={open ? 'row row--open' : 'row'}
-                    onClick={() => setOpenId(open ? null : agent.id)}
-                  >
-                    <td className="mono">{agent.id}</td>
-                    <td>{agent.label}</td>
-                    <td className="mono dim">{agent.bin ?? '—'}</td>
-                    <td className="mono dim">{agent.npmPackage ?? '—'}</td>
-                    <td className="mono dim break">{agent.upstreamBaseURL ?? '—'}</td>
-                    <td>
-                      <Badge tone={protoTone(agent.protocol)}>{agent.protocol ?? '—'}</Badge>
-                    </td>
-                  </tr>,
-                  open ? (
-                    <tr key={`${agent.id}-detail`} className="row row--detail">
-                      <td colSpan={6}>
-                        <KV
-                          columns={2}
-                          rows={[
-                            { k: 'kind', v: <span className="mono">{agent.kind ?? '—'}</span> },
-                            { k: 'binEnv', v: <span className="mono">{agent.binEnv ?? '—'}</span> },
-                            { k: 'baseUrlEnv', v: <span className="mono">{agent.baseUrlEnv ?? '—'}</span> },
-                            { k: 'authTokenEnv', v: <span className="mono">{agent.authTokenEnv ?? '—'}</span> },
-                            {
-                              k: 'install',
-                              v: (
-                                <pre className="codeblock mono">
-                                  {agent.install ? JSON.stringify(agent.install, null, 2) : '—'}
-                                </pre>
-                              ),
-                            },
-                            {
-                              k: 'raw',
-                              v: <pre className="codeblock mono">{JSON.stringify(agent, null, 2)}</pre>,
-                            },
-                          ]}
-                        />
+                const open = openDetail?.id === agent.id;
+                return (
+                  <Fragment key={agent.id}>
+                    <tr
+                      className={open ? 'row row--open' : 'row'}
+                      onClick={() => setOpenId(open ? null : agent.id)}
+                    >
+                      <td className="mono">{agent.id}</td>
+                      <td>{agent.label}</td>
+                      <td className="mono dim">{agent.bin ?? '—'}</td>
+                      <td className="mono dim">{agent.npmPackage ?? '—'}</td>
+                      <td className="mono dim break">{agent.upstreamBaseURL ?? '—'}</td>
+                      <td>
+                        <Badge tone={protoTone(agent.protocol)}>{agent.protocol ?? '—'}</Badge>
                       </td>
                     </tr>
-                  ) : null,
-                ];
+                    {open && openDetail ? (
+                      <tr className="row row--detail">
+                        <td colSpan={6}>
+                          <KV
+                            columns={2}
+                            rows={[
+                              { k: 'kind', v: <span className="mono">{agent.kind ?? '—'}</span> },
+                              { k: 'binEnv', v: <span className="mono">{agent.binEnv ?? '—'}</span> },
+                              { k: 'baseUrlEnv', v: <span className="mono">{agent.baseUrlEnv ?? '—'}</span> },
+                              { k: 'authTokenEnv', v: <span className="mono">{agent.authTokenEnv ?? '—'}</span> },
+                              {
+                                k: 'install',
+                                v: <pre className="codeblock mono">{openDetail.installJson}</pre>,
+                              },
+                              {
+                                k: 'raw',
+                                v: <pre className="codeblock mono">{openDetail.rawJson}</pre>,
+                              },
+                            ]}
+                          />
+                        </td>
+                      </tr>
+                    ) : null}
+                  </Fragment>
+                );
               })}
             </tbody>
           </table>

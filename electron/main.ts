@@ -1,43 +1,75 @@
-import { app, BrowserWindow, Menu, nativeTheme, session, shell } from 'electron';
+import { app, BrowserWindow, ipcMain, Menu, nativeTheme, session, shell } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { CH } from '../shared/channels';
 import {
   canOpenExternal,
   isLocalAppRequestAllowed,
   isWebviewRequestAllowed,
 } from '../shared/network-guard';
-import { Backend } from './backend';
+import { Backend, isValidPort } from './backend';
 import { broadcastServerStatus, registerIpc } from './ipc';
 import {
   defaultPort,
   distDir,
   distElectronDir,
-  ensureStateDirs,
   ensurePortableKey,
   ensureSettingJson,
+  ensureStateDirs,
   homeDir,
   projectRoot,
   vendorDir,
 } from './paths';
 import { readSettings, writeSettings } from './settings';
-import type { ServerInfo } from '../shared/types';
+import type { PortalSettings, ServerInfo } from '../shared/types';
 
-const settings = readSettings();
-const UI_VARIANT: 'rebuilt' | 'original' = (process.env.KITSUNE_UI as 'rebuilt' | 'original') ?? settings.ui;
 const SMOKE = process.env.KITSUNE_SMOKE === '1';
 const DEV_URL = process.env.VITE_DEV_SERVER_URL ?? '';
 const PRODUCT_VERSION = '0.0.867';
+const WEBVIEW_PARTITION = 'persist:jay-browser';
 
+let uiVariant: 'rebuilt' | 'original' = 'original';
 let mainWindow: BrowserWindow | null = null;
+let rendererMounted = false;
+let quitting = false;
+let relaunching = false;
+let fallbackTimer: NodeJS.Timeout | null = null;
+
 const backend = new Backend();
 const guardedSessions = new WeakSet<Electron.Session>();
+const bootBroadcastTimers = new Set<NodeJS.Timeout>();
 
-ensureStateDirs();
-ensureSettingJson();
-ensurePortableKey();
+function resolveUiVariant(fallback: 'rebuilt' | 'original'): 'rebuilt' | 'original' {
+  const raw = process.env.KITSUNE_UI?.trim();
+  if (raw === 'rebuilt' || raw === 'original') return raw;
+  return fallback;
+}
 
-function installSessionAllowlist(sess: Electron.Session, allowFn: (url: string) => boolean): void {
+function safeSend(win: BrowserWindow | null, channel: string, ...args: unknown[]): void {
+  if (!win || win.isDestroyed() || win.webContents.isDestroyed()) return;
+  try {
+    win.webContents.send(channel, ...args);
+  } catch {
+    /* window destroyed mid-dispatch */
+  }
+}
+
+function clearBootBroadcastTimers(): void {
+  for (const timer of bootBroadcastTimers) {
+    clearTimeout(timer);
+  }
+  bootBroadcastTimers.clear();
+}
+
+function clearFallbackTimer(): void {
+  if (fallbackTimer) {
+    clearTimeout(fallbackTimer);
+    fallbackTimer = null;
+  }
+}
+
+function installSessionGuards(sess: Electron.Session, allowFn: (url: string) => boolean): void {
   if (guardedSessions.has(sess)) return;
   guardedSessions.add(sess);
   sess.webRequest.onBeforeRequest((details, callback) => {
@@ -47,43 +79,41 @@ function installSessionAllowlist(sess: Electron.Session, allowFn: (url: string) 
     }
     callback({});
   });
+  sess.setPermissionRequestHandler((_wc, _permission, cb) => cb(false));
+  if (typeof sess.setPermissionCheckHandler === 'function') {
+    sess.setPermissionCheckHandler(() => false);
+  }
 }
 
 function installNetworkGuards(): void {
-  // Strict local-only allowlist for the application renderer session.
-  installSessionAllowlist(session.defaultSession, isLocalAppRequestAllowed);
-  // Dedicated embedded browser partition only permits standard web schemes.
-  installSessionAllowlist(session.fromPartition('persist:jay-browser'), isWebviewRequestAllowed);
+  // Strict local-only allowlist + permission denial for the main application session.
+  installSessionGuards(session.defaultSession, isLocalAppRequestAllowed);
+  // Dedicated embedded browser partition only permits safe non-loopback web requests and denies permissions.
+  installSessionGuards(session.fromPartition(WEBVIEW_PARTITION), isWebviewRequestAllowed);
+  // Any dynamically created session defaults to local-only + permission denial.
   app.on('session-created', (sess) => {
-    installSessionAllowlist(sess, isLocalAppRequestAllowed);
+    installSessionGuards(sess, isLocalAppRequestAllowed);
   });
 }
 
-function installWebContentsGuards(): void {
-  app.on('web-contents-created', (_event, contents) => {
-    contents.setWindowOpenHandler(({ url }) => {
-      if (canOpenExternal(url)) void shell.openExternal(url);
-      return { action: 'deny' };
-    });
-    const isAllowedNav = (url: string) =>
-      contents.getType() === 'webview' ? isWebviewRequestAllowed(url) : isLocalAppRequestAllowed(url);
-    contents.on('will-navigate', (event, url) => {
-      if (!isAllowedNav(url)) {
-        event.preventDefault();
-      }
-    });
-    contents.on('will-redirect', (event, url) => {
-      if (!isAllowedNav(url)) {
-        event.preventDefault();
-      }
-    });
-  });
+function isPathInside(rootDir: string, candidatePath: string): boolean {
+  const resolvedRoot = path.resolve(rootDir);
+  const resolvedCandidate = path.resolve(candidatePath);
+  if (process.platform === 'win32') {
+    const rootLower = resolvedRoot.toLowerCase();
+    const candLower = resolvedCandidate.toLowerCase();
+    if (candLower === rootLower) return true;
+    const prefix = rootLower.endsWith(path.sep) ? rootLower : rootLower + path.sep;
+    return candLower.startsWith(prefix);
+  }
+  const rel = path.relative(resolvedRoot, resolvedCandidate);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }
 
 function preloadPath(): string {
   // The full workbench UI (ui === 'original') uses vendor/preload.cjs when present;
   // all workbench IPC channels are handled or safely stubbed by ipc.ts.
-  if (UI_VARIANT === 'original') {
+  if (uiVariant === 'original') {
     const workbenchPreload = path.join(vendorDir, 'preload.cjs');
     if (fs.existsSync(workbenchPreload)) return workbenchPreload;
   }
@@ -92,19 +122,106 @@ function preloadPath(): string {
 
 function rendererTarget(): { kind: 'url' | 'file'; value: string } {
   if (DEV_URL) return { kind: 'url', value: DEV_URL };
-  if (UI_VARIANT === 'original') {
+  if (uiVariant === 'original') {
     const workbenchHtml = path.join(vendorDir, 'renderer', 'index.html');
     if (fs.existsSync(workbenchHtml)) return { kind: 'file', value: workbenchHtml };
   }
   return { kind: 'file', value: path.join(distDir, 'index.html') };
 }
 
-function isAllowedRendererUrl(url: string): boolean {
+function isAllowedRendererUrl(rawUrl: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return false;
+  }
   const target = rendererTarget();
-  return target.kind === 'url' ? url.startsWith(target.value) : url.startsWith('file://');
+  if (target.kind === 'url') {
+    try {
+      const expected = new URL(target.value);
+      return parsed.origin === expected.origin;
+    } catch {
+      return false;
+    }
+  }
+  if (parsed.protocol !== 'file:') return false;
+  const host = parsed.hostname.toLowerCase();
+  if (host !== '' && host !== 'localhost') return false;
+  let filePath: string;
+  try {
+    filePath = fileURLToPath(parsed);
+  } catch {
+    return false;
+  }
+  const allowedRoots = [distDir, path.join(vendorDir, 'renderer')];
+  return allowedRoots.some((root) => isPathInside(root, filePath));
 }
 
-function createWindow(): BrowserWindow {
+function installWebContentsGuards(): void {
+  app.on('web-contents-created', (_event, contents) => {
+    const isMainContents = () =>
+      Boolean(mainWindow && !mainWindow.isDestroyed() && contents === mainWindow.webContents);
+
+    // Harden any attached <webview>: strip preload, force sandbox/isolation, pin partition.
+    contents.on('will-attach-webview', (event, webPreferences, params) => {
+      delete webPreferences.preload;
+      webPreferences.nodeIntegration = false;
+      webPreferences.nodeIntegrationInSubFrames = false;
+      webPreferences.contextIsolation = true;
+      webPreferences.sandbox = true;
+      webPreferences.webSecurity = true;
+      webPreferences.allowRunningInsecureContent = false;
+      params.partition = WEBVIEW_PARTITION;
+
+      const src = typeof params.src === 'string' ? params.src.trim() : '';
+      if (src && src !== 'about:blank' && !isWebviewRequestAllowed(src)) {
+        event.preventDefault();
+      }
+    });
+
+    // Only allow external link opening from the main application window, never untrusted <webview>s.
+    contents.setWindowOpenHandler(({ url }) => {
+      if (isMainContents() && canOpenExternal(url)) {
+        void shell.openExternal(url).catch(() => undefined);
+      }
+      return { action: 'deny' };
+    });
+
+    contents.on('will-navigate', (event, url) => {
+      if (contents.getType() === 'webview') {
+        if (!isWebviewRequestAllowed(url)) event.preventDefault();
+        return;
+      }
+      if (isMainContents()) {
+        if (!isAllowedRendererUrl(url)) {
+          event.preventDefault();
+          if (canOpenExternal(url)) void shell.openExternal(url).catch(() => undefined);
+        }
+        return;
+      }
+      if (!isLocalAppRequestAllowed(url)) {
+        event.preventDefault();
+      }
+    });
+
+    contents.on('will-redirect', (event, url) => {
+      if (contents.getType() === 'webview') {
+        if (!isWebviewRequestAllowed(url)) event.preventDefault();
+        return;
+      }
+      if (isMainContents()) {
+        if (!isAllowedRendererUrl(url)) event.preventDefault();
+        return;
+      }
+      if (!isLocalAppRequestAllowed(url)) {
+        event.preventDefault();
+      }
+    });
+  });
+}
+
+function createWindow(settings: PortalSettings): BrowserWindow {
   const win = new BrowserWindow({
     width: 1280,
     height: 840,
@@ -124,38 +241,38 @@ function createWindow(): BrowserWindow {
     },
   });
 
-  win.once('ready-to-show', () => win.show());
-  win.on('enter-full-screen', () => win.webContents.send(CH.windowFullscreenChange, true));
-  win.on('leave-full-screen', () => win.webContents.send(CH.windowFullscreenChange, false));
-  win.webContents.setWindowOpenHandler(({ url }) => {
-    if (canOpenExternal(url)) void shell.openExternal(url);
-    return { action: 'deny' };
+  // Bind mainWindow before loadURL/loadFile so web-contents-created navigation guards recognize it.
+  mainWindow = win;
+  rendererMounted = false;
+
+  win.once('ready-to-show', () => {
+    if (!win.isDestroyed()) win.show();
   });
-  win.webContents.on('will-navigate', (event, url) => {
-    if (!isAllowedRendererUrl(url)) {
-      event.preventDefault();
-      if (canOpenExternal(url)) void shell.openExternal(url);
-    }
-  });
-  win.webContents.on('will-redirect', (event, url) => {
-    if (!isAllowedRendererUrl(url)) {
-      event.preventDefault();
-    }
-  });
+  win.on('enter-full-screen', () => safeSend(win, CH.windowFullscreenChange, true));
+  win.on('leave-full-screen', () => safeSend(win, CH.windowFullscreenChange, false));
   win.on('closed', () => {
-    mainWindow = null;
+    clearBootBroadcastTimers();
+    clearFallbackTimer();
+    if (mainWindow === win) mainWindow = null;
   });
 
-  if (UI_VARIANT === 'original') installWorkbenchFallback(win);
+  if (uiVariant === 'original') installWorkbenchFallback(win);
 
   const target = rendererTarget();
   if (target.kind === 'url') void win.loadURL(target.value);
   else void win.loadFile(target.value);
 
   win.webContents.on('did-finish-load', () => {
-    win.webContents.send(CH.serverStatus, backend.status());
-    console.log('[main] did-finish-load', win.webContents.getURL(), JSON.stringify(backend.status().phase));
+    if (win.isDestroyed() || win.webContents.isDestroyed()) return;
+    const status = backend.status();
+    safeSend(win, CH.serverStatus, status);
+    if (uiVariant === 'rebuilt' && status.phase === 'ready') {
+      rendererMounted = true;
+      clearBootBroadcastTimers();
+    }
+    console.log('[main] did-finish-load', win.webContents.getURL(), JSON.stringify(status.phase));
   });
+
   if (SMOKE || DEV_URL) {
     win.webContents.on('console-message', (...args: unknown[]) => {
       console.log('[renderer]', JSON.stringify(args.slice(1)).slice(0, 600));
@@ -173,27 +290,42 @@ function createWindow(): BrowserWindow {
  * Safety notice if the workbench renderer stays unmounted past 15s (e.g., backend failed to boot).
  */
 function installWorkbenchFallback(win: BrowserWindow): void {
-  const timer = setTimeout(() => {
-    if (win.isDestroyed()) return;
+  clearFallbackTimer();
+  fallbackTimer = setTimeout(() => {
+    fallbackTimer = null;
+    if (win.isDestroyed() || win.webContents.isDestroyed()) return;
     win.webContents
       .executeJavaScript(
-        `(() => { const text = (document.body.innerText || '').trim(); return { splash: text.length < 120 && /正在启动本地服务|马上就来/.test(text), children: document.getElementById('root')?.childElementCount ?? 0 }; })()`,
+        `(() => {
+          const text = (document.body?.innerText || '').trim();
+          return {
+            splash: text.length < 120 && /正在启动本地服务|马上就来/.test(text),
+            children: document.getElementById('root')?.childElementCount ?? 0,
+          };
+        })()`,
         true,
       )
       .then((state: { splash: boolean; children: number }) => {
+        if (win.isDestroyed() || win.webContents.isDestroyed()) return;
         if (!state.splash && state.children > 0) return;
         const backendUrl = JSON.stringify(backend.status().url ?? '(未就绪)');
         return win.webContents.executeJavaScript(
           `(() => {
-            if (document.getElementById('jay-workbench-fallback')) return 'already';
+            if (!document.body || document.getElementById('jay-workbench-fallback')) return 'already';
             const d = document.createElement('div');
             d.id = 'jay-workbench-fallback';
             d.setAttribute('style', 'position:fixed;inset:0;z-index:2147483647;background:#16161a;color:#e8e6e3;' +
               'font:13px/1.7 ui-sans-serif,-apple-system,"PingFang SC",sans-serif;padding:9vh 8vw;overflow:auto');
-            d.innerHTML = '<h1 style="margin:0 0 10px;font-size:20px;color:#e8b96a">工作台界面未能挂载</h1>' +
-              '<p style="margin:0 0 14px;max-width:760px;color:#c9c7c2">' +
-              '工作台渲染层在超时时间内未完成初始化，可能本地后端尚未就绪或存在 IPC 报错。按 Ctrl+Shift+I 可打开开发者工具查看 Console。</p>' +
-              '<p style="color:#8f8d88;font-size:12px">后端状态：' + ${backendUrl} + '</p>';
+            const h1 = document.createElement('h1');
+            h1.setAttribute('style', 'margin:0 0 10px;font-size:20px;color:#e8b96a');
+            h1.textContent = '工作台界面未能挂载';
+            const p1 = document.createElement('p');
+            p1.setAttribute('style', 'margin:0 0 14px;max-width:760px;color:#c9c7c2');
+            p1.textContent = '工作台渲染层在超时时间内未完成初始化，可能本地后端尚未就绪或存在 IPC 报错。按 Ctrl+Shift+I 可打开开发者工具查看 Console。';
+            const p2 = document.createElement('p');
+            p2.setAttribute('style', 'color:#8f8d88;font-size:12px');
+            p2.textContent = '后端状态：' + ${backendUrl};
+            d.append(h1, p1, p2);
             document.body.appendChild(d);
             return 'injected';
           })()`,
@@ -201,8 +333,23 @@ function installWorkbenchFallback(win: BrowserWindow): void {
         );
       })
       .catch(() => undefined);
-  }, 15000);
-  win.on('closed', () => clearTimeout(timer));
+  }, 15_000);
+}
+
+async function switchUiAndRelaunch(nextUi: 'rebuilt' | 'original'): Promise<void> {
+  if (relaunching) return;
+  relaunching = true;
+  clearBootBroadcastTimers();
+  clearFallbackTimer();
+  writeSettings({ ui: nextUi });
+  delete process.env.KITSUNE_UI;
+  try {
+    await backend.stop();
+  } catch {
+    /* best-effort backend stop before relaunch */
+  }
+  app.relaunch();
+  app.exit(0);
 }
 
 function buildMenu(): void {
@@ -212,7 +359,7 @@ function buildMenu(): void {
       submenu: [
         {
           label: '打开状态目录',
-          click: () => void shell.openPath(homeDir()),
+          click: () => void shell.openPath(homeDir()).catch(() => undefined),
         },
         { type: 'separator' },
         { role: 'quit', label: '退出' },
@@ -230,11 +377,9 @@ function buildMenu(): void {
         { role: 'zoomOut', label: '缩小' },
         { type: 'separator' },
         {
-          label: UI_VARIANT === 'original' ? '切换到轻量控制台并重启' : '切换到完整工作台并重启',
+          label: uiVariant === 'original' ? '切换到轻量控制台并重启' : '切换到完整工作台并重启',
           click: () => {
-            writeSettings({ ui: UI_VARIANT === 'original' ? 'rebuilt' : 'original' });
-            app.relaunch();
-            app.exit(0);
+            void switchUiAndRelaunch(uiVariant === 'original' ? 'rebuilt' : 'original');
           },
         },
         { type: 'separator' },
@@ -263,28 +408,49 @@ function buildMenu(): void {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
-async function boot(): Promise<void> {
-  nativeTheme.themeSource = settings.theme;
+function scheduleBootStatusBroadcasts(): void {
+  clearBootBroadcastTimers();
+  if (rendererMounted) return;
+  for (const delay of [600, 1600, 3200]) {
+    const timer = setTimeout(() => {
+      bootBroadcastTimers.delete(timer);
+      if (rendererMounted) return;
+      safeSend(mainWindow, CH.serverStatus, backend.status());
+    }, delay);
+    bootBroadcastTimers.add(timer);
+  }
+}
+
+async function boot(settings: PortalSettings, backendStartPromise: Promise<ServerInfo>): Promise<void> {
+  nativeTheme.themeSource = settings.theme === 'light' ? 'light' : 'dark';
   installNetworkGuards();
   installWebContentsGuards();
-  session.defaultSession.setPermissionRequestHandler((_wc, _permission, cb) => cb(false));
   buildMenu();
-  mainWindow = createWindow();
+
+  // Register IPC before creating BrowserWindow so preload sendSync calls never race.
   registerIpc({
     backend,
     getWindow: () => mainWindow,
-    ui: UI_VARIANT,
+    ui: uiVariant,
     productVersion: PRODUCT_VERSION,
   });
+
+  // Cancel fallback broadcasts and mount timeout as soon as the workbench renderer mounts.
+  ipcMain.on('jay:window:renderer-mounted', () => {
+    rendererMounted = true;
+    clearBootBroadcastTimers();
+    clearFallbackTimer();
+    safeSend(mainWindow, CH.serverStatus, backend.status());
+  });
+
   backend.on('status', (info: ServerInfo) => broadcastServerStatus(info));
 
-  const preferredPort = process.env.KITSUNE_PORT ? defaultPort() : (settings.port || defaultPort());
-  const info = await backend.start(preferredPort);
-  // The workbench renderer may subscribe to server status after mount; re-announce briefly.
-  for (const delay of [600, 1600, 3200]) {
-    setTimeout(() => {
-      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(CH.serverStatus, backend.status());
-    }, delay);
+  createWindow(settings);
+
+  const info = await backendStartPromise;
+  broadcastServerStatus(info);
+  if (!rendererMounted) {
+    scheduleBootStatusBroadcasts();
   }
   console.log(`[main] backend ${info.phase} on ${info.url} (pid ${info.pid}, version ${info.version})`);
 
@@ -294,46 +460,96 @@ async function boot(): Promise<void> {
 /** Headed smoke test: capture the window, print state, exit. Used by `npm run smoke:ui`. */
 async function runSmoke(info: ServerInfo): Promise<void> {
   const win = mainWindow;
-  if (!win) return;
+  if (!win || win.isDestroyed() || win.webContents.isDestroyed()) return;
   if (!win.isVisible()) win.show();
   await new Promise((r) => setTimeout(r, Number(process.env.KITSUNE_SMOKE_WAIT) || 3000));
   try {
+    if (win.isDestroyed() || win.webContents.isDestroyed()) return;
     const image = await win.webContents.capturePage();
-    const out = path.join(projectRoot, `smoke-window-${UI_VARIANT}.png`);
+    const out = path.join(projectRoot, `smoke-window-${uiVariant}.png`);
     fs.writeFileSync(out, image.toPNG());
     console.log('[smoke] screenshot', out, image.getSize());
     console.log('[smoke] title', win.getTitle(), 'url', win.webContents.getURL());
     console.log('[smoke] backend', JSON.stringify(info));
     const probe = await win.webContents.executeJavaScript(
-      `({ hasJay: !!window.jay, keys: window.jay ? Object.keys(window.jay) : [], body: document.body.innerText.slice(0, 400) })`,
+      `({ hasJay: !!window.jay, keys: window.jay ? Object.keys(window.jay) : [], body: (document.body?.innerText || '').slice(0, 400) })`,
       true,
     );
     console.log('[smoke] renderer', JSON.stringify(probe).slice(0, 900));
   } catch (err) {
     console.error('[smoke] failed', err);
   } finally {
+    clearBootBroadcastTimers();
+    clearFallbackTimer();
     await backend.stop();
     app.exit(0);
   }
 }
 
+// Acquire single-instance lock BEFORE any state directory, settings, or key I/O.
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
+  ensureStateDirs();
+  ensureSettingJson();
+  ensurePortableKey();
+  const initialSettings = readSettings();
+  uiVariant = resolveUiVariant(initialSettings.ui);
+
+  // Kick off backend boot immediately so V8 module load overlaps Chromium initialization.
+  const preferredPort = process.env.KITSUNE_PORT
+    ? defaultPort()
+    : (isValidPort(initialSettings.port) ? initialSettings.port : defaultPort());
+  const backendStartPromise = backend.start(preferredPort);
+
   app.on('second-instance', () => {
-    if (mainWindow) {
+    if (mainWindow && !mainWindow.isDestroyed()) {
       if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    } else if (app.isReady()) {
+      createWindow(readSettings());
+    }
+  });
+
+  app.on('activate', () => {
+    if (!app.isReady()) return;
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      createWindow(readSettings());
+    } else {
+      mainWindow.show();
       mainWindow.focus();
     }
   });
-  app.whenReady().then(boot).catch((err) => {
-    console.error('[main] boot failed', err);
-    app.exit(1);
-  });
+
+  app.whenReady()
+    .then(() => boot(initialSettings, backendStartPromise))
+    .catch(async (err) => {
+      console.error('[main] boot failed', err);
+      clearBootBroadcastTimers();
+      clearFallbackTimer();
+      try {
+        await backend.stop();
+      } catch {
+        /* ignore cleanup failure */
+      }
+      app.exit(1);
+    });
+
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') app.quit();
   });
-  app.on('before-quit', () => {
-    if (!readSettings().keepBackendOnQuit) void backend.stop();
+
+  app.on('before-quit', (event) => {
+    clearBootBroadcastTimers();
+    clearFallbackTimer();
+    if (quitting || relaunching || readSettings().keepBackendOnQuit) return;
+    event.preventDefault();
+    quitting = true;
+    void backend
+      .stop()
+      .catch(() => undefined)
+      .finally(() => {
+        app.exit(0);
+      });
   });
 }

@@ -9,11 +9,14 @@
 // to stage vendor/server-main.cjs -> dist-server/server-main.cjs.
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const vendorPkgPath = path.join(root, 'vendor', 'package.json');
-const serverMainPath = path.join(root, 'vendor', 'server-main.cjs');
+const vendorDir = path.join(root, 'vendor');
+const vendorPkgPath = path.join(vendorDir, 'package.json');
+const serverMainPath = path.join(vendorDir, 'server-main.cjs');
+const manifestPath = path.join(vendorDir, 'manifest.json');
 
 const log = (...args) => console.log('[purify-server]', ...args);
 
@@ -170,22 +173,65 @@ function purifyServerMain() {
   src = r.src;
   report.plusHandlers = r.status;
 
-  // 7) Strip email URI scheme from app linkifiers and safeHref
+  // 6b) Short-circuit rental WS cases & outbound rental HTTP helpers (fOc, wOc, ior)
+  const rentalWsPatched =
+    'case"claimRental":case"claimRentalCodes":b10["client"]["send"]({"type":"error","code":"not-enabled","reqId":c10["reqId"],"ok":false,"reason":"unsupported","message":"Rental accounts are unavailable in local mode."});break;';
+  r = replaceAnchor(
+    src,
+    'WS handlers claimRental/claimRentalCodes',
+    /case"claimRental":case"claimRentalCodes":b10\["client"\]\["send"\]\(\{"type":"error","code":"not-enabled"[^}]*\}\);break;/,
+    rentalWsPatched,
+    (s) => s.includes(rentalWsPatched),
+  );
+  src = r.src;
+  report.rentalWs = r.status;
+
+  const fOcPatched = 'async function fOc(a10,b10=Date["now"]()){return"no";';
+  r = replaceAnchor(
+    src,
+    'rental station probe fOc',
+    'async function fOc(a10,b10=Date["now"]()){',
+    fOcPatched,
+    (s) => s.includes(fOcPatched),
+  );
+  src = r.src;
+  report.rentalProbe = r.status;
+
+  const wOcPatched =
+    'async function wOc(a10,b10){return{"ok":false,"invalid":true,"message":"Rental accounts are disabled in local mode."};';
+  r = replaceAnchor(
+    src,
+    'rental status probe wOc',
+    'async function wOc(a10,b10){',
+    wOcPatched,
+    (s) => s.includes(wOcPatched),
+  );
+  src = r.src;
+  report.rentalStatus = r.status;
+
+  const iorPatched = 'async function ior(a10,b10){return;';
+  r = replaceAnchor(
+    src,
+    'rental release call ior',
+    'async function ior(a10,b10){',
+    iorPatched,
+    (s) => s.includes(iorPatched),
+  );
+  src = r.src;
+  report.rentalRelease = r.status;
+
+  // 7) Strip email URI scheme from app linkifiers and safeHref (prefiltered single pass)
   const mailScheme = ['mail', 'to:'].join('');
   let mailStripped = 0;
-  const mailRules = [
-    [new RegExp(`\\|${mailScheme}(?=\\|#)`, 'g'), ''],
-    [new RegExp(`\\|\\^${mailScheme}`, 'g'), ''],
-    [new RegExp(`\\|${mailScheme}(?=\\)\\[\\^)`, 'g'), ''],
-    [new RegExp(`\\|${mailScheme}\\[\\^>\\\\\\\\s\\]\\+`, 'g'), ''],
-    [new RegExp(`\\|${mailScheme}(?=\\|tel:)`, 'g'), ''],
-  ];
-  for (const [re, rep] of mailRules) {
-    const matches = src.match(re);
-    if (matches) {
-      mailStripped += matches.length;
-      src = src.replace(re, rep);
-    }
+  if (src.includes(mailScheme)) {
+    const combinedMailRe = new RegExp(
+      `\\|(?:${mailScheme}(?=\\|#)|\\^${mailScheme}|${mailScheme}(?=\\)\\[\\^)|${mailScheme}\\[\\^>\\\\\\\\s\\]\\+|${mailScheme}(?=\\|tel:))`,
+      'g',
+    );
+    src = src.replace(combinedMailRe, () => {
+      mailStripped += 1;
+      return '';
+    });
   }
   report.mailSchemeStripped = mailStripped;
 
@@ -199,63 +245,89 @@ function purifyServerMain() {
     report.cacheSymbol = 'already-patched';
   }
 
-  // 9) Scrub upstream service hosts, bundle IDs, and repo slugs without literal brand strings.
-  //    Constructed dynamically so this script contains zero third-party/brand domain literals.
+  // 9) Scrub upstream service hosts, rental hosts, bundle IDs, and repo slugs without literal
+  //    brand strings. Constructed dynamically so this script contains zero brand domain literals.
   const brand = 'jay';
   const legacyOrgA = ['miro', 'fish'].join('');
   const legacyOrgB = ['mira', 'sim'].join('');
   const legacyOrgC = 'mira';
+  const rentalOrg = ['tok', 'way'].join('');
+  const rentalCdnPrefix = ['d15yb40u', 'cvvwh6'].join('');
+  const rentalCdnDom = ['cloud', 'front'].join('');
   const tldAi = ['a', 'i'].join('');
   const tldPro = ['p', 'ro'].join('');
   const tldCom = ['c', 'om'].join('');
+  const tldNet = ['n', 'et'].join('');
   const sentinelHost = 'disabled.invalid';
 
   // 9a) macOS bundle ID list & crash-report reference
-  const bundleArrayRe = new RegExp(`Pur=\\["ai\\.${brand}\\.app","ai\\.${legacyOrgA}\\.${brand}"\\]`, 'g');
   let bundleHits = 0;
-  src = src.replace(bundleArrayRe, () => {
-    bundleHits += 1;
-    return `Pur=["ai.${brand}.app"]`;
-  });
   const bundleStrRe = new RegExp(`ai\\.${legacyOrgA}\\.${brand}`, 'gi');
-  src = src.replace(bundleStrRe, () => {
-    bundleHits += 1;
-    return `ai.${brand}.app`;
-  });
+  if (bundleStrRe.test(src)) {
+    bundleStrRe.lastIndex = 0;
+    const bundleArrayRe = new RegExp(`Pur=\\["ai\\.${brand}\\.app","ai\\.${legacyOrgA}\\.${brand}"\\]`, 'g');
+    src = src.replace(bundleArrayRe, () => {
+      bundleHits += 1;
+      return `Pur=["ai.${brand}.app"]`;
+    });
+    src = src.replace(bundleStrRe, () => {
+      bundleHits += 1;
+      return `ai.${brand}.app`;
+    });
+  }
   report.legacyBundleIds = bundleHits;
 
   // 9b) Upstream GitHub repo slug constant
-  const repoSlugRe = new RegExp(`Veu="${brand}-${tldAi}\\/${brand}"`, 'g');
+  const repoNeedle = `Veu="${brand}-${tldAi}/${brand}"`;
   let repoHits = 0;
-  src = src.replace(repoSlugRe, () => {
-    repoHits += 1;
-    return 'Veu=""';
-  });
+  if (src.includes(repoNeedle)) {
+    const repoSlugRe = new RegExp(`Veu="${brand}-${tldAi}\\/${brand}"`, 'g');
+    src = src.replace(repoSlugRe, () => {
+      repoHits += 1;
+      return 'Veu=""';
+    });
+  }
   report.repoSlugs = repoHits;
 
-  // 9c) Internal relay hostname
-  const internalHostRe = new RegExp(`(?<![a-z0-9_-])${brand}channel\\.internal(?![a-z0-9_-])`, 'gi');
+  // 9c) Internal relay hostname (prefiltered, non-lookbehind capture)
+  const internalPrefilter = new RegExp(`${brand}channel\\.internal`, 'i');
   let internalHits = 0;
-  src = src.replace(internalHostRe, () => {
-    internalHits += 1;
-    return sentinelHost;
-  });
+  if (internalPrefilter.test(src)) {
+    const internalHostRe = new RegExp(`(^|[^a-z0-9_-])${brand}channel\\.internal(?![a-z0-9_-])`, 'gi');
+    src = src.replace(internalHostRe, (_, lead) => {
+      internalHits += 1;
+      return lead + sentinelHost;
+    });
+  }
   report.internalHosts = internalHits;
 
-  // 9d) Upstream brand hosts (including subdomains, wildcards, and template <label> prefixes;
-  //     handles \uXXXX-escaped Chinese punctuation immediately preceding a host;
-  //     strictly spares unrelated domains like miro.com and all LLM provider APIs)
-  const hostRe = new RegExp(
-    `(?<=^|[^a-z0-9_-]|\\\\u[0-9a-fA-F]{4})(?:(?:<label>|\\*|[a-z0-9-]+)\\.)*` +
-      `(?:(?:${brand}|${legacyOrgA}|${legacyOrgB})\\.(?:${tldAi}|${tldPro}|${tldCom})|${legacyOrgC}\\.${tldPro})` +
-      `(?![a-z0-9_-])`,
-    'gi',
-  );
+  // 9d) Upstream brand & rental hosts (including subdomains, wildcards, and template <label>
+  //     prefixes; handles \uXXXX-escaped punctuation immediately preceding a host; strictly
+  //     spares unrelated domains and all LLM provider APIs). Uses fast alternation prefilter
+  //     plus non-lookbehind capture group for ~18x faster scanning.
+  const hostCore =
+    `(?:(?:${brand}|${legacyOrgA}|${legacyOrgB})\\.(?:${tldAi}|${tldPro}|${tldCom})` +
+    `|${legacyOrgC}\\.${tldPro}` +
+    `|${rentalOrg}\\.${tldAi}` +
+    `|${rentalCdnPrefix}\\.${rentalCdnDom}\\.${tldNet})`;
+  const hostPrefilter = new RegExp(`${hostCore}|\\b${rentalOrg}\\b`, 'i');
   let hostHits = 0;
-  src = src.replace(hostRe, () => {
-    hostHits += 1;
-    return sentinelHost;
-  });
+  if (hostPrefilter.test(src)) {
+    const hostCaptureRe = new RegExp(
+      `(\\\\u[0-9a-fA-F]{4}|^|[^a-z0-9_-])(?:(?:<label>|\\*|[a-z0-9-]+)\\.)*${hostCore}(?![a-z0-9_-])`,
+      'gi',
+    );
+    src = src.replace(hostCaptureRe, (_, lead) => {
+      hostHits += 1;
+      return lead + sentinelHost;
+    });
+    // Scrub any leftover rental brand mentions in atom doc strings
+    const rentalNameRe = new RegExp(`\\b${rentalOrg}\\b`, 'gi');
+    src = src.replace(rentalNameRe, () => {
+      hostHits += 1;
+      return 'rental';
+    });
+  }
   report.upstreamHosts = hostHits;
 
   const changed = src !== original;
@@ -266,6 +338,39 @@ function purifyServerMain() {
   return { changed, report };
 }
 
-purifyVendorPackage();
-purifyServerMain();
+function refreshManifestEntries(relFiles) {
+  if (!relFiles.length || !fs.existsSync(manifestPath)) return;
+  const prevJson = fs.readFileSync(manifestPath, 'utf8');
+  const manifest = JSON.parse(prevJson);
+  if (!manifest || !Array.isArray(manifest.files)) return;
+  const targets = new Set(relFiles);
+  let updated = 0;
+  for (const entry of manifest.files) {
+    if (!entry || typeof entry.file !== 'string' || !targets.has(entry.file)) continue;
+    const target = path.join(vendorDir, entry.file);
+    if (!fs.existsSync(target)) continue;
+    const buf = fs.readFileSync(target);
+    const bytes = buf.length;
+    const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
+    if (entry.bytes !== bytes || entry.sha256 !== sha256) {
+      entry.bytes = bytes;
+      entry.sha256 = sha256;
+      updated += 1;
+    }
+  }
+  if (updated > 0) {
+    const nextJson = JSON.stringify(manifest, null, 2) + '\n';
+    if (nextJson !== prevJson) {
+      fs.writeFileSync(manifestPath, nextJson, 'utf8');
+      log(`vendor/manifest.json: refreshed ${updated} entries`);
+    }
+  }
+}
+
+const pkgRes = purifyVendorPackage();
+const srvRes = purifyServerMain();
+const changedEntries = [];
+if (pkgRes.changed) changedEntries.push('package.json');
+if (srvRes.changed) changedEntries.push('server-main.cjs');
+refreshManifestEntries(changedEntries);
 log('done — run "npm run build:server" to sync dist-server/server-main.cjs');

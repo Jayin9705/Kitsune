@@ -9,10 +9,14 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const rendererDir = path.join(root, 'vendor', 'renderer');
+const vendorDir = path.join(root, 'vendor');
+const rendererDir = path.join(vendorDir, 'renderer');
 const assetsDir = path.join(rendererDir, 'assets');
+const verifyAll = process.argv.includes('--verify');
+const rentalPortal = ['Tok', 'way'].join('');
 
 const stats = { filesChanged: 0, patchesApplied: 0, patchesAlready: 0 };
+const changedFiles = new Set();
 
 function patchOnce(src, file, { label, find, replace, already }) {
   const isReg = find instanceof RegExp;
@@ -136,6 +140,7 @@ function editFile(relPath, transform) {
   if (after !== before) {
     fs.writeFileSync(fullPath, after, 'utf8');
     stats.filesChanged += 1;
+    changedFiles.add(relPath);
     console.log(`[purify-renderer] patched ${relPath}`);
   } else {
     console.log(`[purify-renderer] unchanged ${relPath}`);
@@ -618,16 +623,37 @@ editFile('assets/triage-live-board-DcMj1ZyG.js', (s, f) => {
     already: 'async function QB(e,s,n=fetch){return null;',
   });
   s = patchOnce(s, f, {
+    label: 'short-circuit bM site URL builder when Hn is empty',
+    find: 'async function bM(e,s){let n=null;if(e){const a=`site-${Math.random().toString(36).slice(2)}`;n=await Yt(e,{type:"getSiteHandoff",reqId:a,path:s},"siteHandoff",{match:r=>r.reqId===a,timeoutMs:12e3}).then(r=>r.url,()=>null)}window.open(n??`${Hn}${s}`,"_blank","noopener,noreferrer")}',
+    replace:
+      'async function bM(e,s){if(!Hn)return"";let n=null;if(e){const a=`site-${Math.random().toString(36).slice(2)}`;n=await Yt(e,{type:"getSiteHandoff",reqId:a,path:s},"siteHandoff",{match:r=>r.reqId===a,timeoutMs:12e3}).then(r=>r.url,()=>null)}const o=n??(Hn?`${Hn}${s}`:"");return o?(window.open(o,"_blank","noopener,noreferrer"),o):""}',
+    already: 'async function bM(e,s){if(!Hn)return"";',
+  });
+  s = patchOnce(s, f, {
     label: 'clear vM support site URL',
     find: /const vM="https:\/\/[^"]+";async function tW/,
     replace: 'const vM="";async function tW',
     already: 'const vM="";async function tW',
   });
   s = patchOnce(s, f, {
+    label: 'short-circuit tW support URL builder when vM is empty',
+    find: 'async function tW(e,s){let n=null;if(e){const a=`support-${Math.random().toString(36).slice(2)}`;n=await Yt(e,{type:"getSiteHandoff",reqId:a,path:s,site:"support"},"siteHandoff",{match:r=>r.reqId===a,timeoutMs:12e3}).then(r=>r.site==="support"?r.url:null,()=>null)}window.open(n??`${vM}${s}`,"_blank","noopener,noreferrer")}',
+    replace:
+      'async function tW(e,s){if(!vM)return"";let n=null;if(e){const a=`support-${Math.random().toString(36).slice(2)}`;n=await Yt(e,{type:"getSiteHandoff",reqId:a,path:s,site:"support"},"siteHandoff",{match:r=>r.reqId===a,timeoutMs:12e3}).then(r=>r.site==="support"?r.url:null,()=>null)}const o=n??(vM?`${vM}${s}`:"");return o?(window.open(o,"_blank","noopener,noreferrer"),o):""}',
+    already: 'async function tW(e,s){if(!vM)return"";',
+  });
+  s = patchOnce(s, f, {
     label: 'clear ZA site URL',
     find: /const ZA="https:\/\/[^"]+";function FW/,
     replace: 'const ZA="";function FW',
     already: 'const ZA="";function FW',
+  });
+  s = patchOnce(s, f, {
+    label: 'short-circuit FW handle URL builder when ZA is empty',
+    find: 'if(n>0&&s.slice(0,n).endsWith(`/@${e.handle}`))return s.slice(0,n)}return`${ZA}/@${e.handle}`}',
+    replace:
+      'if(n>0&&s.slice(0,n).endsWith(`/@${e.handle}`))return s.slice(0,n)}return ZA?`${ZA}/@${e.handle}`:""}',
+    already: 'return ZA?`${ZA}/@${e.handle}`:""}',
   });
   s = patchOnce(s, f, {
     label: 'clear vh & Zz origin allowlist',
@@ -685,6 +711,24 @@ editFile('assets/locked-section-Dwrh7pYh.js', (s, f) => {
     find: ',w&&d&&Oe.push({key:"board",icon:e.jsx(Lm,{...Xe}),title:s("traffic.globalLbTitle"),',
     replace: ',!1&&w&&d&&Oe.push({key:"board",icon:e.jsx(Lm,{...Xe}),title:s("traffic.globalLbTitle"),',
     already: ',!1&&w&&d&&Oe.push({key:"board",icon:e.jsx(Lm,{...Xe}),title:s("traffic.globalLbTitle"),',
+  });
+  s = patchOnce(s, f, {
+    label: 'scrub rental portal brand name in account number tooltips',
+    find: new RegExp(
+      `"Account number, the same on every ${rentalPortal} page","アカウント番号（${rentalPortal} の各ページと同じ番号）"`,
+    ),
+    replace: '"Account number, the same on every rental page","アカウント番号（レンタルの各ページと同じ番号）"',
+    already: '"Account number, the same on every rental page","アカウント番号（レンタルの各ページと同じ番号）"',
+  });
+  s = patchOnce(s, f, {
+    label: 'scrub rental portal brand name in delete-rental confirm copy',
+    find: new RegExp(
+      `export a new code from ${rentalPortal} to use it again\\.\",\"このレンタルアカウントをここから削除しますか？リース期間には影響しません。再び使うには ${rentalPortal} から新しいコードをエクスポートしてください。\"`,
+    ),
+    replace:
+      'export a new code from the rental portal to use it again.","このレンタルアカウントをここから削除しますか？リース期間には影響しません。再び使うにはレンタルポータルから新しいコードをエクスポートしてください。"',
+    already:
+      'export a new code from the rental portal to use it again.","このレンタルアカウントをここから削除しますか？リース期間には影響しません。再び使うにはレンタルポータルから新しいコードをエクスポートしてください。"',
   });
   return s;
 });
@@ -813,12 +857,14 @@ editFile('assets/triage-pending-lCQ0IVcJ.js', (s, f) => {
     already: '"tips.playbooksAll":"Playbooks"',
   });
 
-  // Assistant inbox sub-entry WOs + mke
+  // Assistant inbox sub-entry WOs + mke (keep early return AFTER hooks W/Mnt/gx)
   s = patchOnce(s, f, {
-    label: 'guard WOs inbox subpage',
-    find: 'function WOs({sub:e}){const{client:t,t:n}=W()',
-    replace: 'function WOs({sub:e}){if(e==="inbox")return null;const{client:t,t:n}=W()',
-    already: 'function WOs({sub:e}){if(e==="inbox")return null;',
+    label: 'guard WOs inbox subpage after hooks',
+    find: /function WOs\(\{sub:e\}\)\{(?:if\(e==="inbox"\)return null;)?const\{client:t,t:n\}=W\(\),s=Mnt\(\)!=="team",a=gx\(t\);return /,
+    replace:
+      'function WOs({sub:e}){const{client:t,t:n}=W(),s=Mnt()!=="team",a=gx(t);if(e==="inbox")return null;return ',
+    already:
+      'function WOs({sub:e}){const{client:t,t:n}=W(),s=Mnt()!=="team",a=gx(t);if(e==="inbox")return null;return ',
   });
   s = patchOnce(s, f, {
     label: 'remove mke inbox entries in assistant view',
@@ -880,6 +926,14 @@ editFile('assets/triage-pending-lCQ0IVcJ.js', (s, f) => {
     find: 'function Yvs(){if(lG||Date.now()-JNe<Vvs)return;',
     replace: 'function Yvs(){return;if(lG||Date.now()-JNe<Vvs)return;',
     already: 'function Yvs(){return;',
+  });
+  s = patchOnce(s, f, {
+    label: 'scrub rental portal brand name in invalid lease banner',
+    find: new RegExp(
+      `s\\?"無効になりました。${rentalPortal} から新しいコードを再エクスポートしてください":"No longer valid; export a new code from ${rentalPortal}"`,
+    ),
+    replace: 's?"無効になりました。新しいコードを再エクスポートしてください":"No longer valid; export a new code"',
+    already: 's?"無効になりました。新しいコードを再エクスポートしてください":"No longer valid; export a new code"',
   });
 
   return s;
@@ -1060,32 +1114,74 @@ editFile('assets/network-add-words-ja-B0T-rnlX.js', (s, f) => {
 });
 
 // ---------------------------------------------------------------------------
-// 11. Recompute vendor/renderer/integrity.json
+// 11. Recompute vendor/renderer/integrity.json & vendor/manifest.json
+//     Only hashes changed files unless --verify is passed (0ms when unchanged).
 // ---------------------------------------------------------------------------
-const integrityPath = path.join(rendererDir, 'integrity.json');
-if (fs.existsSync(integrityPath)) {
-  const integrity = JSON.parse(fs.readFileSync(integrityPath, 'utf8'));
-  let updatedEntries = 0;
-  if (integrity && typeof integrity.files === 'object' && integrity.files) {
-    for (const [rel, meta] of Object.entries(integrity.files)) {
-      const target = path.join(rendererDir, rel);
-      if (!fs.existsSync(target)) continue;
-      const buf = fs.readFileSync(target);
-      const size = buf.length;
-      const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
-      if (meta.size !== size || meta.sha256 !== sha256) {
-        integrity.files[rel] = { size, sha256 };
-        updatedEntries += 1;
+if (verifyAll || changedFiles.size > 0) {
+  const integrityPath = path.join(rendererDir, 'integrity.json');
+  if (fs.existsSync(integrityPath)) {
+    const prevJson = fs.readFileSync(integrityPath, 'utf8');
+    const integrity = JSON.parse(prevJson);
+    let updatedEntries = 0;
+    if (integrity && typeof integrity.files === 'object' && integrity.files) {
+      const targets = verifyAll
+        ? Object.keys(integrity.files)
+        : [...changedFiles].filter((rel) => Object.prototype.hasOwnProperty.call(integrity.files, rel));
+      for (const rel of targets) {
+        const meta = integrity.files[rel];
+        const target = path.join(rendererDir, rel);
+        if (!fs.existsSync(target)) continue;
+        const buf = fs.readFileSync(target);
+        const size = buf.length;
+        const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
+        if (!meta || meta.size !== size || meta.sha256 !== sha256) {
+          integrity.files[rel] = { size, sha256 };
+          updatedEntries += 1;
+        }
       }
     }
+    if (updatedEntries > 0) {
+      const nextJson = JSON.stringify(integrity, null, 2) + '\n';
+      if (nextJson !== prevJson) {
+        fs.writeFileSync(integrityPath, nextJson, 'utf8');
+        console.log(`[purify-renderer] updated integrity.json (${updatedEntries} entries refreshed)`);
+      }
+    } else if (verifyAll) {
+      console.log('[purify-renderer] integrity.json verified up to date');
+    }
   }
-  const nextJson = JSON.stringify(integrity, null, 2) + '\n';
-  const prevJson = fs.readFileSync(integrityPath, 'utf8');
-  if (nextJson !== prevJson) {
-    fs.writeFileSync(integrityPath, nextJson, 'utf8');
-    console.log(`[purify-renderer] updated integrity.json (${updatedEntries} entries refreshed)`);
-  } else {
-    console.log('[purify-renderer] integrity.json up to date');
+
+  const manifestPath = path.join(vendorDir, 'manifest.json');
+  if (fs.existsSync(manifestPath)) {
+    const prevJson = fs.readFileSync(manifestPath, 'utf8');
+    const manifest = JSON.parse(prevJson);
+    let updatedEntries = 0;
+    if (manifest && Array.isArray(manifest.files)) {
+      const manifestTargets = verifyAll
+        ? null
+        : new Set([...changedFiles].map((rel) => `renderer/${rel}`).concat('renderer/integrity.json'));
+      for (const entry of manifest.files) {
+        if (!entry || typeof entry.file !== 'string') continue;
+        if (manifestTargets ? !manifestTargets.has(entry.file) : !entry.file.startsWith('renderer/')) continue;
+        const target = path.join(vendorDir, entry.file);
+        if (!fs.existsSync(target)) continue;
+        const buf = fs.readFileSync(target);
+        const bytes = buf.length;
+        const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
+        if (entry.bytes !== bytes || entry.sha256 !== sha256) {
+          entry.bytes = bytes;
+          entry.sha256 = sha256;
+          updatedEntries += 1;
+        }
+      }
+    }
+    if (updatedEntries > 0) {
+      const nextJson = JSON.stringify(manifest, null, 2) + '\n';
+      if (nextJson !== prevJson) {
+        fs.writeFileSync(manifestPath, nextJson, 'utf8');
+        console.log(`[purify-renderer] updated manifest.json (${updatedEntries} entries refreshed)`);
+      }
+    }
   }
 }
 

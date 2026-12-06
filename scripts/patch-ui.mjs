@@ -20,7 +20,9 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const vendorDir = path.join(root, 'vendor');
 const rendererDir = path.join(vendorDir, 'renderer');
 
+const verifyAll = process.argv.includes('--verify');
 const stats = { filesChanged: 0, applied: 0, already: 0 };
+const changedFiles = new Set();
 
 function patchOnce(src, fileLabel, { label, find, replace, already }) {
   if (already && src.includes(already)) {
@@ -47,6 +49,7 @@ function editRendererFile(relPath, fn) {
   if (after !== before) {
     fs.writeFileSync(full, after, 'utf8');
     stats.filesChanged += 1;
+    changedFiles.add(relPath);
     console.log(`[patch-ui] patched ${relPath}`);
   }
 }
@@ -55,13 +58,10 @@ function editRendererFile(relPath, fn) {
 // Custom helper components injected into back-link-CjrrYOzb.js
 // ---------------------------------------------------------------------------
 const INJECTED_HELPERS = [
-  '/*kitsune-ui-v3*/',
-  'function kitsuneFmtCountdown(w,now){',
-  'let secs=null;',
-  'if(w.resetAt){const ms=Date.parse(w.resetAt);if(Number.isFinite(ms)&&ms>0)secs=Math.round((ms-now)/1e3);}',
-  'if(secs==null&&typeof w.resetAfterSeconds=="number"&&Number.isFinite(w.resetAfterSeconds))secs=w.resetAfterSeconds;',
-  'if(secs==null||!Number.isFinite(secs))return w.label||"";',
-  'if(secs<=0)return w.label||"0m";',
+  '/*kitsune-ui-v4*/',
+  'const kitsuneDtFmt=new Map,kitsuneAccReq=new WeakMap,kitsuneUsageTs=new WeakMap;',
+  'function kitsuneFmtDuration(secs){',
+  'if(!Number.isFinite(secs)||secs<=0)return"";',
   'const mins=Math.max(1,Math.round(secs/60));',
   'if(mins<60)return`${mins}m`;',
   'const hrs=Math.floor(mins/60),rm=mins%60;',
@@ -71,52 +71,105 @@ const INJECTED_HELPERS = [
   '}',
   'function kitsuneFmtResetAt(ms,zh,ja){',
   'if(!Number.isFinite(ms)||ms<=0)return"";',
-  'const dt=new Date(ms),loc=zh?"zh-CN":ja?"ja-JP":"en-US";',
-  'return dt.toLocaleString(loc,{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit",hour12:!1});',
+  'const loc=zh?"zh-CN":ja?"ja-JP":"en-US";',
+  'let fmt=kitsuneDtFmt.get(loc);',
+  'if(!fmt){fmt=new Intl.DateTimeFormat(loc,{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit",hour12:!1});kitsuneDtFmt.set(loc,fmt);}',
+  'return fmt.format(ms);',
   '}',
-  'function kitsuneLeftQuotaInner({client:e,agent:n,model:s,t:a}){',
+  'const kitsuneLeftQuotaInner=d.memo(function kitsuneLeftQuotaInner({client:e,agent:n,model:s,t:a}){',
   'const r=fy(e),o=oe(k=>k.usage.find(y=>y.agent===n)??null),i=oe(k=>k.locale),l=i==="zh-CN",c=i==="ja";',
-  'const[u,p]=d.useState(()=>Date.now());',
-  'd.useEffect(()=>{const k=setInterval(()=>p(Date.now()),6e4);return()=>clearInterval(k)},[]);',
-  'const h=d.useRef(new Set);',
-  'd.useEffect(()=>{if(!n||r[n]||h.current.has(n))return;h.current.add(n);try{e.post({type:"listAccounts"})}catch{}},[e,n,r]);',
+  'd.useEffect(()=>{if(!e||!n||r[n])return;let q=kitsuneAccReq.get(e);if(q&&q.has(n))return;try{e.post({type:"listAccounts"});if(!q){q=new Set;kitsuneAccReq.set(e,q);}q.add(n);}catch{}},[e,n,r]);',
   'const f=r[n]??null,m=f?.accounts?.find(k=>k.current)??f?.accounts?.[0]??null;',
   'const x=m?.usage?.ok?m.usage:o?.ok?o:f?.defaultUsage?.ok?f.defaultUsage:null;',
-  'const b=d.useMemo(()=>{if(!x?.ok)return[];const k=vA(x,s??null);if(k)return[k.short,k.long].filter(Boolean);return(x.windows??[]).filter(y=>y&&y.usedPercent!=null&&y.label!=="Extra").slice(0,2)},[x,s]);',
-  'if(!b.length)return null;',
+  'const b=d.useMemo(()=>{',
+  'if(!x?.ok)return[];',
+  'const k=vA(x,s??null),raw=k?[k.short,k.long].filter(Boolean):(x.windows??[]).filter(y=>y&&y.usedPercent!=null&&y.label!=="Extra").slice(0,2);',
+  'if(!raw.length)return[];',
+  'const cap=x.capturedAt?Date.parse(x.capturedAt):NaN;',
+  'let anc=Number.isFinite(cap)&&cap>0?cap:kitsuneUsageTs.get(x);',
+  'if(anc==null){anc=Date.now();kitsuneUsageTs.set(x,anc);}',
+  'return raw.map(w=>{',
+  'const rms=w.resetAt?Date.parse(w.resetAt):NaN;',
+  'const hasAt=Number.isFinite(rms)&&rms>0;',
+  'const ras=typeof w.resetAfterSeconds=="number"&&Number.isFinite(w.resetAfterSeconds)&&w.resetAfterSeconds>0?w.resetAfterSeconds:null;',
+  'const ems=hasAt?rms:ras!=null?anc+ras*1e3:NaN;',
+  'return{w,hasAt,rms:hasAt?rms:NaN,ems};',
+  '});',
+  '},[x,s]);',
+  'const hasWin=b.length>0;',
+  'const[u,p]=d.useState(()=>Date.now());',
+  'd.useEffect(()=>{if(!hasWin)return;p(Date.now());const k=setInterval(()=>p(Date.now()),6e4);return()=>clearInterval(k)},[hasWin]);',
+  'if(!hasWin)return null;',
   'const v=m?cc(m):Nt(n)?.label||n;',
-  'return t.jsx("button",{type:"button","data-composer-left-quota":n,className:"kitsune-left-quota",onClick:k=>{k.stopPropagation(),St("settings.open","agents")},children:b.map((k,y)=>{',
-  'const w=k.resetAt?Date.parse(k.resetAt):NaN,j=Number.isFinite(w)&&w>0&&w<=u;',
+  'return t.jsx("button",{type:"button","data-composer-left-quota":n,className:"kitsune-left-quota",onClick:k=>{k.stopPropagation(),St("settings.open","agents")},children:b.map((item,y)=>{',
+  'const k=item.w,ems=item.ems,j=Number.isFinite(ems)&&ems>0&&ems<=u;',
   'const R=j?0:Math.max(0,Math.min(100,Number(k.usedPercent)||0));',
   'const N=Math.max(0,Math.min(100,Math.round((100-R)*10)/10));',
   'const S=Number.isInteger(N)?`${N}%`:`${N.toFixed(1)}%`;',
   'const A=N<=15?"err":N<=35?"warn":"ok";',
-  'const E=kitsuneFmtCountdown(k,u);',
+  'const secs=Number.isFinite(ems)&&ems>u?Math.round((ems-u)/1e3):null;',
+  'const cd=secs!=null&&secs>0?kitsuneFmtDuration(secs):"";',
+  'const E=cd||k.label||"";',
   'const I=[k.label?tJ(k.label,a):"",k.detail||""].filter(Boolean).join(" ");',
-  'const T=Number.isFinite(w)&&w>u?kitsuneFmtResetAt(w,l,c):"";',
-  'const $=l?`${v}${I?" · "+I:""} · 剩余 ${S}${T?" · "+T+" 重置":E?" · "+E+" 后重置":""}`:c?`${v}${I?" · "+I:""} · 残り ${S}${T?" · "+T+" リセット":E?" · "+E:""}`:`${v}${I?" · "+I:""} · ${S} remaining${T?" · resets "+T:E?" · resets in "+E:""}`;',
+  'const T=item.hasAt&&item.rms>u?kitsuneFmtResetAt(item.rms,l,c):"";',
+  'const $=l?`${v}${I?" · "+I:""} · 剩余 ${S}${T?" · "+T+" 重置":cd?" · "+cd+" 后重置":""}`:c?`${v}${I?" · "+I:""} · 残り ${S}${T?" · "+T+" リセット":cd?" · "+cd:""}`:`${v}${I?" · "+I:""} · ${S} remaining${T?" · resets "+T:cd?" · resets in "+cd:""}`;',
   'return t.jsxs("span",{className:"kitsune-lq-cell","data-quota-rem":A,"data-quota-win":k.label||String(y),title:$,children:[',
   't.jsx("span",{className:`kitsune-lq-pct is-${A}`,children:S}),',
   't.jsx("span",{className:"kitsune-lq-track","aria-hidden":"true",children:t.jsx("span",{className:`kitsune-lq-fill is-${A}`,style:{width:`${N}%`}})}),',
   't.jsx("span",{className:"kitsune-lq-reset",children:E})',
   ']},`${k.label||y}-${y}`);',
   '})});',
-  '}',
-  'function kitsuneLeftQuota({agent:e,model:n,t:s}){',
+  '});',
+  'const kitsuneLeftQuota=d.memo(function kitsuneLeftQuota({agent:e,model:n,t:s}){',
   'const a=ir()?.client??null;',
   'return a&&e?t.jsx(kitsuneLeftQuotaInner,{client:a,agent:e,model:n,t:s}):null;',
-  '}',
-  'function kitsuneComposerStats({gauge:e,busy:n,sessionKey:s,t:a}){',
+  '});',
+  'const kitsuneComposerStats=d.memo(function kitsuneComposerStats({gauge:e,busy:n,sessionKey:s,t:a}){',
   'const[r,o]=d.useState(null);',
   'const q=oe(k=>k.locale),zh=q==="zh-CN",ja=q==="ja";',
   'const i=e?.speed?.load??null,l=e?.usedTokens??0,c=e?.cache?.read??-1,u=e?.cache?.fresh??-1;',
+  'const seqRef=d.useRef(0);',
+  'const stRef=d.useRef({key:void 0,load:null,busy:void 0,lastAt:0,timer:null,switched:!0});',
+  'd.useEffect(()=>()=>{seqRef.current+=1;if(stRef.current.timer){clearTimeout(stRef.current.timer);stRef.current.timer=null;}},[]);',
   'd.useEffect(()=>{',
-  'if(!i){o(null);return}',
-  'let p=!0;',
-  'const h=()=>{i().then(f=>{if(!p)return;f&&f.state==="known"?o(f):f&&f.state==="none"&&o(null)},()=>{})};',
-  'h();',
-  'const f=!n?setTimeout(h,450):null;',
-  'return()=>{p=!1,f&&clearTimeout(f)}',
+  'const st=stRef.current;',
+  'const keyChanged=st.key!==s,loadChanged=st.load!==i,wasBusy=st.busy;',
+  'st.key=s;st.load=i;st.busy=n;',
+  'if(!i){seqRef.current+=1;if(st.timer){clearTimeout(st.timer);st.timer=null;}st.lastAt=0;st.switched=!0;o(null);return;}',
+  'const fire=clearNonKnown=>{',
+  'st.timer=null;',
+  'st.lastAt=Date.now();',
+  'const req=++seqRef.current;',
+  'i().then(f=>{',
+  'if(seqRef.current!==req)return;',
+  'if(f&&f.state==="known"){st.switched=!1;o(f);}',
+  'else if(clearNonKnown||st.switched||(f&&f.state==="none")){o(null);}',
+  '},()=>{',
+  'if(seqRef.current!==req)return;',
+  'if(clearNonKnown||st.switched)o(null);',
+  '});',
+  '};',
+  'if(keyChanged){',
+  'seqRef.current+=1;',
+  'if(st.timer){clearTimeout(st.timer);st.timer=null;}',
+  'st.lastAt=0;st.switched=!0;o(null);',
+  'st.timer=setTimeout(()=>fire(!0),400);',
+  'return;',
+  '}',
+  'if(loadChanged){',
+  'seqRef.current+=1;',
+  'if(st.timer){clearTimeout(st.timer);st.timer=null;}',
+  'st.timer=setTimeout(()=>fire(st.switched),400);',
+  'return;',
+  '}',
+  'if(n){',
+  'if(st.timer)return;',
+  'const rem=wasBusy===!0?2500-(Date.now()-st.lastAt):2500;',
+  'st.timer=setTimeout(()=>fire(!1),rem>0?rem:2500);',
+  'return;',
+  '}',
+  'if(st.timer){clearTimeout(st.timer);st.timer=null;}',
+  'st.timer=setTimeout(()=>fire(wasBusy===!0?!1:st.switched),400);',
   '},[i,s,n,l,c,u]);',
   'const p=e&&!e.compacted&&e.cache?e.cache:null;',
   'const h=r&&r.state==="known"?r:null;',
@@ -140,7 +193,7 @@ const INJECTED_HELPERS = [
   'const kids=[];',
   'for(let idx=0;idx<segs.length;idx++){if(idx>0)kids.push(t.jsx("span",{className:"kitsune-cs-sep","aria-hidden":"true",children:" · "},`sep-${idx}`));kids.push(segs[idx]);}',
   'return t.jsx("div",{className:"kitsune-composer-stats","data-composer-stats":"",title:tip,children:t.jsx("div",{className:"kitsune-cs-line",children:kids})});',
-  '}',
+  '});',
 ].join('');
 
 // ---------------------------------------------------------------------------
@@ -149,11 +202,14 @@ const INJECTED_HELPERS = [
 editRendererFile('assets/triage-pending-lCQ0IVcJ.js', (s, f) =>
   patchOnce(s, f, {
     label: 'context percentage text color thresholds (ATs)',
-    find: 'function ATs(e){return e>=85?"text-err":e>=50?"text-warn":""}',
+    find: [
+      'function ATs(e){return e>=85?"text-err":e>=50?"text-warn":""}',
+      'function ATs(e){return e>85?"text-err":e>75?"kitsune-ctx-orange":e>=50?"text-warn":"text-ok"}',
+    ],
     replace:
-      'function ATs(e){return e>85?"text-err":e>75?"kitsune-ctx-orange":e>=50?"text-warn":"text-ok"}',
+      'function ATs(e){const n=Number.isFinite(e)?Math.max(0,e):0;return n>85?"text-err":n>75?"kitsune-ctx-orange":n>=50?"text-warn":"text-ok"}',
     already:
-      'function ATs(e){return e>85?"text-err":e>75?"kitsune-ctx-orange":e>=50?"text-warn":"text-ok"}',
+      'function ATs(e){const n=Number.isFinite(e)?Math.max(0,e):0;return n>85?"text-err":n>75?"kitsune-ctx-orange":n>=50?"text-warn":"text-ok"}',
   }),
 );
 
@@ -183,15 +239,18 @@ editRendererFile('assets/back-link-CjrrYOzb.js', (s, f) => {
   // 3a. Context ring color rules: <50% green, 50-75% yellow, 75-85% orange, >85% red
   s = patchOnce(s, f, {
     label: 'context ring color thresholds (Eh)',
-    find: 'function Eh(e){return e>=85?"var(--th-err)":e>=50?"var(--th-warn)":"var(--th-fg-4)"}',
+    find: [
+      'function Eh(e){return e>=85?"var(--th-err)":e>=50?"var(--th-warn)":"var(--th-fg-4)"}',
+      'function Eh(e){return e>85?"var(--th-err)":e>75?"#f97316":e>=50?"var(--th-warn)":"var(--th-ok)"}',
+    ],
     replace:
-      'function Eh(e){return e>85?"var(--th-err)":e>75?"#f97316":e>=50?"var(--th-warn)":"var(--th-ok)"}',
+      'function Eh(e){const n=Number.isFinite(e)?Math.max(0,e):0;return n>85?"var(--th-err)":n>75?"#f97316":n>=50?"var(--th-warn)":"var(--th-ok)"}',
     already:
-      'function Eh(e){return e>85?"var(--th-err)":e>75?"#f97316":e>=50?"var(--th-warn)":"var(--th-ok)"}',
+      'function Eh(e){const n=Number.isFinite(e)?Math.max(0,e):0;return n>85?"var(--th-err)":n>75?"#f97316":n>=50?"var(--th-warn)":"var(--th-ok)"}',
   });
 
-  // 3b. Inject kitsuneLeftQuota & kitsuneComposerStats helpers right before oS (upgrades v1/v2 cleanly)
-  if (s.includes('/*kitsune-ui-v3*/')) {
+  // 3b. Inject kitsuneLeftQuota & kitsuneComposerStats helpers right before oS (upgrades v1/v2/v3 cleanly)
+  if (s.includes('/*kitsune-ui-v4*/')) {
     stats.already += 1;
   } else {
     const anchor = 'const Vce=232,Yce=248;function oS(';
@@ -200,7 +259,7 @@ editRendererFile('assets/back-link-CjrrYOzb.js', (s, f) => {
       throw new Error(`[patch-ui] anchor not found in ${f}: oS helper injection point`);
     }
     let prevIdx = -1;
-    for (const marker of ['/*kitsune-ui-v2*/', '/*kitsune-ui-v1*/']) {
+    for (const marker of ['/*kitsune-ui-v3*/', '/*kitsune-ui-v2*/', '/*kitsune-ui-v1*/']) {
       const idx = s.indexOf(marker);
       if (idx !== -1 && idx < anchorIdx) {
         prevIdx = idx;
@@ -214,6 +273,16 @@ editRendererFile('assets/back-link-CjrrYOzb.js', (s, f) => {
     }
     stats.applied += 1;
   }
+
+  // 3b2. Sanitize non-finite gauge.percent in oS so NaN/Infinity never breaks ring color or SVG
+  s = patchOnce(s, f, {
+    label: 'sanitize oS gauge.percent',
+    find: 'function oS({gauge:e,t:n,form:s="ring",className:a}){const r=e?.percent??0,o=!!e?.compacted,',
+    replace:
+      'function oS({gauge:e,t:n,form:s="ring",className:a}){const r=Number.isFinite(e?.percent)?Math.max(0,e.percent):0,o=!!e?.compacted,',
+    already:
+      'function oS({gauge:e,t:n,form:s="ring",className:a}){const r=Number.isFinite(e?.percent)?Math.max(0,e.percent):0,o=!!e?.compacted,',
+  });
 
   // 3c. Remove cache & speed from oS phone popover and apply inline Eh(r) color to popover %
   s = patchOnce(s, f, {
@@ -327,58 +396,75 @@ editRendererFile('assets/index-Y0VoBNNF.css', (s) => {
 
 // ---------------------------------------------------------------------------
 // 5. Refresh vendor/renderer/integrity.json and vendor/manifest.json
+//    Only hashes modified files unless --verify is passed (0ms when unchanged).
 // ---------------------------------------------------------------------------
 function sha256Of(buf) {
   return crypto.createHash('sha256').update(buf).digest('hex');
 }
 
-const integrityPath = path.join(rendererDir, 'integrity.json');
-if (fs.existsSync(integrityPath)) {
-  const integrity = JSON.parse(fs.readFileSync(integrityPath, 'utf8'));
-  let updated = 0;
-  if (integrity && typeof integrity.files === 'object' && integrity.files) {
-    for (const [rel, meta] of Object.entries(integrity.files)) {
-      const target = path.join(rendererDir, rel);
-      if (!fs.existsSync(target)) continue;
-      const buf = fs.readFileSync(target);
-      const size = buf.length;
-      const sha256 = sha256Of(buf);
-      if (meta.size !== size || meta.sha256 !== sha256) {
-        integrity.files[rel] = { size, sha256 };
-        updated += 1;
+if (verifyAll || changedFiles.size > 0) {
+  const integrityPath = path.join(rendererDir, 'integrity.json');
+  if (fs.existsSync(integrityPath)) {
+    const prevJson = fs.readFileSync(integrityPath, 'utf8');
+    const integrity = JSON.parse(prevJson);
+    let updated = 0;
+    if (integrity && typeof integrity.files === 'object' && integrity.files) {
+      const targets = verifyAll
+        ? Object.keys(integrity.files)
+        : [...changedFiles].filter((rel) => Object.prototype.hasOwnProperty.call(integrity.files, rel));
+      for (const rel of targets) {
+        const meta = integrity.files[rel];
+        const target = path.join(rendererDir, rel);
+        if (!fs.existsSync(target)) continue;
+        const buf = fs.readFileSync(target);
+        const size = buf.length;
+        const sha256 = sha256Of(buf);
+        if (!meta || meta.size !== size || meta.sha256 !== sha256) {
+          integrity.files[rel] = { size, sha256 };
+          updated += 1;
+        }
+      }
+    }
+    if (updated > 0) {
+      const nextJson = JSON.stringify(integrity, null, 2) + '\n';
+      if (nextJson !== prevJson) {
+        fs.writeFileSync(integrityPath, nextJson, 'utf8');
+        console.log(`[patch-ui] updated integrity.json (${updated} entries refreshed)`);
       }
     }
   }
-  const nextJson = JSON.stringify(integrity, null, 2) + '\n';
-  if (nextJson !== fs.readFileSync(integrityPath, 'utf8')) {
-    fs.writeFileSync(integrityPath, nextJson, 'utf8');
-    console.log(`[patch-ui] updated integrity.json (${updated} entries refreshed)`);
-  }
-}
 
-const manifestPath = path.join(vendorDir, 'manifest.json');
-if (fs.existsSync(manifestPath)) {
-  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-  let updated = 0;
-  if (manifest && Array.isArray(manifest.files)) {
-    for (const entry of manifest.files) {
-      if (!entry || typeof entry.file !== 'string') continue;
-      const target = path.join(vendorDir, entry.file);
-      if (!fs.existsSync(target)) continue;
-      const buf = fs.readFileSync(target);
-      const bytes = buf.length;
-      const sha256 = sha256Of(buf);
-      if (entry.bytes !== bytes || entry.sha256 !== sha256) {
-        entry.bytes = bytes;
-        entry.sha256 = sha256;
-        updated += 1;
+  const manifestPath = path.join(vendorDir, 'manifest.json');
+  if (fs.existsSync(manifestPath)) {
+    const prevJson = fs.readFileSync(manifestPath, 'utf8');
+    const manifest = JSON.parse(prevJson);
+    let updated = 0;
+    if (manifest && Array.isArray(manifest.files)) {
+      const manifestTargets = verifyAll
+        ? null
+        : new Set([...changedFiles].map((rel) => `renderer/${rel}`).concat('renderer/integrity.json'));
+      for (const entry of manifest.files) {
+        if (!entry || typeof entry.file !== 'string') continue;
+        if (manifestTargets && !manifestTargets.has(entry.file)) continue;
+        const target = path.join(vendorDir, entry.file);
+        if (!fs.existsSync(target)) continue;
+        const buf = fs.readFileSync(target);
+        const bytes = buf.length;
+        const sha256 = sha256Of(buf);
+        if (entry.bytes !== bytes || entry.sha256 !== sha256) {
+          entry.bytes = bytes;
+          entry.sha256 = sha256;
+          updated += 1;
+        }
       }
     }
-  }
-  const nextJson = JSON.stringify(manifest, null, 2) + '\n';
-  if (nextJson !== fs.readFileSync(manifestPath, 'utf8')) {
-    fs.writeFileSync(manifestPath, nextJson, 'utf8');
-    console.log(`[patch-ui] updated manifest.json (${updated} entries refreshed)`);
+    if (updated > 0) {
+      const nextJson = JSON.stringify(manifest, null, 2) + '\n';
+      if (nextJson !== prevJson) {
+        fs.writeFileSync(manifestPath, nextJson, 'utf8');
+        console.log(`[patch-ui] updated manifest.json (${updated} entries refreshed)`);
+      }
+    }
   }
 }
 

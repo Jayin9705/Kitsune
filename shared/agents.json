@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-05T16:22:42.746Z",
+  "generatedAt": "2026-12-06T03:22:25.465Z",
   "source": "local agent catalog",
   "count": 15,
   "agents": [
@@ -154,7 +154,7 @@
       "npmPackage": "@google/gemini-cli",
       "upstreamBaseURL": "https://cloudcode-pa.googleapis.com",
       "baseUrlEnv": "CODE_ASSIST_ENDPOINT",
-      "protocol": "unknown",
+      "protocol": "stream-json",
       "install": {}
     },
     {

@@ -90,3 +90,10 @@ export interface PortalSettings {
   port: number;
   keepBackendOnQuit: boolean;
 }
+
+/** Cursor-based backend log snapshot returned when `sinceSeq` is supplied. */
+export interface BackendLogDelta {
+  seq: number;
+  lines: string[];
+  changed: boolean;
+}

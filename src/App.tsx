@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
-import type { PortalSettings } from '@shared/types';
-import { bridgeReason, hasBridge, jay, safe, useBridgeData, useServerInfo } from '@/lib/bridge';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { PortalSettings, ServerInfo } from '@shared/types';
+import { bridgeReason, hasBridge, jay, safe, useBridgeData, useServerInfo, type SafeResult } from '@/lib/bridge';
 import { Sidebar, type PageId } from '@/components/Sidebar';
 import { StatusBar } from '@/components/StatusBar';
 import { LogViewer } from '@/components/LogViewer';
@@ -16,15 +16,13 @@ const DEFAULT_SETTINGS: PortalSettings = { theme: 'dark', ui: 'rebuilt', port: 4
 export default function App() {
   const [page, setPage] = useState<PageId>('overview');
   const [theme, setTheme] = useState<PortalSettings['theme']>('dark');
-  const { server, error } = useServerInfo();
+  const { server, error, offline } = useServerInfo();
   const settings = useBridgeData(() => jay.settings.get(), DEFAULT_SETTINGS);
   const app = useBridgeData(() => jay.app.info(), null);
 
+  const restartingRef = useRef(false);
   const [restarting, setRestarting] = useState(false);
   const [logOpen, setLogOpen] = useState(false);
-  const [logLines, setLogLines] = useState<string[]>([]);
-  const [logLoading, setLogLoading] = useState(false);
-  const [logError, setLogError] = useState<string | null>(null);
 
   // 主题：写 <html data-theme>，styles.css 里 [data-theme='light'] 负责覆盖变量。
   useEffect(() => {
@@ -35,30 +33,27 @@ export default function App() {
     setTheme(settings.data.theme);
   }, [settings.data.theme]);
 
-  const loadLog = useCallback(async () => {
-    setLogLoading(true);
-    const result = await safe('getBackendLog', () => jay.getBackendLog(), [] as string[]);
-    setLogLines(result.data);
-    setLogError(result.error);
-    setLogLoading(false);
+  const openLogs = useCallback(() => setLogOpen(true), []);
+  const closeLogs = useCallback(() => setLogOpen(false), []);
+
+  const restart = useCallback(async (): Promise<SafeResult<ServerInfo | null>> => {
+    if (restartingRef.current) return { data: null, error: null };
+    restartingRef.current = true;
+    setRestarting(true);
+    try {
+      return await safe('restartServer', () => jay.restartServer(), null as ServerInfo | null);
+    } finally {
+      restartingRef.current = false;
+      setRestarting(false);
+    }
   }, []);
 
-  const openLogs = useCallback(() => {
-    setLogOpen(true);
-    void loadLog();
-  }, [loadLog]);
+  const handleRestartClick = useCallback(() => {
+    void restart();
+  }, [restart]);
 
-  // 日志弹窗打开时每 4s 追一次尾部。
-  useEffect(() => {
-    if (!logOpen) return;
-    const timer = window.setInterval(() => void loadLog(), 4000);
-    return () => window.clearInterval(timer);
-  }, [logOpen, loadLog]);
-
-  const restart = useCallback(async () => {
-    setRestarting(true);
-    await safe('restartServer', () => jay.restartServer(), null);
-    setRestarting(false);
+  const handleSettingsChanged = useCallback((next: PortalSettings) => {
+    setTheme(next.theme);
   }, []);
 
   const ui = app.data?.ui ?? settings.data.ui ?? 'rebuilt';
@@ -72,7 +67,7 @@ export default function App() {
         error={error}
         version={version}
         onOpenLogs={openLogs}
-        onRestart={() => void restart()}
+        onRestart={handleRestartClick}
         restarting={restarting}
       />
 
@@ -88,29 +83,28 @@ export default function App() {
             </p>
           ) : null}
 
-          {page === 'overview' ? <Overview /> : null}
-          {page === 'chat' ? <Chat /> : null}
-          {page === 'agents' ? <Agents /> : null}
-          {page === 'original' ? <OriginalUI /> : null}
-          {page === 'settings' ? (
-            <Settings
-              onSettingsChanged={(next) => {
-                setTheme(next.theme);
-              }}
+          {page === 'overview' ? (
+            <Overview
+              server={server}
+              serverError={error}
+              offline={offline}
+              appInfo={app.data}
+              appLoading={app.loading}
+              appError={app.error}
+              restarting={restarting}
+              onRestart={restart}
+              onReloadApp={app.reload}
             />
           ) : null}
+          {page === 'chat' ? <Chat /> : null}
+          {page === 'agents' ? <Agents /> : null}
+          {page === 'original' ? <OriginalUI appInfo={app.data} appError={app.error} /> : null}
+          {page === 'settings' ? <Settings loaded={settings} onSettingsChanged={handleSettingsChanged} /> : null}
           {page === 'about' ? <About /> : null}
         </main>
       </div>
 
-      <LogViewer
-        open={logOpen}
-        lines={logLines}
-        loading={logLoading}
-        error={logError}
-        onRefresh={() => void loadLog()}
-        onClose={() => setLogOpen(false)}
-      />
+      <LogViewer open={logOpen} onClose={closeLogs} />
     </div>
   );
 }

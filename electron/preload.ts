@@ -15,17 +15,29 @@ import type {
  * file dialogs, local file-based chat readers/writer, agent catalog, and shell settings.
  */
 
+export interface BackendLogDelta {
+  seq: number;
+  lines: string[];
+  changed: boolean;
+}
+
 function subscribe<T>(channel: string, cb: (payload: T) => void): () => void {
   const listener = (_e: unknown, payload: T) => cb(payload);
   ipcRenderer.on(channel, listener as never);
   return () => ipcRenderer.removeListener(channel, listener as never);
 }
 
+const IS_PACKAGED: boolean = (() => {
+  try {
+    return ipcRenderer.sendSync('jay:internal:is-packaged') === true;
+  } catch {
+    return false;
+  }
+})();
+
 const api = {
   platform: process.platform,
-  get isPackaged(): boolean {
-    return ipcRenderer.sendSync('jay:internal:is-packaged') === true;
-  },
+  isPackaged: IS_PACKAGED,
 
   // ---------------------------------------------------------------- app / backend
   app: {
@@ -36,6 +48,8 @@ const api = {
   onServerStatus: (cb: (info: ServerInfo) => void) => subscribe<ServerInfo>(CH.serverStatus, cb),
   restartServer: (): Promise<ServerInfo> => ipcRenderer.invoke(CH.serverRestart),
   getBackendLog: (): Promise<string[]> => ipcRenderer.invoke('jay:internal:backend-log'),
+  getBackendLogDelta: (sinceSeq: number): Promise<BackendLogDelta> =>
+    ipcRenderer.invoke('jay:internal:backend-log', sinceSeq),
 
   // ---------------------------------------------------------------- window
   window: {

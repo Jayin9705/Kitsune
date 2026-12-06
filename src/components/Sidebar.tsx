@@ -1,3 +1,5 @@
+import { memo } from 'react';
+
 export type PageId = 'overview' | 'chat' | 'agents' | 'original' | 'settings' | 'about';
 
 interface NavItem {
@@ -24,7 +26,9 @@ export interface SidebarProps {
   ui: 'rebuilt' | 'original';
 }
 
-export function Sidebar({ page, onNavigate, counts = {}, version, ui }: SidebarProps) {
+const EMPTY_COUNTS: Partial<Record<PageId, number>> = {};
+
+export const Sidebar = memo(function Sidebar({ page, onNavigate, counts = EMPTY_COUNTS, version, ui }: SidebarProps) {
   return (
     <nav className="sidebar">
       <div className="sidebar__hint">导航</div>
@@ -59,4 +63,4 @@ export function Sidebar({ page, onNavigate, counts = {}, version, ui }: SidebarP
       </div>
     </nav>
   );
-}
+});
