@@ -1,5 +1,6 @@
 // Stages the backend bundle and local native runtime helpers into dist-server/
 // so dev builds are self-contained and match packaged runtime behavior:
+//   server/worklog.ts                  -> vendor/worklog.cjs -> dist-server/worklog.cjs
 //   vendor/server-main.cjs             -> dist-server/server-main.cjs
 //   vendor/server-shim.cjs             -> dist-server/server-shim.cjs
 //   vendor/native/**                   -> dist-server/native/** (node-pty, rg.exe, launcher)
@@ -7,18 +8,22 @@
 //   vendor/computer-use-uia-helper.exe -> dist-server/computer-use-uia-helper.exe (optional)
 // electron/backend.ts prefers dist-server/ and falls back to vendor/.
 // Uses mtimeMs + size skip + utimesSync for fast incremental builds.
+import { build as esbuild } from 'esbuild';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { refreshWorklogManifests } from './build-worklog-ui.mjs';
 
 const thisFile = fileURLToPath(import.meta.url);
 const root = path.resolve(path.dirname(thisFile), '..');
 const vendor = path.join(root, 'vendor');
 const out = path.join(root, 'dist-server');
+const worklogEntry = path.join(root, 'server', 'worklog.ts');
 
 const FILE_PAIRS = [
   ['server-main.cjs', true],
   ['server-shim.cjs', false],
+  ['worklog.cjs', false],
   ['computer-use-uia-helper.exe', false],
 ];
 
@@ -100,10 +105,47 @@ function syncDir(srcDir, dstDir) {
   return { files, copied, bytes };
 }
 
-export function buildServer() {
+async function buildWorklogServerBundle() {
+  if (!fs.existsSync(worklogEntry)) {
+    return { built: false, changed: false, size: 0 };
+  }
+  const result = await esbuild({
+    entryPoints: [worklogEntry],
+    outfile: path.join(vendor, 'worklog.cjs'),
+    bundle: true,
+    write: false,
+    platform: 'node',
+    format: 'cjs',
+    target: 'node22',
+    legalComments: 'none',
+    logLevel: 'silent',
+  });
+  const outFile = result.outputFiles?.[0];
+  if (!outFile) {
+    throw new Error('[build-server] esbuild produced no output for server/worklog.ts');
+  }
+  const nextBuf = Buffer.from(outFile.contents);
+  const vendorOut = path.join(vendor, 'worklog.cjs');
+  const prevBuf = fs.existsSync(vendorOut) ? fs.readFileSync(vendorOut) : null;
+  const changed = !prevBuf || !prevBuf.equals(nextBuf);
+  if (changed) {
+    fs.mkdirSync(vendor, { recursive: true });
+    fs.writeFileSync(vendorOut, nextBuf);
+  }
+  return { built: true, changed, size: nextBuf.length };
+}
+
+export async function buildServer({ syncManifests = true } = {}) {
   fs.mkdirSync(out, { recursive: true });
   let total = 0;
   let copied = 0;
+
+  const worklogRes = await buildWorklogServerBundle();
+  if (worklogRes.built) {
+    console.log(
+      `[build-server] bundled worklog.cjs ${(worklogRes.size / 1024).toFixed(1)} KB${worklogRes.changed ? '' : ' (up-to-date)'}`,
+    );
+  }
 
   for (const [name, required] of FILE_PAIRS) {
     const from = path.join(vendor, name);
@@ -146,12 +188,21 @@ export function buildServer() {
     );
   }
 
+  if (syncManifests && worklogRes.built) {
+    const { manifestUpdated } = refreshWorklogManifests({
+      upsertVendorFiles: ['worklog.cjs'],
+    });
+    if (manifestUpdated > 0) {
+      console.log(`[build-server] refreshed vendor/manifest.json (${manifestUpdated} entries)`);
+    }
+  }
+
   console.log(
     `[build-server] dist-server ready (${(total / 1024 / 1024).toFixed(1)} MB, copied=${copied})`,
   );
-  return { total, copied };
+  return { total, copied, worklogBuilt: worklogRes.built };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(thisFile)) {
-  buildServer();
+  await buildServer();
 }

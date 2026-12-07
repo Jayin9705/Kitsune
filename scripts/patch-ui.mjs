@@ -1,20 +1,34 @@
 // Idempotent UI upgrade script for Kitsune workbench renderer.
-// Applies Requirement 3 (composer footer layout):
-//   1. Context indicator -> right-aligned circular ring + percentage with 4-tier color rules
-//      (<50% green, 50-75% yellow, 75-85% orange, >85% red), keeping compact popover intact.
-//   2. Cache hit rate & output speed stats moved out of context popover and centered
-//      in the composer footer bar with automatic live refresh after turns.
-//   3. Right-side icon-rail account quota display ([data-rail-tool="quota"]) removed.
-//   4. Left-side current account REMAINING quota (compact 5h/7d cells with % + bar + reset
-//      countdown) placed next to the workspace/folder selector.
+// Applies:
+//   A. Composer footer layout (v4):
+//      1. Context indicator -> right-aligned circular ring + percentage with 4-tier color rules
+//         (<50% green, 50-75% yellow, 75-85% orange, >85% red), keeping compact popover intact.
+//      2. Cache hit rate & output speed stats centered in the composer footer bar with live refresh.
+//      3. Right-side icon-rail account quota display ([data-rail-tool="quota"]) removed.
+//      4. Left-side current account REMAINING quota placed next to the workspace/folder selector.
+//   B. Work Log (工作日志) module replacement for the legacy "事项" (`items`) tab:
+//      1. Replaces `m.tab.items`, `m.tab.itemsBar`, `chat.tab.items` i18n labels (zh/en/ja).
+//      2. Swaps left-rail icon to `book-open` (`Vw` / `P7`) and clears legacy item badges.
+//      3. Lazy-mounts `WorklogSidebar` in `reading-zoom-qwdZ1T5c.js` (`b$`) and `WorklogStage`
+//         in `desktop-app-CxaLn7oG.js` (`HR`) from `./worklog-ui.js` (deduped against React 19).
+//      4. Builds `worklog-ui.js` (when `src/worklog/index.tsx` exists), injects marker-bounded
+//         `src/worklog/worklog.css` into `index-Y0VoBNNF.css`, and upserts `worklog-ui.js` into
+//         `vendor/renderer/integrity.json` and `vendor/manifest.json`.
 //
-// Safe to run repeatedly (`node scripts/patch-ui.mjs`). Refreshes
-// vendor/renderer/integrity.json and vendor/manifest.json on completion.
+// Safe to run repeatedly (`node scripts/patch-ui.mjs` or `--verify`).
 
 import fs from 'node:fs';
 import path from 'node:path';
-import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import {
+  buildWorklogUi,
+  readWorklogCss,
+  refreshWorklogManifests,
+  spliceWorklogCss,
+  stripWorklogCssBlock,
+  WORKLOG_ENTRY,
+  WORKLOG_UI_REL,
+} from './build-worklog-ui.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const vendorDir = path.join(root, 'vendor');
@@ -23,6 +37,57 @@ const rendererDir = path.join(vendorDir, 'renderer');
 const verifyAll = process.argv.includes('--verify');
 const stats = { filesChanged: 0, applied: 0, already: 0 };
 const changedFiles = new Set();
+
+function findBalancedEnd(str, openIdx, openCh, closeCh) {
+  let depth = 0;
+  let inStr = null;
+  let esc = false;
+  for (let i = openIdx; i < str.length; i += 1) {
+    const ch = str[i];
+    if (inStr) {
+      if (esc) esc = false;
+      else if (ch === '\\') esc = true;
+      else if (ch === inStr) inStr = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      inStr = ch;
+      continue;
+    }
+    if (ch === openCh) depth += 1;
+    else if (ch === closeCh) {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function patchFunctionOnce(src, fileLabel, { label, startPrefix, afterSuffix, replace, already }) {
+  if (already && src.includes(already)) {
+    stats.already += 1;
+    return src;
+  }
+  const startIdx = src.indexOf(startPrefix);
+  if (startIdx === -1) {
+    throw new Error(`[patch-ui] function anchor not found in ${fileLabel}: ${label}`);
+  }
+  if (src.indexOf(startPrefix, startIdx + startPrefix.length) !== -1) {
+    throw new Error(`[patch-ui] function anchor matched multiple times in ${fileLabel}: ${label}`);
+  }
+  const parenOpen = src.indexOf('(', startIdx);
+  const parenClose = parenOpen !== -1 ? findBalancedEnd(src, parenOpen, '(', ')') : -1;
+  const braceOpen = parenClose !== -1 ? src.indexOf('{', parenClose + 1) : -1;
+  const braceClose = braceOpen !== -1 ? findBalancedEnd(src, braceOpen, '{', '}') : -1;
+  if (braceClose === -1) {
+    throw new Error(`[patch-ui] unbalanced function body in ${fileLabel}: ${label}`);
+  }
+  if (afterSuffix && !src.startsWith(afterSuffix, braceClose + 1)) {
+    throw new Error(`[patch-ui] unexpected suffix after function in ${fileLabel}: ${label}`);
+  }
+  stats.applied += 1;
+  return src.slice(0, startIdx) + replace + src.slice(braceClose + 1);
+}
 
 function patchOnce(src, fileLabel, { label, find, replace, already }) {
   if (already && src.includes(already)) {
@@ -197,10 +262,27 @@ const INJECTED_HELPERS = [
 ].join('');
 
 // ---------------------------------------------------------------------------
-// 1. Patch triage-pending-lCQ0IVcJ.js (ATs context percentage color class)
+// 0. Build Work Log UI ESM bundle (vendor/renderer/assets/worklog-ui.js)
 // ---------------------------------------------------------------------------
-editRendererFile('assets/triage-pending-lCQ0IVcJ.js', (s, f) =>
-  patchOnce(s, f, {
+const upsertRendererFiles = [];
+if (fs.existsSync(WORKLOG_ENTRY)) {
+  const uiRes = await buildWorklogUi({ syncCss: false, syncManifests: false });
+  if (uiRes.built) {
+    upsertRendererFiles.push(WORKLOG_UI_REL);
+    if (uiRes.changed) {
+      stats.filesChanged += 1;
+      changedFiles.add(WORKLOG_UI_REL);
+    }
+  }
+} else if (fs.existsSync(path.join(rendererDir, WORKLOG_UI_REL))) {
+  upsertRendererFiles.push(WORKLOG_UI_REL);
+}
+
+// ---------------------------------------------------------------------------
+// 1. Patch triage-pending-lCQ0IVcJ.js (ATs context color + chat.tab.items i18n)
+// ---------------------------------------------------------------------------
+editRendererFile('assets/triage-pending-lCQ0IVcJ.js', (s, f) => {
+  s = patchOnce(s, f, {
     label: 'context percentage text color thresholds (ATs)',
     find: [
       'function ATs(e){return e>=85?"text-err":e>=50?"text-warn":""}',
@@ -210,12 +292,38 @@ editRendererFile('assets/triage-pending-lCQ0IVcJ.js', (s, f) =>
       'function ATs(e){const n=Number.isFinite(e)?Math.max(0,e):0;return n>85?"text-err":n>75?"kitsune-ctx-orange":n>=50?"text-warn":"text-ok"}',
     already:
       'function ATs(e){const n=Number.isFinite(e)?Math.max(0,e):0;return n>85?"text-err":n>75?"kitsune-ctx-orange":n>=50?"text-warn":"text-ok"}',
-  }),
-);
+  });
+  s = patchOnce(s, f, {
+    label: 'rename chat.tab.items to Work Log (en)',
+    find: '"chat.tab.items":"Work items"',
+    replace: '"chat.tab.items":"Work Log"',
+    already: '"chat.tab.items":"Work Log"',
+  });
+  s = patchOnce(s, f, {
+    label: 'rename chat.tab.items to 工作日志 (zh)',
+    find: '"chat.tab.items":"事项"',
+    replace: '"chat.tab.items":"工作日志"',
+    already: '"chat.tab.items":"工作日志"',
+  });
+  return s;
+});
 
 // ---------------------------------------------------------------------------
-// 2. Patch desktop-app-CxaLn7oG.js (remove right-rail account quota button)
+// 2. Patch desktop-app-CxaLn7oG.js (remove right-rail quota + WorklogStage HR)
 // ---------------------------------------------------------------------------
+const WORKLOG_STAGE_HR = [
+  '/*kitsune-worklog-stage-v1*/',
+  'const kitsuneWorklogStageLazy=u.lazy(()=>import("./worklog-ui.js").then(m=>({default:m.WorklogStage})));',
+  'function HR(){',
+  'const e=D(k=>k.locale),n=D(k=>k.theme),s=D(k=>k.workspaces),l=Z_(),c=D(k=>k.host?.workspace??null),a=l??c,o=D(k=>k.sessions),{pickFolder:r}=Ft(),',
+  'i=u.useCallback(k=>{if(!k)return;V.getState().setTab("tasks"),ys(k)},[]);',
+  'return t.jsx("div",{className:"mx-conv","data-messenger-items-stage":"",children:',
+  't.jsx("div",{className:"mx-conv-main mx-items-main",style:{minHeight:0,height:"100%"},children:',
+  't.jsx(u.Suspense,{fallback:null,children:',
+  't.jsx(kitsuneWorklogStageLazy,{locale:e,theme:n,Markdown:xh,workspaces:s,activeWorkspace:a,sessions:o,pickFolder:r,onOpenSession:i})',
+  '})})})}',
+].join('');
+
 editRendererFile('assets/desktop-app-CxaLn7oG.js', (s, f) => {
   s = patchOnce(s, f, {
     label: 'disable UV right-rail quota component',
@@ -229,8 +337,95 @@ editRendererFile('assets/desktop-app-CxaLn7oG.js', (s, f) => {
     replace: 'r=u.useMemo(()=>t.jsx(Aq,{t:e}),[e])',
     already: 'r=u.useMemo(()=>t.jsx(Aq,{t:e}),[e])',
   });
+  s = patchFunctionOnce(s, f, {
+    label: 'replace HR items stage with lazy WorklogStage',
+    startPrefix: 'function HR(){const e=le(C=>C.room),',
+    afterSuffix: 'const WR=1100;',
+    replace: WORKLOG_STAGE_HR,
+    already: '/*kitsune-worklog-stage-v1*/',
+  });
   return s;
 });
+
+// ---------------------------------------------------------------------------
+// 2b. Patch reading-zoom-qwdZ1T5c.js (i18n, book-open rail icon, WorklogSidebar b$)
+// ---------------------------------------------------------------------------
+const WORKLOG_SIDEBAR_B = [
+  '/*kitsune-worklog-sidebar-v1*/',
+  'const kitsuneWorklogSidebarLazy=f.lazy(()=>import("./worklog-ui.js").then(m=>({default:m.WorklogSidebar})));',
+  'function b$(){',
+  'const s=F(k=>k.locale),n=F(k=>k.theme),a=F(k=>k.workspaces),l=G(k=>k.workspace??null),c=F(k=>k.host?.workspace??null),o=l??c,r=F(k=>k.sessions),{pickFolder:i}=le();',
+  'return t.jsx("div",{className:"mx-items-col","data-mx-items-col":"",children:',
+  't.jsx(f.Suspense,{fallback:null,children:',
+  't.jsx(kitsuneWorklogSidebarLazy,{locale:s,theme:n,workspaces:a,activeWorkspace:o,sessions:r,pickFolder:i})',
+  '})})}',
+].join('');
+
+editRendererFile('assets/reading-zoom-qwdZ1T5c.js', (s, f) => {
+  s = patchOnce(s, f, {
+    label: 'rename m.tab.items / m.tab.itemsBar to 工作日志 (zh)',
+    find: '"m.tab.items":"事项","m.tab.itemsBar":"事项"',
+    replace: '"m.tab.items":"工作日志","m.tab.itemsBar":"工作日志"',
+    already: '"m.tab.items":"工作日志","m.tab.itemsBar":"工作日志"',
+  });
+  s = patchOnce(s, f, {
+    label: 'rename m.tab.items / m.tab.itemsBar to Work Log (en)',
+    find: '"m.tab.items":"Work items","m.tab.itemsBar":"Items"',
+    replace: '"m.tab.items":"Work Log","m.tab.itemsBar":"Work Log"',
+    already: '"m.tab.items":"Work Log","m.tab.itemsBar":"Work Log"',
+  });
+  s = patchOnce(s, f, {
+    label: 'swap items rail icon to book-open (Vw) and clear legacy badges',
+    find: '{id:"items",label:n("m.tab.items"),icon:t.jsx(Hc,{...b}),calls:m.calls,fresh:m.dot}',
+    replace: '{id:"items",label:n("m.tab.items"),icon:t.jsx(Vw,{...b}),calls:0,fresh:!1}',
+    already: '{id:"items",label:n("m.tab.items"),icon:t.jsx(Vw,{...b}),calls:0,fresh:!1}',
+  });
+  s = patchOnce(s, f, {
+    label: 'replace b$ items sidebar with lazy WorklogSidebar',
+    find: 'function b$({active:e}){return t.jsx("div",{className:"mx-items-col","data-mx-items-col":"",children:t.jsx(T0,{active:e,onGo:k$})})}',
+    replace: WORKLOG_SIDEBAR_B,
+    already: '/*kitsune-worklog-sidebar-v1*/',
+  });
+  return s;
+});
+
+// ---------------------------------------------------------------------------
+// 2c. Patch Japanese i18n bundles & secondary channels items button (mL)
+// ---------------------------------------------------------------------------
+editRendererFile('assets/i18n-ja-D3POLEzl.js', (s, f) =>
+  patchOnce(s, f, {
+    label: 'rename m.tab.items / m.tab.itemsBar to 作業ログ (ja)',
+    find: '"m.tab.items":"課題","m.tab.itemsBar":"課題"',
+    replace: '"m.tab.items":"作業ログ","m.tab.itemsBar":"作業ログ"',
+    already: '"m.tab.items":"作業ログ","m.tab.itemsBar":"作業ログ"',
+  }),
+);
+
+editRendererFile('assets/index-BcOibvcg.js', (s, f) =>
+  patchOnce(s, f, {
+    label: 'rename chat.tab.items to 作業ログ (ja)',
+    find: '"chat.tab.items":"課題"',
+    replace: '"chat.tab.items":"作業ログ"',
+    already: '"chat.tab.items":"作業ログ"',
+  }),
+);
+
+const WORKLOG_CHANNELS_ML = [
+  '/*kitsune-worklog-ml-v1*/',
+  'function mL({on:e,onOpen:s}){const{t:n}=de();return t.jsxs("button",{type:"button",onClick:s,"aria-pressed":e,className:j(Ik,zk(e)),"data-channels-items":0,children:[',
+  't.jsx("span",{className:Ek,children:t.jsx(je,{name:"items",size:14})}),',
+  't.jsx("span",{className:j(ll,"flex-1",e?"font-semibold text-fg":"font-medium text-fg-2"),children:n("chat.tab.items")})',
+  ']})}',
+].join('');
+
+editRendererFile('assets/triage-live-board-DcMj1ZyG.js', (s, f) =>
+  patchFunctionOnce(s, f, {
+    label: 'clear legacy item badges in mL channels button',
+    startPrefix: 'function mL({on:e,onOpen:s}){const{t:n}=de(),a=yS(!0),r=bg(!0),o=r.calls,',
+    replace: WORKLOG_CHANNELS_ML,
+    already: '/*kitsune-worklog-ml-v1*/',
+  }),
+);
 
 // ---------------------------------------------------------------------------
 // 3. Patch back-link-CjrrYOzb.js (Eh colors, helpers, oS ring + popover, footer bar)
@@ -371,21 +566,25 @@ ${CSS_MARKER}
 .kitsune-cs-sep{color:var(--th-fg-6);padding:0 1px}
 `;
 
+const worklogCss = readWorklogCss();
+
 editRendererFile('assets/index-Y0VoBNNF.css', (s) => {
+  const withoutWorklog = stripWorklogCssBlock(s);
   let prevIdx = -1;
   for (const prevMarker of [
     CSS_MARKER,
     '/* === Kitsune Composer Footer UI (patch-ui v2) === */',
     '/* === Kitsune Composer Footer UI (patch-ui) === */',
   ]) {
-    const idx = s.indexOf(prevMarker);
+    const idx = withoutWorklog.indexOf(prevMarker);
     if (idx !== -1) {
       prevIdx = idx;
       break;
     }
   }
-  const base = prevIdx !== -1 ? s.slice(0, prevIdx).trimEnd() : s.trimEnd();
-  const next = base + '\n' + CSS_BLOCK;
+  const base = prevIdx !== -1 ? withoutWorklog.slice(0, prevIdx).trimEnd() : withoutWorklog.trimEnd();
+  const withFooter = base + '\n' + CSS_BLOCK;
+  const next = spliceWorklogCss(withFooter, worklogCss);
   if (next === s) {
     stats.already += 1;
     return s;
@@ -396,75 +595,19 @@ editRendererFile('assets/index-Y0VoBNNF.css', (s) => {
 
 // ---------------------------------------------------------------------------
 // 5. Refresh vendor/renderer/integrity.json and vendor/manifest.json
-//    Only hashes modified files unless --verify is passed (0ms when unchanged).
+//    Upserts worklog-ui.js and hashes modified files (or all when --verify).
 // ---------------------------------------------------------------------------
-function sha256Of(buf) {
-  return crypto.createHash('sha256').update(buf).digest('hex');
-}
-
-if (verifyAll || changedFiles.size > 0) {
-  const integrityPath = path.join(rendererDir, 'integrity.json');
-  if (fs.existsSync(integrityPath)) {
-    const prevJson = fs.readFileSync(integrityPath, 'utf8');
-    const integrity = JSON.parse(prevJson);
-    let updated = 0;
-    if (integrity && typeof integrity.files === 'object' && integrity.files) {
-      const targets = verifyAll
-        ? Object.keys(integrity.files)
-        : [...changedFiles].filter((rel) => Object.prototype.hasOwnProperty.call(integrity.files, rel));
-      for (const rel of targets) {
-        const meta = integrity.files[rel];
-        const target = path.join(rendererDir, rel);
-        if (!fs.existsSync(target)) continue;
-        const buf = fs.readFileSync(target);
-        const size = buf.length;
-        const sha256 = sha256Of(buf);
-        if (!meta || meta.size !== size || meta.sha256 !== sha256) {
-          integrity.files[rel] = { size, sha256 };
-          updated += 1;
-        }
-      }
-    }
-    if (updated > 0) {
-      const nextJson = JSON.stringify(integrity, null, 2) + '\n';
-      if (nextJson !== prevJson) {
-        fs.writeFileSync(integrityPath, nextJson, 'utf8');
-        console.log(`[patch-ui] updated integrity.json (${updated} entries refreshed)`);
-      }
-    }
+if (verifyAll || changedFiles.size > 0 || upsertRendererFiles.length > 0) {
+  const { integrityUpdated, manifestUpdated } = refreshWorklogManifests({
+    changedRendererFiles: [...changedFiles],
+    upsertRendererFiles,
+    verifyAll,
+  });
+  if (integrityUpdated > 0) {
+    console.log(`[patch-ui] updated integrity.json (${integrityUpdated} entries refreshed)`);
   }
-
-  const manifestPath = path.join(vendorDir, 'manifest.json');
-  if (fs.existsSync(manifestPath)) {
-    const prevJson = fs.readFileSync(manifestPath, 'utf8');
-    const manifest = JSON.parse(prevJson);
-    let updated = 0;
-    if (manifest && Array.isArray(manifest.files)) {
-      const manifestTargets = verifyAll
-        ? null
-        : new Set([...changedFiles].map((rel) => `renderer/${rel}`).concat('renderer/integrity.json'));
-      for (const entry of manifest.files) {
-        if (!entry || typeof entry.file !== 'string') continue;
-        if (manifestTargets && !manifestTargets.has(entry.file)) continue;
-        const target = path.join(vendorDir, entry.file);
-        if (!fs.existsSync(target)) continue;
-        const buf = fs.readFileSync(target);
-        const bytes = buf.length;
-        const sha256 = sha256Of(buf);
-        if (entry.bytes !== bytes || entry.sha256 !== sha256) {
-          entry.bytes = bytes;
-          entry.sha256 = sha256;
-          updated += 1;
-        }
-      }
-    }
-    if (updated > 0) {
-      const nextJson = JSON.stringify(manifest, null, 2) + '\n';
-      if (nextJson !== prevJson) {
-        fs.writeFileSync(manifestPath, nextJson, 'utf8');
-        console.log(`[patch-ui] updated manifest.json (${updated} entries refreshed)`);
-      }
-    }
+  if (manifestUpdated > 0) {
+    console.log(`[patch-ui] updated manifest.json (${manifestUpdated} entries refreshed)`);
   }
 }
 

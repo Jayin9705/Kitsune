@@ -127,6 +127,26 @@ function verifyInputs() {
     }
   }
 
+  // Ensure vendor/worklog.cjs and dist-server/worklog.cjs are present and in sync when Worklog backend exists.
+  const vendorWorklog = path.join(vendorDir, 'worklog.cjs');
+  const distWorklog = path.join(distServerDir, 'worklog.cjs');
+  if (
+    fs.existsSync(path.join(root, 'server', 'worklog.ts')) ||
+    fs.existsSync(vendorWorklog) ||
+    fs.existsSync(distWorklog)
+  ) {
+    if (!fs.existsSync(vendorWorklog)) {
+      fail('missing vendor/worklog.cjs — run "npm run build:server" first.');
+    }
+    if (fs.existsSync(distWorklog)) {
+      const a = sha256File(vendorWorklog);
+      const b = sha256File(distWorklog);
+      if (a !== b) {
+        fail('vendor/worklog.cjs and dist-server/worklog.cjs differ — run "npm run build:server" first.');
+      }
+    }
+  }
+
   // Verify purified renderer integrity manifest before packaging.
   const integrityPath = path.join(vendorDir, 'renderer', 'integrity.json');
   if (fs.existsSync(integrityPath)) {

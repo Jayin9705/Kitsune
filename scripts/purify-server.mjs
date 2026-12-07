@@ -570,6 +570,33 @@ function purifyServerMain() {
   report.appVersion =
     appVersionUpdated > 0 ? `patched(${appVersionUpdated}/${appVersionTotal}->${rootPkgVersion})` : 'already-patched';
 
+  // 6p) Mount Kitsune Work Log backend routes & session-end hook (worklog.cjs) and dispose on server close.
+  const worklogMountOld =
+    'bM=Xco(bK,bh,ay),bT=Kco(bK,ay,{"version":al,"schedules":bh["schedules"],"peerTunnelNonce":bv,"log":D2,"atoms":bM["runner"]}),';
+  const worklogMountPatched =
+    'bM=Xco(bK,bh,ay),bT=Kco(bK,ay,{"version":al,"schedules":bh["schedules"],"peerTunnelNonce":bv,"log":D2,"atoms":bM["runner"]}),bW=(()=>{try{let _p=require("node:path")["join"](__dirname,"worklog.cjs");return require("node:fs")["existsSync"](_p)?require(_p)["mountWorklog"]({"app":bK,"host":ay,"router":bh,"homeDir":ie,"log":D2,"suppressTitle":Uv,"markSideQuestion":gai,"unmarkSideQuestion":yai,"atomRunner":bM?.["runner"]}):null}catch(_e){D2("worklog mount failed: "+(_e?.["message"]??String(_e)));return null}})(),';
+  r = replaceAnchor(
+    src,
+    'worklog mountWorklog hook',
+    worklogMountOld,
+    worklogMountPatched,
+    (s) => s.includes(worklogMountPatched),
+  );
+  src = r.src;
+  report.worklogMount = r.status;
+
+  const worklogDisposeOld = 'bT["dispose"](),bM["dispose"](),';
+  const worklogDisposePatched = 'bW?.["dispose"]?.(),bT["dispose"](),bM["dispose"](),';
+  r = replaceAnchor(
+    src,
+    'worklog dispose hook',
+    worklogDisposeOld,
+    worklogDisposePatched,
+    (s) => s.includes(worklogDisposePatched),
+  );
+  src = r.src;
+  report.worklogDispose = r.status;
+
   // 7) Strip email URI scheme from app linkifiers and safeHref (prefiltered single pass)
   const mailScheme = ['mail', 'to:'].join('');
   let mailStripped = 0;
@@ -717,15 +744,20 @@ function purifyServerShim() {
   return { changed: r.changed };
 }
 
-function refreshManifestEntries(relFiles) {
-  if (!relFiles.length || !fs.existsSync(manifestPath)) return;
+function refreshManifestEntries(relFiles, upsertFiles = []) {
+  if ((!relFiles.length && !upsertFiles.length) || !fs.existsSync(manifestPath)) return;
   const prevJson = fs.readFileSync(manifestPath, 'utf8');
   const manifest = JSON.parse(prevJson);
   if (!manifest || !Array.isArray(manifest.files)) return;
-  const targets = new Set(relFiles);
+  const upsertSet = new Set(upsertFiles);
+  const targets = new Set([...relFiles, ...upsertFiles]);
+  const seen = new Set();
   let updated = 0;
+  let inserted = false;
   for (const entry of manifest.files) {
-    if (!entry || typeof entry.file !== 'string' || !targets.has(entry.file)) continue;
+    if (!entry || typeof entry.file !== 'string') continue;
+    seen.add(entry.file);
+    if (!targets.has(entry.file)) continue;
     const target = path.join(vendorDir, entry.file);
     if (!fs.existsSync(target)) continue;
     const buf = fs.readFileSync(target);
@@ -736,6 +768,20 @@ function refreshManifestEntries(relFiles) {
       entry.sha256 = sha256;
       updated += 1;
     }
+  }
+  for (const rel of upsertSet) {
+    if (seen.has(rel)) continue;
+    const target = path.join(vendorDir, rel);
+    if (!fs.existsSync(target)) continue;
+    const buf = fs.readFileSync(target);
+    const bytes = buf.length;
+    const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
+    manifest.files.push({ file: rel, bytes, sha256 });
+    inserted = true;
+    updated += 1;
+  }
+  if (inserted) {
+    manifest.files.sort((a, b) => String(a?.file ?? '').localeCompare(String(b?.file ?? '')));
   }
   if (updated > 0) {
     const nextJson = JSON.stringify(manifest, null, 2) + '\n';
@@ -800,5 +846,9 @@ if (pkgRes.changed) changedEntries.push('package.json');
 if (srvRes.changed) changedEntries.push('server-main.cjs');
 if (shimRes.changed) changedEntries.push('server-shim.cjs');
 changedEntries.push(...binRes.changed);
-refreshManifestEntries(changedEntries);
+const upsertEntries = [];
+if (fs.existsSync(path.join(vendorDir, 'worklog.cjs'))) {
+  upsertEntries.push('worklog.cjs');
+}
+refreshManifestEntries(changedEntries, upsertEntries);
 log('done — run "npm run build:server" to sync dist-server/');
