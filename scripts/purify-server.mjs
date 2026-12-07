@@ -13,9 +13,15 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const rootPkgPath = path.join(root, 'package.json');
+const rootPkgVersion = String(JSON.parse(fs.readFileSync(rootPkgPath, 'utf8')).version || '').trim();
+if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(rootPkgVersion)) {
+  throw new Error(`Invalid version in ${rootPkgPath}: ${JSON.stringify(rootPkgVersion)}`);
+}
 const vendorDir = path.join(root, 'vendor');
 const vendorPkgPath = path.join(vendorDir, 'package.json');
 const serverMainPath = path.join(vendorDir, 'server-main.cjs');
+const serverShimPath = path.join(vendorDir, 'server-shim.cjs');
 const manifestPath = path.join(vendorDir, 'manifest.json');
 
 const log = (...args) => console.log('[purify-server]', ...args);
@@ -42,6 +48,7 @@ function purifyVendorPackage() {
   }
   const before = fs.readFileSync(vendorPkgPath, 'utf8');
   const pkg = JSON.parse(before);
+  pkg.version = rootPkgVersion;
   pkg.author = 'jay';
   pkg.description = 'Kitsune';
   pkg.productName = 'Kitsune';
@@ -273,6 +280,296 @@ function purifyServerMain() {
   src = r.src;
   report.safeOpenUrlLite = r.status;
 
+  // 6d) Portable isolation for agent-config proxy sniffer vWa:
+  //     Do not sniff host ~/.claude/settings.json proxy env in portable mode unless explicitly opted in.
+  const vWaOld =
+    'function vWa(a10){if(ht("NO_AGENT_EGRESS")==="1")return wQe;for(let{agent:b10,file:c10}of bWa){let d10=wWa(b10,c10({"home":a10}));if(ewn(d10)||d10["caFile"])return d10}return wQe}';
+  const vWaPatched =
+    'function vWa(a10){if(ht("NO_AGENT_EGRESS")==="1"||(process["env"]["JAY_LITE_PORTABLE"]==="1"&&ht("NO_AGENT_EGRESS")!=="0"))return wQe;for(let{agent:b10,file:c10}of bWa){let d10=wWa(b10,c10({"home":a10}));if(ewn(d10)||d10["caFile"])return d10}return wQe}';
+  r = replaceAnchor(
+    src,
+    'portable agent-config proxy guard vWa',
+    vWaOld,
+    vWaPatched,
+    (s) => s.includes(vWaPatched),
+  );
+  src = r.src;
+  report.portableAgentEgressVWa = r.status;
+
+  // 6e) Stale-while-revalidate PAC cache SCn:
+  //     Return cached proxy while refreshing in background after NZa expiry so spawn fingerprints stay stable.
+  const sCnOld =
+    'function SCn(a10,b10){if(ht("NO_PAC")==="1")return;let c10=a10+"|"+b10["protocol"]+"//"+b10["hostname"],d10=kCn["get"](c10);if(d10&&Date["now"]()-d10["at"]<NZa)return d10["proxy"];jZa(a10,b10)}';
+  const sCnPatched =
+    'function SCn(a10,b10){if(ht("NO_PAC")==="1")return;let c10=a10+"|"+b10["protocol"]+"//"+b10["hostname"],d10=kCn["get"](c10);if(d10){if(Date["now"]()-d10["at"]>=NZa)jZa(a10,b10);return d10["proxy"]}jZa(a10,b10)}';
+  r = replaceAnchor(
+    src,
+    'PAC cache stale-while-revalidate SCn',
+    sCnOld,
+    sCnPatched,
+    (s) => s.includes(sCnPatched),
+  );
+  src = r.src;
+  report.pacCacheSwrSCn = r.status;
+
+  // 6f) PAC fallthrough guard in rb:
+  //     When PAC is configured and SCn has not resolved yet (cold start), do not fall through to iye() (agent-config).
+  const rbPacOld =
+    'if(y4["pac"]){let D2=SCn(y4["pac"],b10);if(D2!==void 0)return{"proxy":D2,"source":"pac"}}';
+  const rbPacPatched =
+    'if(y4["pac"]){let D2=SCn(y4["pac"],b10);if(D2!==void 0)return{"proxy":D2,"source":"pac"};return !tds(y4)?{"proxy":null,"source":"none","unusable":{"kind":"pac","value":y4["pac"]}}:{"proxy":null,"source":"none"}}';
+  r = replaceAnchor(
+    src,
+    'PAC fallthrough guard rb',
+    rbPacOld,
+    rbPacPatched,
+    (s) => s.includes(rbPacPatched),
+  );
+  src = r.src;
+  report.pacFallthroughRb = r.status;
+
+  // 6g) Force file-based Antigravity token storage on Windows and portable runs in woe():
+  //     Prevents unscoped/default spawns from leaking into OS-global Windows Credential Manager.
+  const woeOld = 'function woe(){return Dzn?{...une}:{}}';
+  const woePatched =
+    'function woe(){return Dzn||process["platform"]==="win32"||process["env"]["JAY_LITE_PORTABLE"]==="1"?{...une}:{}}';
+  r = replaceAnchor(
+    src,
+    'Windows/portable Antigravity token isolation woe',
+    woeOld,
+    woePatched,
+    (s) => s.includes(woePatched),
+  );
+  src = r.src;
+  report.agyFileTokenStorageWoe = r.status;
+
+  // 6h) Recognize -xhigh effort suffix in vYa so printmode does not pass conflicting --effort.
+  const vYaOld = 'function vYa(a10){return a10?/^gemini-/["test"](a10)&&!/-(low|medium|high)$/["test"](a10):true}';
+  const vYaPatched =
+    'function vYa(a10){return a10?/^gemini-/["test"](a10)&&!/-(low|medium|high|xhigh)$/["test"](a10):true}';
+  r = replaceAnchor(
+    src,
+    'Antigravity xhigh suffix check vYa',
+    vYaOld,
+    vYaPatched,
+    (s) => s.includes(vYaPatched),
+  );
+  src = r.src;
+  report.agyEffortSuffixVYa = r.status;
+
+  // 6i) Resilient FAe.applySelection when availableModels (H10) is empty due to transient network/proxy errors:
+  //     Retry session/set_model once after 800ms, and if it still fails with empty catalog, throw a descriptive
+  //     catalog-unavailable error instead of triggering synthetic A08 HTTP 404 model_unavailable.
+  const applySelOld =
+    'let F10=Array["isArray"](k5?.["models"]?.["availableModels"])?k5["models"]["availableModels"]:D2?.["models"]??[],G10=typeof k5?.["models"]?.["currentModelId"]=="string"?k5["models"]["currentModelId"]:D2?.["model"]??null,H10=F10["map"](L5=>L5?.["modelId"])["filter"](L5=>typeof L5=="string"),I5=j10["model"]?Wos(j10["model"],j10["effort"],H10)??j10["model"]:null;I5&&I5!==G10&&await this["mustSelect"](b10,"session/set_model",{"sessionId":e3,"modelId":I5});';
+  const applySelPatched =
+    'let F10=Array["isArray"](k5?.["models"]?.["availableModels"])?k5["models"]["availableModels"]:D2?.["models"]??[],G10=typeof k5?.["models"]?.["currentModelId"]=="string"?k5["models"]["currentModelId"]:D2?.["model"]??null,H10=F10["map"](L5=>L5?.["modelId"])["filter"](L5=>typeof L5=="string"),I5=j10["model"]?Wos(j10["model"],j10["effort"],H10)??j10["model"]:null;if(I5&&I5!==G10){if(H10["length"]===0){try{await this["mustSelect"](b10,"session/set_model",{"sessionId":e3,"modelId":I5})}catch(_e1){let _m1=_e1?.["message"]??String(_e1);if(!/unknown model id/i["test"](_m1))throw _e1;await new Promise(_r=>setTimeout(_r,800));try{await this["mustSelect"](b10,"session/set_model",{"sessionId":e3,"modelId":I5})}catch(_e2){let _m2=_e2?.["message"]??String(_e2);if(/unknown model id/i["test"](_m2))throw new Error("Antigravity model catalog unavailable (network/proxy error while loading available models): "+String(_m2)["replace"](/unknown model id/gi,"model catalog empty"));throw _e2}}}else await this["mustSelect"](b10,"session/set_model",{"sessionId":e3,"modelId":I5})}';
+  r = replaceAnchor(
+    src,
+    'FAe.applySelection empty catalog resilience',
+    applySelOld,
+    applySelPatched,
+    (s) => s.includes(applySelPatched),
+  );
+  src = r.src;
+  report.agyApplySelectionEmptyCatalog = r.status;
+
+  // 6j) Short failure retry cooldown (15s instead of 10m mJa) in FAe.versionOf so a single cold-start
+  //     --version timeout does not trap Antigravity in printmode for 10 minutes.
+  const versionOfOld =
+    '["versionOf"](a10){let b10=this["versions"]["get"](a10);if(b10&&(b10["usable"]||Date["now"]()-b10["at"]<mJa))return b10["asked"];';
+  const versionOfPatched =
+    '["versionOf"](a10){let b10=this["versions"]["get"](a10);if(b10&&(b10["usable"]||Date["now"]()-b10["at"]<15e3))return b10["asked"];';
+  r = replaceAnchor(
+    src,
+    'FAe.versionOf short failure cooldown',
+    versionOfOld,
+    versionOfPatched,
+    (s) => s.includes(versionOfPatched),
+  );
+  src = r.src;
+  report.agyVersionOfRetryCooldown = r.status;
+
+  // 6k) Validate Antigravity effort against live per-model variants in JJs so unsupported --effort is stripped.
+  const jJsOld = 'if(a10==="antigravity")return m2e["includes"](c10)?c10:null;';
+  const jJsPatched =
+    'if(a10==="antigravity"){if(!m2e["includes"](c10))return null;if(b10&&Nx()?.["length"]){let _ve=vOt(b10);return _ve["includes"](c10)?c10:null}return c10}';
+  r = replaceAnchor(
+    src,
+    'Antigravity effort validation JJs',
+    jJsOld,
+    jJsPatched,
+    (s) => s.includes(jJsPatched),
+  );
+  src = r.src;
+  report.agyEffortValidationJJs = r.status;
+
+  // 6l) Filter Antigravity "home" accounts by per-account cached models in KVs and populate v6n on import.
+  const kVsOld =
+    'function KVs(a10,b10){if(!a10||!b10)return false;let c10=false;try{let f10=js(Zr(),a10);c10=f10?.["agent"]==="antigravity"&&f10["kind"]==="rental"}catch{return false}if(!c10)return false;let d10=v6n["get"](a10)??null;return d10||zVs(a10,false,Date["now"]()),PXl(d10,b10)}';
+  const kVsPatched =
+    'function KVs(a10,b10){if(!a10||!b10)return false;let c10=null;try{let f10=js(Zr(),a10);if(f10?.["agent"]==="antigravity")c10=f10["kind"]??null}catch{return false}if(c10!=="rental"&&c10!=="home")return false;let d10=v6n["get"](a10)??null;if(!d10)return zVs(a10,false,Date["now"]()),c10==="rental"?PXl(d10,b10):false;if(c10==="rental")return PXl(d10,b10);return Array["isArray"](d10)&&d10["length"]>0?!d10["some"](m=>Em(m["id"])===Em(b10)):false}';
+  r = replaceAnchor(
+    src,
+    'Antigravity home account model filter KVs',
+    kVsOld,
+    kVsPatched,
+    (s) => s.includes(kVsPatched),
+  );
+  src = r.src;
+  report.agyHomeLacksModelKVs = r.status;
+
+  const postImportOld =
+    '      Promise.resolve().then(async () => {\n        try { await WV(_agyBin, Hw("antigravity", _dir)); } catch {}\n        try { await x9s(_agyBin, accountId); } catch {}';
+  const postImportPatched =
+    '      Promise.resolve().then(async () => {\n        try { if (typeof JV === "function") JV(); if (typeof zVs === "function") await zVs(accountId, true, Date.now()); else await WV(_agyBin, Hw("antigravity", _dir)); } catch {}\n        try { await x9s(_agyBin, accountId); } catch {}';
+  r = replaceAnchor(
+    src,
+    'Antigravity post-import model catalog refresh litePostImportRefresh',
+    postImportOld,
+    postImportPatched,
+    (s) => s.includes(postImportPatched),
+  );
+  src = r.src;
+  report.agyPostImportRefreshModels = r.status;
+
+  // 6m) Account lifecycle warm-process release, model refresh, and active-account initialization:
+  //     host.setAccount, host.addAccount, host.removeAccountById, liteClearAllAccounts.
+  const setAccountOld =
+    '["setAccount"](a10,b10,c10=false){let d10=Re();c10?d10=A0t(d10,a10,true):(d10=b10?oH(d10,b10):_Mn(d10,a10),Pu(d10,a10)&&(d10=A0t(d10,a10,false))),cl(d10),a10==="vibe"&&typeof liteVibeInvalidateModels==="function"&&liteVibeInvalidateModels(),this["accountsEmitter"]["emit"](),this["refreshQuota"]()}';
+  const setAccountPatched =
+    '["setAccount"](a10,b10,c10=false){let d10=Re();c10?d10=A0t(d10,a10,true):(d10=b10?oH(d10,b10):_Mn(d10,a10),Pu(d10,a10)&&(d10=A0t(d10,a10,false))),cl(d10);if(a10==="vibe"&&typeof liteVibeInvalidateModels==="function")liteVibeInvalidateModels();if(a10==="antigravity"){this["antigravityDriver"]?.["releaseIdleWarm"]?.("account switch")?.["catch"]?.(()=>{});if(typeof HVs<"u"&&typeof GVs=="function"&&typeof mIe=="function"){HVs["delete"](GVs());mIe(true)}}this["accountsEmitter"]["emit"](),this["refreshQuota"]()}';
+  r = replaceAnchor(
+    src,
+    'host.setAccount Antigravity warm release and model refresh',
+    setAccountOld,
+    setAccountPatched,
+    (s) => s.includes(setAccountPatched),
+  );
+  src = r.src;
+  report.agySetAccountWarmRelease = r.status;
+
+  const addAccountOld = '    if(Qre(j10,b10)||!qi(j10,b10))j10=oH(j10,g4);';
+  const addAccountPatched = '    if(Qre(j10,b10)||!j10["current_agent_account"]?.[b10])j10=oH(j10,g4);';
+  r = replaceAnchor(
+    src,
+    'host.addAccount active account check',
+    addAccountOld,
+    addAccountPatched,
+    (s) => s.includes(addAccountPatched),
+  );
+  src = r.src;
+  report.hostAddAccountActiveCheck = r.status;
+
+  const removeAccountOld =
+    'async["removeAccountById"](a10){let b10=js(Re(),a10);cl(iGe(Re(),a10)),this["accountScheduler"]["forgetAccount"](a10),this["personAccounts"]["forgetAccount"](a10),this["usage"]["forget"]("account:"+a10),b10?.["kind"]==="rental"&&oor(a10),this["accountsEmitter"]["emit"](),this["refreshQuota"](),b10?.["kind"]==="rental"&&b10["rental"]&&b10["token"]&&ior(b10["rental"]["api"],b10["token"]),b10&&((b10["kind"]??"token")==="home"||b10["kind"]==="rental")&&this["disposeAccountHome"](b10["agent"],a10,b10["kind"]==="home")}';
+  const removeAccountPatched =
+    'async["removeAccountById"](a10){let b10=js(Re(),a10);cl(iGe(Re(),a10)),this["accountScheduler"]["forgetAccount"](a10),this["personAccounts"]["forgetAccount"](a10),this["usage"]["forget"]("account:"+a10),b10?.["kind"]==="rental"&&oor(a10),this["accountsEmitter"]["emit"](),this["refreshQuota"](),b10?.["kind"]==="rental"&&b10["rental"]&&b10["token"]&&ior(b10["rental"]["api"],b10["token"]);if(b10?.["agent"]==="antigravity"){try{await this["antigravityDriver"]?.["releaseIdleWarm"]?.("account removed")}catch{}}b10&&((b10["kind"]??"token")==="home"||b10["kind"]==="rental")&&this["disposeAccountHome"](b10["agent"],a10,b10["kind"]==="home")}';
+  r = replaceAnchor(
+    src,
+    'host.removeAccountById Antigravity warm release',
+    removeAccountOld,
+    removeAccountPatched,
+    (s) => s.includes(removeAccountPatched),
+  );
+  src = r.src;
+  report.agyRemoveAccountWarmRelease = r.status;
+
+  const clearAllAccountsOld =
+    '  // 3. Dispose account homes & remove directories (with Windows EBUSY retry for transient CLI probe locks)\n  for (const acct of list) {\n    try { await host["disposeAccountHome"](acct["agent"], acct["id"], false); } catch {}\n  }';
+  const clearAllAccountsPatched =
+    '  // 3. Dispose account homes & remove directories (with Windows EBUSY retry for transient CLI probe locks)\n  if (!onlyAgent || onlyAgent === "antigravity") {\n    try { await host["antigravityDriver"]?.["releaseIdleWarm"]?.("accounts cleared"); } catch {}\n  }\n  for (const acct of list) {\n    try { await host["disposeAccountHome"](acct["agent"], acct["id"], false); } catch {}\n  }';
+  r = replaceAnchor(
+    src,
+    'liteClearAllAccounts Antigravity warm release',
+    clearAllAccountsOld,
+    clearAllAccountsPatched,
+    (s) => s.includes(clearAllAccountsPatched),
+  );
+  src = r.src;
+  report.agyClearAllAccountsWarmRelease = r.status;
+
+  // 6n) Memoize liteReadAccountsStore by stat (file, mtimeMs, size) with mutation-safe clones and
+  //     explicit invalidation in liteWriteAccountsStore.
+  const liteWriteAcctOld =
+    'function liteWriteAccountsStore(cfg) {\n  const _fs = require("node:fs"), _p = require("node:path");\n  const root = liteAccountsRoot();\n  const file = liteAccountsFile();\n  const data = { "version": 1, ...liteNormalizeAccountsOverlay(cfg) };\n  try {\n    _fs.mkdirSync(root, { recursive: true, mode: 448 });\n    const tmp = file + "." + process.pid + ".tmp";\n    _fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + "\\n", { mode: 0o600 });\n    _fs.renameSync(tmp, file);\n  } catch (err) {\n    console.warn("[accounts] failed to write accounts.json:", err instanceof Error ? err.message : err);\n  }\n}';
+  const liteWriteAcctPatched =
+    'let _liteAcctCache = null;\nfunction liteWriteAccountsStore(cfg) {\n  _liteAcctCache = null;\n  const _fs = require("node:fs"), _p = require("node:path");\n  const root = liteAccountsRoot();\n  const file = liteAccountsFile();\n  const data = { "version": 1, ...liteNormalizeAccountsOverlay(cfg) };\n  try {\n    _fs.mkdirSync(root, { recursive: true, mode: 448 });\n    const tmp = file + "." + process.pid + ".tmp";\n    _fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + "\\n", { mode: 0o600 });\n    _fs.renameSync(tmp, file);\n  } catch (err) {\n    console.warn("[accounts] failed to write accounts.json:", err instanceof Error ? err.message : err);\n  } finally {\n    _liteAcctCache = null;\n  }\n}';
+  r = replaceAnchor(
+    src,
+    'liteWriteAccountsStore cache invalidation',
+    liteWriteAcctOld,
+    liteWriteAcctPatched,
+    (s) => s.includes(liteWriteAcctPatched),
+  );
+  src = r.src;
+  report.liteWriteAccountsStoreCache = r.status;
+
+  const liteReadAcctOld =
+    'function liteReadAccountsStore(settingObj) {\n  liteMigrateLegacyAccountsIfNeeded(settingObj);\n  const _fs = require("node:fs");\n  const file = liteAccountsFile();\n  try {\n    if (!_fs.existsSync(file)) return liteNormalizeAccountsOverlay({});\n    const parsed = JSON.parse(_fs.readFileSync(file, "utf8"));\n    return liteNormalizeAccountsOverlay(parsed);\n  } catch {\n    return liteNormalizeAccountsOverlay({});\n  }\n}';
+  const liteReadAcctPatched =
+    'function liteReadAccountsStore(settingObj) {\n  liteMigrateLegacyAccountsIfNeeded(settingObj);\n  const _fs = require("node:fs");\n  const file = liteAccountsFile();\n  try {\n    const st = _fs.statSync(file);\n    if (_liteAcctCache && _liteAcctCache.file === file && _liteAcctCache.mtimeMs === st.mtimeMs && _liteAcctCache.size === st.size) {\n      return structuredClone(_liteAcctCache.data);\n    }\n    const parsed = JSON.parse(_fs.readFileSync(file, "utf8"));\n    const norm = liteNormalizeAccountsOverlay(parsed);\n    _liteAcctCache = { file, mtimeMs: st.mtimeMs, size: st.size, data: norm };\n    return structuredClone(norm);\n  } catch {\n    _liteAcctCache = null;\n    return liteNormalizeAccountsOverlay({});\n  }\n}';
+  r = replaceAnchor(
+    src,
+    'liteReadAccountsStore stat memoization',
+    liteReadAcctOld,
+    liteReadAcctPatched,
+    (s) => s.includes(liteReadAcctPatched),
+  );
+  src = r.src;
+  report.liteReadAccountsStoreCache = r.status;
+
+  // 6o) Sync the 9 baked app-version strings (nI, clientInfo x5, nS, xAl, var H3) to root package.json version.
+  const versionSpecs = [
+    [
+      'appVersionNI',
+      /(function nI\(\)\{return\{"name":"jay","title":"Jay","version":")(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)("\["trim"\]\(\))/g,
+      1,
+    ],
+    [
+      'appVersionClientInfoMin',
+      /(\{"clientInfo":\{"name":"kitsune","title":"Kitsune","version":")(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)("\}\})/g,
+      2,
+    ],
+    [
+      'appVersionNS',
+      /(function nS\(\)\{return dvt!==void 0\|\|\(dvt=")(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)("\?\.\["trim"\]\(\))/g,
+      1,
+    ],
+    [
+      'appVersionClientInfoPretty',
+      /(clientInfo: \{ name: "kitsune", title: "Kitsune", version: ")(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)(" \})/g,
+      3,
+    ],
+    [
+      'appVersionXAl',
+      /(function xAl\(\)\{return")(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)("\})/g,
+      1,
+    ],
+    [
+      'appVersionH3',
+      /(re\(\);var H3=")(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)(";async function vSs\()/g,
+      1,
+    ],
+  ];
+  let appVersionUpdated = 0;
+  let appVersionTotal = 0;
+  for (const [label, re, expectedCount] of versionSpecs) {
+    let seen = 0;
+    src = src.replace(re, (full, pre, curVer, post) => {
+      seen += 1;
+      if (curVer === rootPkgVersion) return full;
+      appVersionUpdated += 1;
+      return `${pre}${rootPkgVersion}${post}`;
+    });
+    if (seen !== expectedCount) {
+      throw new Error(`Expected ${expectedCount} match(es) for ${label}, found ${seen}`);
+    }
+    appVersionTotal += seen;
+  }
+  report.appVersion =
+    appVersionUpdated > 0 ? `patched(${appVersionUpdated}/${appVersionTotal}->${rootPkgVersion})` : 'already-patched';
+
   // 7) Strip email URI scheme from app linkifiers and safeHref (prefiltered single pass)
   const mailScheme = ['mail', 'to:'].join('');
   let mailStripped = 0;
@@ -391,6 +688,35 @@ function purifyServerMain() {
   return { changed, report };
 }
 
+function purifyServerShim() {
+  if (!fs.existsSync(serverShimPath)) {
+    return { changed: false };
+  }
+  const original = fs.readFileSync(serverShimPath, 'utf8');
+  const shimDefaults = [
+    '// Apply safe portable defaults when launched in portable mode.',
+    '(function () {',
+    "  if (process.env.JAY_LITE_PORTABLE === '1') {",
+    "    if (process.env.JAY_NO_AGENT_EGRESS === undefined) process.env.JAY_NO_AGENT_EGRESS = '1';",
+    "    if (process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE === undefined) process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = '1';",
+    '  }',
+    '})();',
+  ].join('\n');
+  const anchor = "module.exports = require('./server-main.cjs');";
+  const r = replaceAnchor(
+    original,
+    'server-shim.cjs portable defaults',
+    anchor,
+    `${shimDefaults}\n${anchor}`,
+    (s) => s.includes('JAY_NO_AGENT_EGRESS') && s.includes('AGY_CLI_FORCE_FILE_TOKEN_STORAGE'),
+  );
+  if (r.changed) {
+    fs.writeFileSync(serverShimPath, r.src, 'utf8');
+  }
+  log(`vendor/server-shim.cjs: ${r.changed ? 'updated' : 'already clean'}`, JSON.stringify({ portableDefaults: r.status }));
+  return { changed: r.changed };
+}
+
 function refreshManifestEntries(relFiles) {
   if (!relFiles.length || !fs.existsSync(manifestPath)) return;
   const prevJson = fs.readFileSync(manifestPath, 'utf8');
@@ -467,10 +793,12 @@ function purifyNativeBinaries() {
 
 const pkgRes = purifyVendorPackage();
 const srvRes = purifyServerMain();
+const shimRes = purifyServerShim();
 const binRes = purifyNativeBinaries();
 const changedEntries = [];
 if (pkgRes.changed) changedEntries.push('package.json');
 if (srvRes.changed) changedEntries.push('server-main.cjs');
+if (shimRes.changed) changedEntries.push('server-shim.cjs');
 changedEntries.push(...binRes.changed);
 refreshManifestEntries(changedEntries);
 log('done — run "npm run build:server" to sync dist-server/');

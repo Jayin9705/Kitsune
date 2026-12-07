@@ -179,6 +179,13 @@ fs.writeFileSync(
     }
   } catch (_) {}
 })();
+// Apply safe portable defaults when launched in portable mode.
+(function () {
+  if (process.env.JAY_LITE_PORTABLE === '1') {
+    if (process.env.JAY_NO_AGENT_EGRESS === undefined) process.env.JAY_NO_AGENT_EGRESS = '1';
+    if (process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE === undefined) process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = '1';
+  }
+})();
 module.exports = require('./server-main.cjs');
 `,
   'utf8',

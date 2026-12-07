@@ -57,7 +57,7 @@ export default function App() {
   }, []);
 
   const ui = app.data?.ui ?? settings.data.ui ?? 'rebuilt';
-  const version = server?.version ?? app.data?.productVersion ?? '0.0.867';
+  const version = server?.version ?? app.data?.productVersion ?? '1.1.0';
   const notReady = !server || server.phase !== 'ready';
 
   return (

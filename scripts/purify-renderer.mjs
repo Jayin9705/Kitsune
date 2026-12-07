@@ -14,6 +14,12 @@ const rendererDir = path.join(vendorDir, 'renderer');
 const assetsDir = path.join(rendererDir, 'assets');
 const verifyAll = process.argv.includes('--verify');
 const rentalPortal = ['Tok', 'way'].join('');
+const rootPkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+const rootPkgVersion =
+  typeof rootPkg?.version === 'string' && rootPkg.version.trim() ? rootPkg.version.trim() : null;
+if (!rootPkgVersion) {
+  throw new Error('[purify-renderer] Missing version in root package.json');
+}
 
 const stats = { filesChanged: 0, patchesApplied: 0, patchesAlready: 0 };
 const changedFiles = new Set();
@@ -25,6 +31,39 @@ function patchOnce(src, file, { label, find, replace, already }) {
 
   if (matched) {
     const next = isReg ? src.replace(find, replace) : src.replace(find, replace);
+    if (next !== src) {
+      stats.patchesApplied += 1;
+      return next;
+    }
+    stats.patchesAlready += 1;
+    return src;
+  }
+
+  const ok =
+    typeof already === 'function'
+      ? already(src)
+      : already instanceof RegExp
+        ? already.test(src)
+        : typeof already === 'string'
+          ? src.includes(already)
+          : false;
+  if (ok) {
+    stats.patchesAlready += 1;
+    return src;
+  }
+  throw new Error(`[purify-renderer] Anchor not found in ${file} (${label})`);
+}
+
+function patchUnique(src, file, { label, find, replace, already }) {
+  if (typeof find !== 'string' || typeof replace !== 'string') {
+    throw new Error(`[purify-renderer] patchUnique requires string find/replace (${label})`);
+  }
+  const firstIdx = src.indexOf(find);
+  if (firstIdx !== -1) {
+    if (src.indexOf(find, firstIdx + 1) !== -1) {
+      throw new Error(`[purify-renderer] Anchor matched multiple times in ${file} (${label})`);
+    }
+    const next = src.slice(0, firstIdx) + replace + src.slice(firstIdx + find.length);
     if (next !== src) {
       stats.patchesApplied += 1;
       return next;
@@ -946,6 +985,34 @@ editFile('assets/triage-pending-lCQ0IVcJ.js', (s, f) => {
     already: 's?"無効になりました。新しいコードを再エクスポートしてください":"No longer valid; export a new code"',
   });
 
+  // Account-change -> catalog refresh (centralized in bDt)
+  s = patchUnique(s, f, {
+    label: 'bDt track per-agent accounts signature map',
+    find: 'function bDt(e){let t=_C.get(e);if(!t){let s=!1;t={offFrame:e.onFrame(r=>{switch(r.type){',
+    replace:
+      'function bDt(e){let t=_C.get(e);if(!t){let s=!1;const _ac=new Map;t={offFrame:e.onFrame(r=>{switch(r.type){',
+    already:
+      'function bDt(e){let t=_C.get(e);if(!t){let s=!1;const _ac=new Map;t={offFrame:e.onFrame(r=>{switch(r.type){',
+  });
+  s = patchUnique(s, f, {
+    label: 'bDt refresh catalog on active account / auto / roster change',
+    find: 'case"modelLayer":{const{catalogs:i}=_.getState();for(const[l,c]of Object.entries(r.activeProfileByAgent)){const d=i[l];if(!d)continue;const u=Ea(d.defaultModel)?d.defaultModel:null,h=c?`${N_}${c}`:null;u!==h&&e.post({type:"getCatalog",agent:l})}break}case"catalog":{',
+    replace:
+      'case"modelLayer":{const{catalogs:i}=_.getState();for(const[l,c]of Object.entries(r.activeProfileByAgent)){const d=i[l];if(!d)continue;const u=Ea(d.defaultModel)?d.defaultModel:null,h=c?`${N_}${c}`:null;u!==h&&e.post({type:"getCatalog",agent:l})}break}case"accounts":{const i=r.agent;if(i){const l=Array.isArray(r.accounts)?r.accounts:[],d=`${r.auto?1:0}|${l.find(h=>h.current)?.id??""}|${l.map(h=>`${h.id}:${h.addedAt??""}:${h.subscriptionType??""}`).sort().join(",")}`,c=_ac.get(i);_ac.set(i,d),c!==void 0&&c!==d&&(i==="antigravity"||i in _.getState().catalogs)&&e.post({type:"getCatalog",agent:i,refresh:!0})}break}case"catalog":{',
+    already:
+      'break}case"accounts":{const i=r.agent;if(i){const l=Array.isArray(r.accounts)?r.accounts:[],d=`${r.auto?1:0}|',
+  });
+
+  // Prevent invalid/stale effort when effortByModel[model] is explicitly empty
+  s = patchUnique(s, f, {
+    label: 'xHs enforce null effort when effortByModel[model] is empty',
+    find: 'function xHs(e,t){const n={model:e.defaultModel??null,effort:e.defaultEffort??null};if(!t||t===n.model||!(e.models??[]).some(a=>a.id===t))return n;const s=e.effortByModel?.[t]??e.effort??[];return{model:t,effort:EL(s,e.defaultEffort)??e.defaultEffort??null}}',
+    replace:
+      'function xHs(e,t){const r=t&&(e.models??[]).some(a=>a.id===t)?t:e.defaultModel??null,i=!!r&&!!e.effortByModel&&Object.prototype.hasOwnProperty.call(e.effortByModel,r),s=i?e.effortByModel[r]??[]:e.effort??[];return{model:r,effort:i&&s.length===0?null:s.length>0?EL(s,e.defaultEffort):e.defaultEffort??null}}',
+    already:
+      'function xHs(e,t){const r=t&&(e.models??[]).some(a=>a.id===t)?t:e.defaultModel??null,i=!!r&&!!e.effortByModel&&Object.prototype.hasOwnProperty.call(e.effortByModel,r),',
+  });
+
   return s;
 });
 
@@ -1001,6 +1068,67 @@ editFile('assets/back-link-CjrrYOzb.js', (s, f) => {
     replace: 'u?.openSite&&u.openSite(P)',
     already: 'u?.openSite&&u.openSite(P)',
   });
+
+  // Prevent invalid/stale effort when effortByModel[model] is explicitly empty or refreshed
+  s = patchUnique(s, f, {
+    label: 'n4 enforce null effort when effortByModel[model] is empty',
+    find: 'function n4(e,n){if(!n||!e)return null;const s=e.models??[],r=n.model!=null&&(s.length===0||s.some(c=>c.id===n.model))?n.model:e.defaultModel??null,o=YB(r&&e.effortByModel?.[r]||e.effort||[]),l=n.effort!=null&&(o.length===0||Vc(o,n.effort))?n.effort:gg(o,e.defaultEffort)??e.defaultEffort??null;return{model:r,effort:l}}',
+    replace:
+      'function n4(e,n){if(!n||!e)return null;const s=e.models??[],r=n.model!=null&&(s.length===0||s.some(c=>c.id===n.model))?n.model:e.defaultModel??null,u=!!r&&!!e.effortByModel&&Object.prototype.hasOwnProperty.call(e.effortByModel,r),a=u?e.effortByModel[r]??[]:e.effort??[],o=YB(a),l=u&&a.length===0||a.length>0&&o.length===0?null:o.length>0?n.effort!=null&&Vc(o,n.effort)?n.effort:gg(o,e.defaultEffort):n.effort??e.defaultEffort??null;return{model:r,effort:l}}',
+    already:
+      'function n4(e,n){if(!n||!e)return null;const s=e.models??[],r=n.model!=null&&(s.length===0||s.some(c=>c.id===n.model))?n.model:e.defaultModel??null,u=!!r&&!!e.effortByModel&&Object.prototype.hasOwnProperty.call(e.effortByModel,r),',
+  });
+  s = patchUnique(s, f, {
+    label: 'cle revalidate model and effort on catalog refresh',
+    find: 'const W=A.current;if(!W||W.model===O.model&&W.effort===O.effort)return;if(b!==W.model){A.current=null;return}v(O.model);const H=O.model?J.effortByModel?.[O.model]:void 0;g!==W.effort&&(!H||Vc(H,g))||k(O.effort),A.current=O;return}',
+    replace:
+      'const _inv=!J.modelsUnread&&J.models?.length>0&&b!=null&&!J.models.some(z=>z.id===b),_m=_inv?O.model:b,_has=!!_m&&!!J.effortByModel&&Object.prototype.hasOwnProperty.call(J.effortByModel,_m),_el=_has?J.effortByModel[_m]??[]:J.effort??[];if(_inv){v(O.model);const _ne=_has&&_el.length===0?null:_el.length>0?g!=null&&Vc(_el,g)?g:gg(_el,J.defaultEffort):O.effort;_ne!==g&&k(_ne),A.current=O;return}if(_has&&_el.length===0)g!=null&&k(null);else if(_el.length>0&&g!=null&&!Vc(_el,g))k(gg(_el,J.defaultEffort));const W=A.current;if(!W||W.model===O.model&&W.effort===O.effort)return;if(b!==W.model){A.current=null;return}v(O.model);const _oh=!!O.model&&!!J.effortByModel&&Object.prototype.hasOwnProperty.call(J.effortByModel,O.model),H=_oh?J.effortByModel[O.model]??[]:J.effort??[];_oh&&H.length===0?k(null):g!==W.effort&&(H.length===0||Vc(H,g))||k(O.effort),A.current=O;return}',
+    already:
+      'const _inv=!J.modelsUnread&&J.models?.length>0&&b!=null&&!J.models.some(z=>z.id===b),_m=_inv?O.model:b,_has=!!_m&&!!J.effortByModel&&Object.prototype.hasOwnProperty.call(J.effortByModel,_m),',
+  });
+  s = patchUnique(s, f, {
+    label: 'cle session-restore enforce effortByModel[H] semantics',
+    find: 'const H=T??O.model;v(H);const K=H?J.effortByModel?.[H]:void 0,F=(W!=null&&(!K||Vc(K,W))?W:null)??O.effort;k(F),D===void 0&&S(F);return}',
+    replace:
+      'const H=T??O.model;v(H);const _kh=!!H&&!!J.effortByModel&&Object.prototype.hasOwnProperty.call(J.effortByModel,H),K=_kh?J.effortByModel[H]??[]:J.effort??[],F=_kh&&K.length===0?null:K.length>0?W!=null&&Vc(K,W)?W:gg(K,J.defaultEffort):W??O.effort;k(F),D===void 0&&S(F);return}',
+    already:
+      'const H=T??O.model;v(H);const _kh=!!H&&!!J.effortByModel&&Object.prototype.hasOwnProperty.call(J.effortByModel,H),',
+  });
+  s = patchUnique(s, f, {
+    label: 'cle selectModel clear stale effort when effortByModel[O] is empty',
+    find: 'B=O=>{v(O),Cj()&&(A.current=null,E.current=null);let Q=g;const X=O?J?.effortByModel?.[O]:void 0;X&&g&&!Vc(X,g)?(Q=gg(X,J?.defaultEffort),k(Q)):!g&&X?.some(q=>q.default&&!q.unavailable)&&(Q=gg(X,null),k(Q)),c(x.current,{model:O,effort:Q})}',
+    replace:
+      'B=O=>{v(O),Cj()&&(A.current=null,E.current=null);let Q=g;const _xh=!!O&&!!J?.effortByModel&&Object.prototype.hasOwnProperty.call(J.effortByModel,O),X=_xh?J.effortByModel[O]??[]:J?.effort??[];_xh&&X.length===0?(Q=null,g!=null&&k(null)):X.length>0&&g&&!Vc(X,g)?(Q=gg(X,J?.defaultEffort),k(Q)):!g&&X.some(q=>q.default&&!q.unavailable)&&(Q=gg(X,null),k(Q)),c(x.current,{model:O,effort:Q})}',
+    already:
+      'B=O=>{v(O),Cj()&&(A.current=null,E.current=null);let Q=g;const _xh=!!O&&!!J?.effortByModel&&Object.prototype.hasOwnProperty.call(J.effortByModel,O),',
+  });
+  s = patchUnique(s, f, {
+    label: 'cle return guard sanitize effort before prompt/prewarm/UI',
+    find: 'return{agent:f,agentRef:x,catalog:J,model:b,effort:g,selectAgent:U,selectModel:B,selectEffort:_,refreshModels:G,adoptSeededSelection:P}}',
+    replace:
+      'const _gh=!!b&&!!J?.effortByModel&&Object.prototype.hasOwnProperty.call(J.effortByModel,b),_ge=_gh?J.effortByModel[b]??[]:J?.effort??[],_g=_gh&&_ge.length===0?null:_ge.length>0&&g!=null&&!Vc(_ge,g)?gg(_ge,J?.defaultEffort):g;return{agent:f,agentRef:x,catalog:J,model:b,effort:_g,selectAgent:U,selectModel:B,selectEffort:_,refreshModels:G,adoptSeededSelection:P}}',
+    already:
+      'return{agent:f,agentRef:x,catalog:J,model:b,effort:_g,selectAgent:U,selectModel:B,selectEffort:_,refreshModels:G,adoptSeededSelection:P}}',
+  });
+
+  // Fix misleading settled-turn account badge in xme
+  s = patchUnique(s, f, {
+    label: 'xme fall back to session.ownAccount on settled turns',
+    find: 'h=cq(r),f=xn(),m=oe(k=>a&&h===void 0&&f?k.sessions.find(y=>y.sessionKey===f)?.ownAccount:void 0),x=h??m;',
+    replace:
+      'h=cq(r),f=xn(),m=oe(k=>h===void 0&&f?k.sessions.find(y=>y.sessionKey===f)?.ownAccount:void 0),x=h??m;',
+    already:
+      'h=cq(r),f=xn(),m=oe(k=>h===void 0&&f?k.sessions.find(y=>y.sessionKey===f)?.ownAccount:void 0),x=h??m;',
+  });
+  s = patchUnique(s, f, {
+    label: 'xme use generic local route tag instead of live account on settled turns without turnAccount',
+    find: 'const v=Qd({agent:e,model:n??null,catalog:c,relay:u,sessionRoute:i,t:l,inSpace:p});if(a&&v?.leg==="direct"&&!v.provider&&u?.agentAccountPerSession?.includes(e)||b===null&&!v?.word)return null;const g=v?.word??l(p?"hub.localRouteTagSpace":"hub.localRouteTag");',
+    replace:
+      'const v=Qd({agent:e,model:n??null,catalog:c,relay:u,sessionRoute:i,t:l,inSpace:p});if(a&&v?.leg==="direct"&&!v.provider&&u?.agentAccountPerSession?.includes(e)||b===null&&!v?.word)return null;const g=(!a&&v?.leg==="direct"&&!v.provider?null:v?.word)??l(p?"hub.localRouteTagSpace":"hub.localRouteTag");',
+    already:
+      'const g=(!a&&v?.leg==="direct"&&!v.provider?null:v?.word)??l(p?"hub.localRouteTagSpace":"hub.localRouteTag");',
+  });
+
   return s;
 });
 
@@ -1124,7 +1252,24 @@ editFile('assets/network-add-words-ja-B0T-rnlX.js', (s, f) => {
 });
 
 // ---------------------------------------------------------------------------
-// 11. Recompute vendor/renderer/integrity.json & vendor/manifest.json
+// 11. settings-modal-CejBoFnQ.js (sync displayed app version with package.json)
+// ---------------------------------------------------------------------------
+editFile('assets/settings-modal-CejBoFnQ.js', (s, f) => {
+  const matches = [...s.matchAll(/title:"Kitsune v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?"/g)];
+  if (matches.length > 1) {
+    throw new Error(`[purify-renderer] Version anchor matched multiple times in ${f}`);
+  }
+  const target = `title:"Kitsune v${rootPkgVersion}"`;
+  return patchOnce(s, f, {
+    label: 'sync Kitsune version title with root package.json',
+    find: /title:"Kitsune v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?"/,
+    replace: () => target,
+    already: target,
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 12. Recompute vendor/renderer/integrity.json & vendor/manifest.json
 //     Only hashes changed files unless --verify is passed (0ms when unchanged).
 // ---------------------------------------------------------------------------
 if (verifyAll || changedFiles.size > 0) {

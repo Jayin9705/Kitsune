@@ -29,7 +29,7 @@ import type { PortalSettings, ServerInfo } from '../shared/types';
 
 const SMOKE = process.env.KITSUNE_SMOKE === '1';
 const DEV_URL = process.env.VITE_DEV_SERVER_URL ?? '';
-const PRODUCT_VERSION = '0.0.867';
+const PRODUCT_VERSION = '1.1.0';
 const WEBVIEW_PARTITION = 'persist:jay-browser';
 
 let uiVariant: 'rebuilt' | 'original' = 'original';

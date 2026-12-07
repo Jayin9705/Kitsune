@@ -147,6 +147,25 @@ function verifyInputs() {
     console.log(`[build-portable] verified renderer integrity (${checked} files)`);
   }
 
+  // Verify vendor/package.json version matches root package.json.
+  const vendorPkg = JSON.parse(fs.readFileSync(path.join(vendorDir, 'package.json'), 'utf8'));
+  if (String(vendorPkg.version || '').trim() !== version) {
+    fail(
+      `vendor/package.json version (${vendorPkg.version ?? 'missing'}) does not match package.json (${version}) — run "npm run purify:vendor" first.`,
+    );
+  }
+
+  // Verify vendor/server-shim.cjs sets safe portable env defaults.
+  const vendorShimSrc = fs.readFileSync(path.join(vendorDir, 'server-shim.cjs'), 'utf8');
+  if (
+    !vendorShimSrc.includes('JAY_NO_AGENT_EGRESS') ||
+    !vendorShimSrc.includes('AGY_CLI_FORCE_FILE_TOKEN_STORAGE')
+  ) {
+    fail(
+      'vendor/server-shim.cjs is missing portable default env guards (JAY_NO_AGENT_EGRESS / AGY_CLI_FORCE_FILE_TOKEN_STORAGE) — run "npm run purify:vendor && npm run build:server" first.',
+    );
+  }
+
   // Verify purified Windows OAuth external URL opener invariants before packaging.
   const vendorServerSrc = fs.readFileSync(path.join(vendorDir, 'server-main.cjs'), 'utf8');
   if (
@@ -155,7 +174,85 @@ function verifyInputs() {
   ) {
     fail('vendor/server-main.cjs is missing safe Windows URL opener patches — run "npm run purify:vendor && npm run build:server" first.');
   }
-  const desktopAppBundle = path.join(vendorDir, 'renderer', 'assets', 'desktop-app-CxaLn7oG.js');
+
+  // Verify backend proxy isolation, Antigravity multi-account, effort, account-store cache, and version patches.
+  const staleUpstreamVersion = ['0', '0', '867'].join('.');
+  if (
+    !vendorServerSrc.includes(`re();var H3="${version}";`) ||
+    vendorServerSrc.includes(`var H3="${staleUpstreamVersion}"`)
+  ) {
+    fail(
+      `vendor/server-main.cjs baked version H3 does not match package.json (${version}) — run "npm run purify:vendor && npm run build:server" first.`,
+    );
+  }
+  const requiredServerPatches = [
+    [
+      'portable agent-config proxy guard (vWa)',
+      'function vWa(a10){if(ht("NO_AGENT_EGRESS")==="1"||(process["env"]["JAY_LITE_PORTABLE"]==="1"&&ht("NO_AGENT_EGRESS")!=="0"))return wQe;',
+    ],
+    [
+      'PAC stale-while-revalidate cache (SCn)',
+      'function SCn(a10,b10){if(ht("NO_PAC")==="1")return;let c10=a10+"|"+b10["protocol"]+"//"+b10["hostname"],d10=kCn["get"](c10);if(d10){if(Date["now"]()-d10["at"]>=NZa)jZa(a10,b10);return d10["proxy"]}jZa(a10,b10)}',
+    ],
+    [
+      'PAC fallthrough guard (rb)',
+      'if(y4["pac"]){let D2=SCn(y4["pac"],b10);if(D2!==void 0)return{"proxy":D2,"source":"pac"};return !tds(y4)?{"proxy":null,"source":"none","unusable":{"kind":"pac","value":y4["pac"]}}:{"proxy":null,"source":"none"}}',
+    ],
+    [
+      'Windows/portable file token storage (woe)',
+      'function woe(){return Dzn||process["platform"]==="win32"||process["env"]["JAY_LITE_PORTABLE"]==="1"?{...une}:{}}',
+    ],
+    [
+      'Antigravity -xhigh suffix guard (vYa)',
+      'function vYa(a10){return a10?/^gemini-/["test"](a10)&&!/-(low|medium|high|xhigh)$/["test"](a10):true}',
+    ],
+    [
+      'Antigravity effort validation (JJs)',
+      'if(a10==="antigravity"){if(!m2e["includes"](c10))return null;if(b10&&Nx()?.["length"]){let _ve=vOt(b10);return _ve["includes"](c10)?c10:null}return c10}',
+    ],
+    [
+      'empty-catalog resilience (FAe.applySelection)',
+      'Antigravity model catalog unavailable (network/proxy error while loading available models): ',
+    ],
+    [
+      'short versionOf failure retry cooldown (FAe.versionOf)',
+      '["versionOf"](a10){let b10=this["versions"]["get"](a10);if(b10&&(b10["usable"]||Date["now"]()-b10["at"]<15e3))return b10["asked"];',
+    ],
+    [
+      'home-account model filtering (KVs)',
+      'function KVs(a10,b10){if(!a10||!b10)return false;let c10=null;try{let f10=js(Zr(),a10);if(f10?.["agent"]==="antigravity")c10=f10["kind"]??null}catch{return false}if(c10!=="rental"&&c10!=="home")return false;',
+    ],
+    [
+      'account lifecycle warm release (setAccount)',
+      'this["antigravityDriver"]?.["releaseIdleWarm"]?.("account switch")',
+    ],
+    [
+      'account lifecycle active check (addAccount)',
+      'if(Qre(j10,b10)||!j10["current_agent_account"]?.[b10])j10=oH(j10,g4);',
+    ],
+    [
+      'account lifecycle warm release (removeAccountById)',
+      'this["antigravityDriver"]?.["releaseIdleWarm"]?.("account removed")',
+    ],
+    [
+      'account lifecycle warm release (liteClearAllAccounts)',
+      'host["antigravityDriver"]?.["releaseIdleWarm"]?.("accounts cleared")',
+    ],
+    [
+      'stat-memoized account store cache (liteReadAccountsStore)',
+      'if (_liteAcctCache && _liteAcctCache.file === file && _liteAcctCache.mtimeMs === st.mtimeMs && _liteAcctCache.size === st.size)',
+    ],
+  ];
+  for (const [label, needle] of requiredServerPatches) {
+    if (!vendorServerSrc.includes(needle)) {
+      fail(
+        `vendor/server-main.cjs is missing ${label} patch — run "npm run purify:vendor && npm run build:server" first.`,
+      );
+    }
+  }
+
+  const rendererAssetsDir = path.join(vendorDir, 'renderer', 'assets');
+  const desktopAppBundle = path.join(rendererAssetsDir, 'desktop-app-CxaLn7oG.js');
   if (fs.existsSync(desktopAppBundle)) {
     const desktopAppSrc = fs.readFileSync(desktopAppBundle, 'utf8');
     if (
@@ -163,6 +260,58 @@ function verifyInputs() {
       !desktopAppSrc.includes('uz(r,!0,u.useMemo(()=>pz(')
     ) {
       fail('vendor/renderer desktop-app bundle is missing local desktop shellRegister patch — run "npm run purify:vendor" first.');
+    }
+  }
+
+  const triagePendingBundle = path.join(rendererAssetsDir, 'triage-pending-lCQ0IVcJ.js');
+  if (fs.existsSync(triagePendingBundle)) {
+    const triagePendingSrc = fs.readFileSync(triagePendingBundle, 'utf8');
+    if (
+      !triagePendingSrc.includes('case"accounts":{const i=r.agent;') ||
+      !triagePendingSrc.includes('e.post({type:"getCatalog",agent:i,refresh:!0})') ||
+      !triagePendingSrc.includes(
+        'function xHs(e,t){const r=t&&(e.models??[]).some(a=>a.id===t)?t:e.defaultModel??null,i=!!r&&!!e.effortByModel&&Object.prototype.hasOwnProperty.call(e.effortByModel,r),',
+      )
+    ) {
+      fail(
+        'vendor/renderer triage-pending bundle is missing account-switch catalog refresh or xHs effort clearing patch — run "npm run purify:vendor" first.',
+      );
+    }
+  }
+
+  const backLinkBundle = path.join(rendererAssetsDir, 'back-link-CjrrYOzb.js');
+  if (fs.existsSync(backLinkBundle)) {
+    const backLinkSrc = fs.readFileSync(backLinkBundle, 'utf8');
+    if (
+      !backLinkSrc.includes(
+        'function n4(e,n){if(!n||!e)return null;const s=e.models??[],r=n.model!=null&&(s.length===0||s.some(c=>c.id===n.model))?n.model:e.defaultModel??null,u=!!r&&!!e.effortByModel&&Object.prototype.hasOwnProperty.call(e.effortByModel,r),',
+      ) ||
+      !backLinkSrc.includes(
+        'return{agent:f,agentRef:x,catalog:J,model:b,effort:_g,selectAgent:U,selectModel:B,selectEffort:_,refreshModels:G,adoptSeededSelection:P}}',
+      ) ||
+      !backLinkSrc.includes(
+        'm=oe(k=>h===void 0&&f?k.sessions.find(y=>y.sessionKey===f)?.ownAccount:void 0),x=h??m;',
+      ) ||
+      !backLinkSrc.includes(
+        'const g=(!a&&v?.leg==="direct"&&!v.provider?null:v?.word)??l(p?"hub.localRouteTagSpace":"hub.localRouteTag");',
+      )
+    ) {
+      fail(
+        'vendor/renderer back-link bundle is missing effort clearing (n4/cle) or xme settled-turn badge patch — run "npm run purify:vendor" first.',
+      );
+    }
+  }
+
+  const settingsModalBundle = path.join(rendererAssetsDir, 'settings-modal-CejBoFnQ.js');
+  if (fs.existsSync(settingsModalBundle)) {
+    const settingsModalSrc = fs.readFileSync(settingsModalBundle, 'utf8');
+    if (
+      !settingsModalSrc.includes(`title:"Kitsune v${version}"`) ||
+      settingsModalSrc.includes(`title:"Kitsune v${staleUpstreamVersion}"`)
+    ) {
+      fail(
+        `vendor/renderer settings-modal bundle version title does not match Kitsune v${version} — run "npm run purify:vendor" first.`,
+      );
     }
   }
 }

@@ -320,6 +320,8 @@ export class Backend extends EventEmitter {
         JAY_PRINT_READY: '1',
         JAY_WEB_DIST: webDist,
         JAY_LITE_PORTABLE: '1',
+        JAY_NO_AGENT_EGRESS: process.env.JAY_NO_AGENT_EGRESS ?? '1',
+        AGY_CLI_FORCE_FILE_TOKEN_STORAGE: process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE ?? '1',
         JAY_ANALYTICS: '0',
         JAY_SPACE_API_PORT: '0',
         JAYCHANNEL_REMOTE: '0',

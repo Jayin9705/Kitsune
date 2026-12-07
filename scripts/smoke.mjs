@@ -59,6 +59,8 @@ const child = spawn(process.execPath, [backendEntry, 'serve', '--port', String(p
     JAY_SECRET_KEY: key,
     JAY_APP_SECRET_KEY: key,
     JAY_LITE_PORTABLE: '1',
+    JAY_NO_AGENT_EGRESS: process.env.JAY_NO_AGENT_EGRESS ?? '1',
+    AGY_CLI_FORCE_FILE_TOKEN_STORAGE: process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE ?? '1',
     JAY_ANALYTICS: '0',
     JAY_SPACE_API_PORT: '0',
     JAYCHANNEL_REMOTE: '0',

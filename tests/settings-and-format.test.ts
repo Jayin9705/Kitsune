@@ -230,7 +230,7 @@ describe('format & bridge helpers (src/lib/format.ts, src/lib/bridge.ts)', () =>
         wsUrl: 'ws://127.0.0.1:4970/ws',
         token: 'tok',
         pid: 123,
-        version: '0.0.867',
+        version: '1.1.0',
         startedAt: Date.now(),
         error: undefined,
       }),
