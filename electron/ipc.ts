@@ -25,18 +25,21 @@ import type {
   ShortcutState,
   TrayIconState,
 } from '../shared/types';
+import type { UpdateStatus } from '../shared/v122-types';
 import { readAgents, vendorInfo } from './agents';
 import type { Backend } from './backend';
 import { isValidRoomId, postMessage, readLog, readRoomsAsync } from './chat';
 import { appRoot, ensureStateDirs, homeDir, portableRoot, projectRoot, resourcesRoot } from './paths';
 import { isValidAccelerator, readSettings, writeSettings } from './settings';
 import { resolveAppIconPath, type TrayController } from './tray';
+import type { PortableUpdater } from './updater';
 
 interface Deps {
   backend: Backend;
   getWindow: () => BrowserWindow | null;
   ensureWindow: () => BrowserWindow;
   tray: TrayController;
+  updater?: PortableUpdater;
   ui: 'rebuilt' | 'original';
   productVersion: string;
   renderModeRunning: boolean;
@@ -202,7 +205,13 @@ function safeSend(win: BrowserWindow | null | undefined, channel: string, ...arg
  * features remain completely inert.
  */
 function buildShapeDefaults(productVersion: string): Record<string, unknown> {
-  const upToDate = { phase: 'up-to-date', currentVersion: productVersion };
+  const upToDate: UpdateStatus = {
+    phase: 'up-to-date',
+    currentVersion: productVersion,
+    canAutoApply: false,
+    autoCheckOnStart: true,
+    mirrorPrefix: '',
+  };
   return {
     'jay:explorer-menu:take-pending': [],
     'jay:explorer-menu:get': { supported: false, on: false },
@@ -324,6 +333,7 @@ export function registerIpc({
   getWindow,
   ensureWindow,
   tray,
+  updater,
   ui,
   productVersion,
   renderModeRunning,
@@ -803,6 +813,25 @@ export function registerIpc({
     return next;
   });
 
+  // ------------------------------------------------------------------ updates
+  if (updater) {
+    handle<UpdateStatus>('jay:updates:check', () => updater.checkForUpdates({ silent: false }));
+    handle<UpdateStatus>('jay:updates:status', () => updater.getStatus());
+    handle<UpdateStatus>('jay:updates:apply', () => updater.applyUpdate());
+    on('jay:updates:apply', (() => {
+      void updater.applyUpdate().catch(() => undefined);
+    }) as never);
+    handle<UpdateStatus>('jay:updates:cancel', () => updater.cancelUpdate());
+    on('jay:updates:cancel', (() => {
+      updater.cancelUpdate();
+    }) as never);
+    handle<boolean>('jay:updates:open-releases', () => updater.openReleasesPage());
+    on('jay:updates:open-releases', (() => {
+      void updater.openReleasesPage().catch(() => undefined);
+    }) as never);
+    handle<UpdateStatus>('jay:updates:set-membership', (_e, req: unknown) => updater.handleRpc(req));
+  }
+
   // ------------------------------------------------------------------ inert stubs for remaining workbench channels
   let stubbed = 0;
   for (const channel of ALL_JAY_CHANNELS) {
@@ -825,5 +854,11 @@ export function registerIpc({
 export function broadcastServerStatus(info: ServerInfo): void {
   for (const win of BrowserWindow.getAllWindows()) {
     safeSend(win, CH.serverStatus, info);
+  }
+}
+
+export function broadcastUpdateStatus(status: UpdateStatus): void {
+  for (const win of BrowserWindow.getAllWindows()) {
+    safeSend(win, 'jay:updates:status', status);
   }
 }

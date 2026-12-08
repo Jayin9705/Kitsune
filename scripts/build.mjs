@@ -1,6 +1,7 @@
 // Fast single-process parallel build runner:
 // runs Vite renderer build, Electron main/preload bundle, dist-server staging
-// (including server/worklog.ts -> worklog.cjs), and Worklog renderer UI bundle concurrently.
+// (including server/worklog.ts -> worklog.cjs), Worklog renderer UI bundle,
+// and v1.2.2 Extras renderer UI bundle concurrently.
 import { build as viteBuild } from 'vite';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -13,18 +14,36 @@ import {
   INDEX_CSS_PATH,
   INDEX_CSS_REL,
   refreshWorklogManifests,
+  syncWorklogCss,
   WORKLOG_UI_REL,
 } from './build-worklog-ui.mjs';
+import {
+  buildExtrasUi,
+  EXTRAS_UI_REL,
+  syncExtrasCss,
+} from './build-extras-ui.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const t0 = performance.now();
 
-const [, , serverRes, uiRes] = await Promise.all([
+const [, , serverRes, uiRes, extrasRes] = await Promise.all([
   viteBuild({ root, configFile: path.join(root, 'vite.config.ts') }),
   buildElectron(),
   buildServer({ syncManifests: false }),
-  buildWorklogUi({ syncCss: true, syncManifests: false }),
+  buildWorklogUi({ syncCss: false, syncManifests: false }),
+  buildExtrasUi({ syncCss: false, syncManifests: false }),
 ]);
+
+// Sync marker-bounded CSS blocks sequentially to avoid concurrent writes to index-Y0VoBNNF.css.
+let cssSynced = false;
+if (uiRes?.built) {
+  syncWorklogCss();
+  cssSynced = true;
+}
+if (extrasRes?.built) {
+  syncExtrasCss();
+  cssSynced = true;
+}
 
 // Refresh vendor/renderer/integrity.json and vendor/manifest.json once after parallel builds
 // to avoid concurrent manifest writes.
@@ -37,9 +56,13 @@ if (serverRes?.worklogBuilt) {
 if (uiRes?.built) {
   upsertRendererFiles.push(WORKLOG_UI_REL);
   changedRendererFiles.push(WORKLOG_UI_REL);
-  if (fs.existsSync(INDEX_CSS_PATH)) {
-    changedRendererFiles.push(INDEX_CSS_REL);
-  }
+}
+if (extrasRes?.built) {
+  upsertRendererFiles.push(EXTRAS_UI_REL);
+  changedRendererFiles.push(EXTRAS_UI_REL);
+}
+if (cssSynced && fs.existsSync(INDEX_CSS_PATH)) {
+  changedRendererFiles.push(INDEX_CSS_REL);
 }
 if (upsertVendorFiles.length > 0 || upsertRendererFiles.length > 0) {
   const { integrityUpdated, manifestUpdated } = refreshWorklogManifests({

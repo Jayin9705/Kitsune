@@ -18,6 +18,17 @@
 //      4. Builds `worklog-ui.js` (when `src/worklog/index.tsx` exists), injects marker-bounded
 //         `src/worklog/worklog.css` into `index-Y0VoBNNF.css`, and upserts `worklog-ui.js` into
 //         `vendor/renderer/integrity.json` and `vendor/manifest.json`.
+//   C. Kitsune v1.2.2 Extras UI (Fox-Top Update Micro-Badge + Settings -> System Cards + Cross-Agent Model Sharing):
+//      1. Builds `kitsune-extras-ui.js` (`src/extras/index.tsx`, deduped against React 19).
+//      2. Lazy-mounts `RailUpdateBadge` inside `.mx-rail` (`Ij`) in `desktop-app-CxaLn7oG.js`
+//         and harmonizes `DY` startup status hydration / legacy floating toast suppression.
+//      3. Lazy-mounts `SystemExtras` (Version & Auto-Update + Session Auto-Title cards) inside
+//         `Ja` in `settings-modal-CejBoFnQ.js` while keeping `title:"Kitsune vX.Y.Z"` intact.
+//      4. Lazy-mounts `ModelShareHubAction` + per-card `ModelShareCardAction` in `locked-section-Dwrh7pYh.js`
+//         (`LiteAccountsHub` & per-agent `Rh`), adds `"hub.keyOrigin.account-share"` i18n labels (zh/en/ja),
+//         and persists live CLI install progress/logs in `yr(t)` across Settings modal close/reopen.
+//      5. Injects marker-bounded `src/extras/extras.css` into `index-Y0VoBNNF.css` and upserts
+//         `assets/kitsune-extras-ui.js` into `integrity.json` and `manifest.json`.
 //
 // Safe to run repeatedly (`node scripts/patch-ui.mjs` or `--verify`).
 
@@ -27,15 +38,24 @@ import { fileURLToPath } from 'node:url';
 import {
   buildWorklogUi,
   readWorklogCss,
-  refreshWorklogManifests,
   spliceWorklogCss,
   stripWorklogCssBlock,
   WORKLOG_ENTRY,
   WORKLOG_UI_REL,
 } from './build-worklog-ui.mjs';
+import {
+  buildExtrasUi,
+  EXTRAS_ENTRY,
+  EXTRAS_UI_REL,
+  readExtrasCss,
+  refreshRendererManifests,
+  spliceExtrasCss,
+  stripExtrasCssBlock,
+} from './build-extras-ui.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const vendorDir = path.join(root, 'vendor');
+const customVendorEnv = process.env.KITSUNE_VENDOR_DIR ? path.resolve(process.env.KITSUNE_VENDOR_DIR) : null;
+const vendorDir = customVendorEnv ?? path.join(root, 'vendor');
 const rendererDir = path.join(vendorDir, 'renderer');
 
 const verifyAll = process.argv.includes('--verify');
@@ -579,10 +599,10 @@ const INJECTED_HELPERS = [
 ].join('');
 
 // ---------------------------------------------------------------------------
-// 0. Build Work Log UI ESM bundle (vendor/renderer/assets/worklog-ui.js)
+// 0. Build Work Log UI & v1.2.2 Extras UI ESM bundles
 // ---------------------------------------------------------------------------
 const upsertRendererFiles = [];
-if (fs.existsSync(WORKLOG_ENTRY)) {
+if (!customVendorEnv && fs.existsSync(WORKLOG_ENTRY)) {
   const uiRes = await buildWorklogUi({ syncCss: false, syncManifests: false });
   if (uiRes.built) {
     upsertRendererFiles.push(WORKLOG_UI_REL);
@@ -593,6 +613,19 @@ if (fs.existsSync(WORKLOG_ENTRY)) {
   }
 } else if (fs.existsSync(path.join(rendererDir, WORKLOG_UI_REL))) {
   upsertRendererFiles.push(WORKLOG_UI_REL);
+}
+
+if (fs.existsSync(EXTRAS_ENTRY)) {
+  const extrasRes = await buildExtrasUi({ vendorDir, syncCss: false, syncManifests: false });
+  if (extrasRes.built) {
+    upsertRendererFiles.push(EXTRAS_UI_REL);
+    if (extrasRes.changed) {
+      stats.filesChanged += 1;
+      changedFiles.add(EXTRAS_UI_REL);
+    }
+  }
+} else if (fs.existsSync(path.join(rendererDir, EXTRAS_UI_REL))) {
+  upsertRendererFiles.push(EXTRAS_UI_REL);
 }
 
 // ---------------------------------------------------------------------------
@@ -629,11 +662,23 @@ editRendererFile('assets/triage-pending-lCQ0IVcJ.js', (s, f) => {
     replace: '"chat.tab.items":"工作日志"',
     already: '"chat.tab.items":"工作日志"',
   });
+  s = patchOnce(s, f, {
+    label: 'add hub.keyOrigin.account-share label (en)',
+    find: '"hub.keyOrigin.manual":"Added by you"',
+    replace: '"hub.keyOrigin.account-share":"Shared account","hub.keyOrigin.manual":"Added by you"',
+    already: '"hub.keyOrigin.account-share":"Shared account"',
+  });
+  s = patchOnce(s, f, {
+    label: 'add hub.keyOrigin.account-share label (zh)',
+    find: '"hub.keyOrigin.manual":"自己添加"',
+    replace: '"hub.keyOrigin.account-share":"跨智能体共享","hub.keyOrigin.manual":"自己添加"',
+    already: '"hub.keyOrigin.account-share":"跨智能体共享"',
+  });
   return s;
 });
 
 // ---------------------------------------------------------------------------
-// 2. Patch desktop-app-CxaLn7oG.js (remove right-rail quota + WorklogStage HR)
+// 2. Patch desktop-app-CxaLn7oG.js (remove right-rail quota + WorklogStage HR + RailUpdateBadge Ij)
 // ---------------------------------------------------------------------------
 const WORKLOG_STAGE_HR = [
   '/*kitsune-worklog-stage-v1*/',
@@ -646,6 +691,36 @@ const WORKLOG_STAGE_HR = [
   't.jsx(u.Suspense,{fallback:null,children:',
   't.jsx(kitsuneWorklogStageLazy,{locale:e,theme:n,Markdown:xh,workspaces:s,activeWorkspace:a,sessions:o,pickFolder:r,onOpenSession:i})',
   '})})})}',
+].join('');
+
+const RAIL_UPDATE_IJ_V1 = [
+  '/*kitsune-rail-update-v1*/',
+  'const kitsuneRailUpdateLazy=u.lazy(()=>import("./kitsune-extras-ui.js").then(m=>({default:m.RailUpdateBadge})));',
+  'function Ij({lights:e,nativeLights:n,fullscreen:s,space:a,account:o,children:r}){',
+  'const i=s||!e&&!n,l=D(k=>k.locale),c=u.useCallback(()=>{Te("settings.open","system#system.update")},[]);',
+  'return t.jsxs("div",{className:"mx-rail","data-messenger-rail":"","data-native-lights":n?"":void 0,"data-fullscreen":s?"":void 0,"data-bare":i?"":void 0,children:[',
+  't.jsx(u.Suspense,{fallback:null,children:t.jsx(kitsuneRailUpdateLazy,{locale:l,onOpenSettings:c})}),',
+  't.jsx("div",{className:"mx-rail-air drag-region",children:e}),',
+  'a&&t.jsx("div",{className:"mx-rail-space",children:a}),',
+  'r,',
+  't.jsx("div",{className:"mx-rail-run drag-region","aria-hidden":!0}),',
+  't.jsx("div",{className:"mx-rail-foot",children:o})',
+  ']})}',
+].join('');
+
+const RAIL_UPDATE_IJ = [
+  '/*kitsune-rail-update-v2*/',
+  'const kitsuneRailUpdateLazy=u.lazy(()=>import("./kitsune-extras-ui.js").then(m=>({default:m.RailUpdateBadge})));',
+  'function Ij({lights:e,nativeLights:n,fullscreen:s,space:a,account:o,children:r}){',
+  'const i=s||!e&&!n,l=D(k=>k.locale),c=u.useCallback(()=>{Te("settings.open","system")},[]);',
+  'return t.jsxs("div",{className:"mx-rail","data-messenger-rail":"","data-native-lights":n?"":void 0,"data-fullscreen":s?"":void 0,"data-bare":i?"":void 0,children:[',
+  't.jsx(u.Suspense,{fallback:null,children:t.jsx(kitsuneRailUpdateLazy,{locale:l,onOpenSettings:c})}),',
+  't.jsx("div",{className:"mx-rail-air drag-region",children:e}),',
+  'a&&t.jsx("div",{className:"mx-rail-space",children:a}),',
+  'r,',
+  't.jsx("div",{className:"mx-rail-run drag-region","aria-hidden":!0}),',
+  't.jsx("div",{className:"mx-rail-foot",children:o})',
+  ']})}',
 ].join('');
 
 editRendererFile('assets/desktop-app-CxaLn7oG.js', (s, f) => {
@@ -667,6 +742,29 @@ editRendererFile('assets/desktop-app-CxaLn7oG.js', (s, f) => {
     afterSuffix: 'const WR=1100;',
     replace: WORKLOG_STAGE_HR,
     already: '/*kitsune-worklog-stage-v1*/',
+  });
+  s = patchOnce(s, f, {
+    label: 'mount lazy RailUpdateBadge inside .mx-rail (Ij)',
+    find: [
+      'function Ij({lights:e,nativeLights:n,fullscreen:s,space:a,account:o,children:r}){const i=s||!e&&!n;return t.jsxs("div",{className:"mx-rail","data-messenger-rail":"","data-native-lights":n?"":void 0,"data-fullscreen":s?"":void 0,"data-bare":i?"":void 0,children:[t.jsx("div",{className:"mx-rail-air drag-region",children:e}),a&&t.jsx("div",{className:"mx-rail-space",children:a}),r,t.jsx("div",{className:"mx-rail-run drag-region","aria-hidden":!0}),t.jsx("div",{className:"mx-rail-foot",children:o})]})}',
+      RAIL_UPDATE_IJ_V1,
+    ],
+    replace: RAIL_UPDATE_IJ,
+    already: '/*kitsune-rail-update-v2*/',
+  });
+  s = patchOnce(s, f, {
+    label: 'hydrate DY updater status on mount without bypassing autoCheckOnStart',
+    find: 'u.useEffect(()=>{At&&s.checkForUpdates().then(Ie)},[s,Ie])',
+    replace:
+      'u.useEffect(()=>{At&&window.jay?.setUpdateMembership?.({action:"status"}).then(k=>{k&&typeof k=="object"&&Ie(k)}).catch(()=>{})},[s,Ie])',
+    already:
+      'window.jay?.setUpdateMembership?.({action:"status"}).then(k=>{k&&typeof k=="object"&&Ie(k)}).catch(()=>{})',
+  });
+  s = patchOnce(s, f, {
+    label: 'suppress legacy NY floating update toast in favor of RailUpdateBadge',
+    find: 'Y&&!B&&!Ne&&!Ct&&t.jsx(NY,{',
+    replace: '!1&&Y&&!B&&!Ne&&!Ct&&t.jsx(NY,{',
+    already: '!1&&Y&&!B&&!Ne&&!Ct&&t.jsx(NY,{',
   });
   return s;
 });
@@ -725,14 +823,21 @@ editRendererFile('assets/i18n-ja-D3POLEzl.js', (s, f) =>
   }),
 );
 
-editRendererFile('assets/index-BcOibvcg.js', (s, f) =>
-  patchOnce(s, f, {
+editRendererFile('assets/index-BcOibvcg.js', (s, f) => {
+  s = patchOnce(s, f, {
     label: 'rename chat.tab.items to 作業ログ (ja)',
     find: '"chat.tab.items":"課題"',
     replace: '"chat.tab.items":"作業ログ"',
     already: '"chat.tab.items":"作業ログ"',
-  }),
-);
+  });
+  s = patchOnce(s, f, {
+    label: 'add hub.keyOrigin.account-share label (ja)',
+    find: '"hub.keyOrigin.manual":"自分で追加"',
+    replace: '"hub.keyOrigin.account-share":"共有アカウント","hub.keyOrigin.manual":"自分で追加"',
+    already: '"hub.keyOrigin.account-share":"共有アカウント"',
+  });
+  return s;
+});
 
 const WORKLOG_CHANNELS_ML = [
   '/*kitsune-worklog-ml-v1*/',
@@ -750,6 +855,114 @@ editRendererFile('assets/triage-live-board-DcMj1ZyG.js', (s, f) =>
     already: '/*kitsune-worklog-ml-v1*/',
   }),
 );
+
+// ---------------------------------------------------------------------------
+// 2d. Patch settings-modal-CejBoFnQ.js (mount lazy SystemExtras in Ja System page,
+//     preserving exact single `title:"Kitsune vX.Y.Z"` string for version checks)
+// ---------------------------------------------------------------------------
+const SYSTEM_UPDATE_CARD_RE =
+  /e\.jsx\(I,\{card:!0,anchor:"system\.update",title:r\.locale==="zh-CN"\?"版本":"Version",children:e\.jsx\(C,\{title:"(Kitsune v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)",subtitle:r\.locale==="zh-CN"\?"账号目录：\.\\\\accounts\\\\ · 配置目录：\.\\\\\.kitsune-data\\\\":"Accounts: \.\\\\accounts\\\\ · Data: \.\\\\\.kitsune-data\\\\",children:e\.jsx\(k,\{tone:"secondary",size:"sm",onClick:\(\)=>D\(\)\.relaunch\(\),children:n\("updates\.relaunch"\)\}\)\}\)\}\)/g;
+
+editRendererFile('assets/settings-modal-CejBoFnQ.js', (s, f) => {
+  if (s.includes('/*kitsune-system-extras-v1*/')) {
+    stats.already += 1;
+    return s;
+  }
+  const matches = [...s.matchAll(SYSTEM_UPDATE_CARD_RE)];
+  if (matches.length !== 1) {
+    throw new Error(`[patch-ui] expected 1 system.update card anchor in ${f}, found ${matches.length}`);
+  }
+  const versionTitle = matches[0][1];
+  const cardStart = matches[0].index;
+  const cardEnd = cardStart + matches[0][0].length;
+  const replacement = `e.jsx(d.Suspense,{fallback:null,children:e.jsx(kitsuneSystemExtrasLazy,{title:${JSON.stringify(versionTitle)},locale:r.locale,onRelaunch:()=>D().relaunch()})})`;
+  s = s.slice(0, cardStart) + replacement + s.slice(cardEnd);
+
+  const jaPrefix = 'function Ja({client:s,local:t,t:n,toast:a,pageProps:r}){';
+  const jaIdx = s.indexOf(jaPrefix);
+  if (jaIdx === -1 || s.indexOf(jaPrefix, jaIdx + jaPrefix.length) !== -1) {
+    throw new Error(`[patch-ui] function Ja anchor mismatch in ${f}`);
+  }
+  const lazyDecl =
+    '/*kitsune-system-extras-v1*/const kitsuneSystemExtrasLazy=d.lazy(()=>import("./kitsune-extras-ui.js").then(m=>({default:m.SystemExtras})));';
+  s = s.slice(0, jaIdx) + lazyDecl + s.slice(jaIdx);
+  stats.applied += 1;
+  return s;
+});
+
+// ---------------------------------------------------------------------------
+// 2e. Patch locked-section-Dwrh7pYh.js:
+//     1) Lazy-mount ModelShareHubAction (hub header) + ModelShareCardAction (per-card)
+//        in LiteAccountsHub and per-agent Rh account cards.
+//     2) Persist live CLI install progress/logs in `yr(t)` across Settings modal close/reopen
+//        so background installs keep streaming logs & status seamlessly.
+// ---------------------------------------------------------------------------
+const MODEL_SHARE_LAZY_DECL = [
+  '/*kitsune-model-share-v1*/',
+  'const kitsuneModelShareCardLazy=u.lazy(()=>import("./kitsune-extras-ui.js").then(m=>({default:m.ModelShareCardAction})));',
+  'const kitsuneModelShareHubLazy=u.lazy(()=>import("./kitsune-extras-ui.js").then(m=>({default:m.ModelShareHubAction})));',
+].join('');
+
+const YR_BG_CLI_PERSIST = [
+  '/*kitsune-cli-bg-yr-v1*/',
+  'function yr(t){let s=vl.get(t);if(!s){',
+  's={clis:null,autoUpdate:null,listState:null,layer:null,usage:{},catalogs:{},accounts:{},subAgents:{},mcp:{},cliUpdating:new Set,cliLog:{},cliError:{},cliFailReason:{},cliUninstalling:new Set,cliCancelling:{},_qjMounted:!1};',
+  'if(t&&typeof t.onFrame=="function"){t.onFrame(A=>{if(!A||s._qjMounted)return;',
+  'if(A.type==="clis"){s.clis=A.clis;if(typeof A.autoUpdate=="boolean")s.autoUpdate=A.autoUpdate;if(A.agentList)s.listState=A.agentList;return}',
+  'if(A.type==="cliStatus"&&A.id){',
+  'if(A.phase==="updating"){s.cliUpdating=new Set(s.cliUpdating);s.cliUpdating.add(A.id);s.cliLog={...s.cliLog,[A.id]:[]};const{[A.id]:_c,...rc}=s.cliCancelling;s.cliCancelling=rc;return}',
+  'if(A.phase==="progress"){if(A.message){const lg=[...(s.cliLog[A.id]??[]),A.message];if(lg.length>200)lg.splice(0,lg.length-200);s.cliLog={...s.cliLog,[A.id]:lg}}return}',
+  'if(s.cliUpdating.has(A.id)){s.cliUpdating=new Set(s.cliUpdating);s.cliUpdating.delete(A.id)}',
+  'const{[A.id]:_cc,...rcc}=s.cliCancelling;s.cliCancelling=rcc;',
+  'if(A.phase==="error"){if(A.reason==="cancelled"||nu(A.reason)){const{[A.id]:_e,...re}=s.cliError;s.cliError=re;s.cliFailReason=pn(s.cliFailReason,A.id,null)}else{s.cliError={...s.cliError,[A.id]:A.message||String(A.reason||"failed")};s.cliFailReason=pn(s.cliFailReason,A.id,A.reason??null)}}',
+  'else{const{[A.id]:_e,...re}=s.cliError;s.cliError=re;s.cliFailReason=pn(s.cliFailReason,A.id,null);if(s.cliUninstalling.has(A.id)){s.cliUninstalling=new Set(s.cliUninstalling);s.cliUninstalling.delete(A.id)}}',
+  '}})}',
+  'vl.set(t,s)}return s}',
+].join('');
+
+editRendererFile('assets/locked-section-Dwrh7pYh.js', (s, f) => {
+  s = patchOnce(s, f, {
+    label: 'declare lazy ModelShareCardAction and ModelShareHubAction in locked-section',
+    find: 'function LiteAccountsHub({ client, t, locale, toast, readOnly, onOpenAgent }) {',
+    replace: `${MODEL_SHARE_LAZY_DECL}\nfunction LiteAccountsHub({ client, t, locale, toast, readOnly, onOpenAgent }) {`,
+    already: '/*kitsune-model-share-v1*/',
+  });
+  s = patchOnce(s, f, {
+    label: 'mount ModelShareHubAction in LiteAccountsHub header',
+    find: 'e.jsx(L, { tone: "secondary", size: "sm", onClick: () => { setConfirmClear(!1); setImportOpen(v => !v); }, children: c("导入 RT / 备份","Import RT / Backup","RT・バックアップ読込") }),',
+    replace:
+      'e.jsx(u.Suspense, { fallback: null, children: e.jsx(kitsuneModelShareHubLazy, { locale, client, toast, accountsCount: rows.length }) }),\n      e.jsx(L, { tone: "secondary", size: "sm", onClick: () => { setConfirmClear(!1); setImportOpen(v => !v); }, children: c("导入 RT / 备份","Import RT / Backup","RT・バックアップ読込") }),',
+    already: 'e.jsx(kitsuneModelShareHubLazy, { locale, client, toast, accountsCount: rows.length })',
+  });
+  s = patchOnce(s, f, {
+    label: 'mount ModelShareCardAction in LiteAccountsHub card actions before 导出',
+    find: 'e.jsxs("div", { className: "lite-card-actions", children: [\n                  e.jsx("button", { type: "button", className: "lite-icon-act", title: c("导出该账号 RT 文件","Export RT file","RT 書出"),',
+    replace:
+      'e.jsxs("div", { className: "lite-card-actions", children: [\n                  e.jsx(u.Suspense, { fallback: null, children: e.jsx(kitsuneModelShareCardLazy, { accountId: W.id, sourceAgent: ag, accountKind: W.kind, locale, client, toast }) }),\n                  e.jsx("button", { type: "button", className: "lite-icon-act", title: c("导出该账号 RT 文件","Export RT file","RT 書出"),',
+    already: 'e.jsx(kitsuneModelShareCardLazy, { accountId: W.id, sourceAgent: ag, accountKind: W.kind, locale, client, toast })',
+  });
+  s = patchOnce(s, f, {
+    label: 'mount ModelShareCardAction in per-agent Rh card actions before 导出',
+    find: 'e.jsx("button", { type: "button", className: "lite-icon-act", title: c("导出该账号的 RT / 凭据文件","Export RT / credential file","RT ファイルを書き出す"),',
+    replace:
+      'e.jsx(u.Suspense, { fallback: null, children: e.jsx(kitsuneModelShareCardLazy, { accountId: W.id, sourceAgent: r, accountKind: W.kind, locale: n, client: t, toast: f }) }),\n              e.jsx("button", { type: "button", className: "lite-icon-act", title: c("导出该账号的 RT / 凭据文件","Export RT / credential file","RT ファイルを書き出す"),',
+    already: 'e.jsx(kitsuneModelShareCardLazy, { accountId: W.id, sourceAgent: r, accountKind: W.kind, locale: n, client: t, toast: f })',
+  });
+  s = patchOnce(s, f, {
+    label: 'persist background CLI install logs and status in yr(t) while Settings modal is closed',
+    find: 'function yr(t){let s=vl.get(t);return s||(s={clis:null,autoUpdate:null,listState:null,layer:null,usage:{},catalogs:{},accounts:{},subAgents:{},mcp:{}},vl.set(t,s)),s}',
+    replace: YR_BG_CLI_PERSIST,
+    already: '/*kitsune-cli-bg-yr-v1*/',
+  });
+  s = patchOnce(s, f, {
+    label: 'hydrate Qj CLI install state from yr(t) across modal close and reopen',
+    find: '[w,v]=u.useState(new Set),[C,$]=u.useState({}),[M,T]=u.useState({}),[P,B]=u.useState({}),[Z,_]=u.useState(new Set),[Y,R]=u.useState({}),[U,F]=u.useState(new Set),[O,V]=u.useState(()=>m.autoUpdate),[I,z]=u.useState(()=>m.listState);u.useEffect(()=>{Object.assign(m,{clis:c,layer:x,usage:p,catalogs:b,autoUpdate:O,listState:I})},[m,c,x,p,b,O,I]);',
+    replace:
+      '/*kitsune-cli-bg-qj-v1*/[w,v]=u.useState(()=>new Set(m.cliUpdating)),[C,$]=u.useState(()=>({...m.cliLog})),[M,T]=u.useState(()=>({...m.cliError})),[P,B]=u.useState(()=>({...m.cliFailReason})),[Z,_]=u.useState(()=>new Set(m.cliUninstalling)),[Y,R]=u.useState(()=>({...m.cliCancelling})),[U,F]=u.useState(new Set),[O,V]=u.useState(()=>m.autoUpdate),[I,z]=u.useState(()=>m.listState);u.useEffect(()=>{m._qjMounted=!0;return()=>{m._qjMounted=!1}},[m]);u.useEffect(()=>{Object.assign(m,{clis:c,layer:x,usage:p,catalogs:b,autoUpdate:O,listState:I,cliUpdating:w,cliLog:C,cliError:M,cliFailReason:P,cliUninstalling:Z,cliCancelling:Y})},[m,c,x,p,b,O,I,w,C,M,P,Z,Y]);',
+    already: '/*kitsune-cli-bg-qj-v1*/',
+  });
+  return s;
+});
 
 // ---------------------------------------------------------------------------
 // 3. Patch back-link-CjrrYOzb.js (Eh colors, Bce summary, v5 helpers, Sxe live/turns, oS, footer bar)
@@ -1039,9 +1252,10 @@ ${CSS_MARKER}
 `;
 
 const worklogCss = readWorklogCss();
+const extrasCss = readExtrasCss();
 
 editRendererFile('assets/index-Y0VoBNNF.css', (s) => {
-  const withoutWorklog = stripWorklogCssBlock(s);
+  const withoutBlocks = stripWorklogCssBlock(stripExtrasCssBlock(s));
   let prevIdx = -1;
   for (const prevMarker of [
     CSS_MARKER,
@@ -1050,15 +1264,16 @@ editRendererFile('assets/index-Y0VoBNNF.css', (s) => {
     '/* === Kitsune Composer Footer UI (patch-ui v2) === */',
     '/* === Kitsune Composer Footer UI (patch-ui) === */',
   ]) {
-    const idx = withoutWorklog.indexOf(prevMarker);
+    const idx = withoutBlocks.indexOf(prevMarker);
     if (idx !== -1) {
       prevIdx = idx;
       break;
     }
   }
-  const base = prevIdx !== -1 ? withoutWorklog.slice(0, prevIdx).trimEnd() : withoutWorklog.trimEnd();
+  const base = prevIdx !== -1 ? withoutBlocks.slice(0, prevIdx).trimEnd() : withoutBlocks.trimEnd();
   const withFooter = base + '\n' + CSS_BLOCK;
-  const next = spliceWorklogCss(withFooter, worklogCss);
+  const withWorklog = spliceWorklogCss(withFooter, worklogCss);
+  const next = spliceExtrasCss(withWorklog, extrasCss);
   if (next === s) {
     stats.already += 1;
     return s;
@@ -1069,10 +1284,11 @@ editRendererFile('assets/index-Y0VoBNNF.css', (s) => {
 
 // ---------------------------------------------------------------------------
 // 5. Refresh vendor/renderer/integrity.json and vendor/manifest.json
-//    Upserts worklog-ui.js and hashes modified files (or all when --verify).
+//    Upserts worklog-ui.js & kitsune-extras-ui.js and hashes modified files.
 // ---------------------------------------------------------------------------
 if (verifyAll || changedFiles.size > 0 || upsertRendererFiles.length > 0) {
-  const { integrityUpdated, manifestUpdated } = refreshWorklogManifests({
+  const { integrityUpdated, manifestUpdated } = refreshRendererManifests({
+    vendorDir,
     changedRendererFiles: [...changedFiles],
     upsertRendererFiles,
     verifyAll,

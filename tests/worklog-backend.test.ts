@@ -741,8 +741,12 @@ describe('worklog backend service and 19 REST endpoints', () => {
       },
     });
 
-    // Verify all 19 routes registered
-    expect(mockApp.getRoutes.size + mockApp.postRoutes.size).toBe(19);
+    // Verify all 19 /api/worklog/* routes + 2 /api/title-gen/* routes + 4 /api/model-share/* routes (25 total) registered
+    const allRoutePaths = [...mockApp.getRoutes.keys(), ...mockApp.postRoutes.keys()];
+    expect(allRoutePaths.filter((p) => p.startsWith('/api/worklog/')).length).toBe(19);
+    expect(allRoutePaths.filter((p) => p.startsWith('/api/title-gen/')).length).toBe(2);
+    expect(allRoutePaths.filter((p) => p.startsWith('/api/model-share/')).length).toBe(4);
+    expect(mockApp.getRoutes.size + mockApp.postRoutes.size).toBe(25);
 
     // 1. GET /state & 2. GET /config
     const st0 = await mockApp.request('GET', '/api/worklog/state');

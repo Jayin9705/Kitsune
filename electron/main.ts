@@ -1,4 +1,4 @@
-import { app, BrowserWindow, globalShortcut, ipcMain, Menu, nativeTheme, session, shell } from 'electron';
+import { app, BrowserWindow, globalShortcut, ipcMain, Menu, nativeTheme, powerSaveBlocker, session, shell } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,7 +9,7 @@ import {
   isWebviewRequestAllowed,
 } from '../shared/network-guard';
 import { Backend, isValidPort } from './backend';
-import { broadcastServerStatus, buildTitleBarOverlay, registerIpc } from './ipc';
+import { broadcastServerStatus, broadcastUpdateStatus, buildTitleBarOverlay, registerIpc } from './ipc';
 import {
   appRoot,
   defaultPort,
@@ -24,12 +24,14 @@ import {
   vendorDir,
 } from './paths';
 import { readSettings, writeSettings, type ResolvedPortalSettings } from './settings';
+import { ShellBridge } from './shell-bridge';
 import { resolveAppIconPath, TrayController } from './tray';
+import { PortableUpdater } from './updater';
 import type { PortalSettings, ServerInfo } from '../shared/types';
 
 const SMOKE = process.env.KITSUNE_SMOKE === '1';
 const DEV_URL = process.env.VITE_DEV_SERVER_URL ?? '';
-const PRODUCT_VERSION = '1.2.1';
+const PRODUCT_VERSION = '1.2.2';
 const WEBVIEW_PARTITION = 'persist:jay-browser';
 
 let uiVariant: 'rebuilt' | 'original' = 'original';
@@ -41,8 +43,22 @@ let fallbackTimer: NodeJS.Timeout | null = null;
 let softwareRenderEnv = false;
 let softwareRenderRunning = false;
 let limitedAccessibilityRunning = false;
+let updater: PortableUpdater | null = null;
+let startupUpdateCheckScheduled = false;
 
-const backend = new Backend();
+const shellBridge = new ShellBridge({
+  powerSaveBlocker,
+  isReady: () => app.isReady(),
+  openExternal: async (url) => {
+    await shell.openExternal(url.trim());
+  },
+  getUpdateStatus: () => updater?.getStatus() ?? { phase: 'idle' },
+  log: (msg) => console.warn(msg),
+});
+
+const backend = new Backend({
+  getExtraEnv: () => shellBridge.getEnv(),
+});
 const guardedSessions = new WeakSet<Electron.Session>();
 const bootBroadcastTimers = new Set<NodeJS.Timeout>();
 
@@ -84,6 +100,8 @@ function clearFallbackTimer(): void {
 function cleanupShellResources(): void {
   clearBootBroadcastTimers();
   clearFallbackTimer();
+  updater?.dispose();
+  shellBridge.dispose();
   try {
     if (app.isReady()) globalShortcut.unregisterAll();
   } catch {
@@ -92,11 +110,11 @@ function cleanupShellResources(): void {
   trayController.destroy();
 }
 
-function requestQuit(): void {
+function requestQuit(forceStopBackend = false): void {
   if (quitting || relaunching) return;
   quitting = true;
   cleanupShellResources();
-  if (readSettings().keepBackendOnQuit) {
+  if (!forceStopBackend && readSettings().keepBackendOnQuit) {
     app.exit(0);
     return;
   }
@@ -305,6 +323,10 @@ function createWindow(settings: PortalSettings): BrowserWindow {
 
   win.once('ready-to-show', () => {
     if (!win.isDestroyed()) win.show();
+    if (!SMOKE && !startupUpdateCheckScheduled) {
+      startupUpdateCheckScheduled = true;
+      updater?.scheduleStartupCheck();
+    }
   });
   win.on('enter-full-screen', () => safeSend(win, CH.windowFullscreenChange, true));
   win.on('leave-full-screen', () => safeSend(win, CH.windowFullscreenChange, false));
@@ -330,6 +352,7 @@ function createWindow(settings: PortalSettings): BrowserWindow {
     if (win.isDestroyed() || win.webContents.isDestroyed()) return;
     const status = backend.status();
     safeSend(win, CH.serverStatus, status);
+    if (updater) safeSend(win, 'jay:updates:status', updater.getStatus());
     if (uiVariant === 'rebuilt' && status.phase === 'ready') {
       rendererMounted = true;
       clearBootBroadcastTimers();
@@ -492,11 +515,28 @@ async function boot(
   settings: ResolvedPortalSettings,
   backendStartPromise: Promise<ServerInfo>,
 ): Promise<void> {
+  shellBridge.markReady();
   nativeTheme.themeSource = settings.theme === 'light' ? 'light' : 'dark';
   installNetworkGuards();
   installWebContentsGuards();
   buildMenu();
   trayController.init(settings);
+
+  updater = new PortableUpdater({
+    currentVersion: PRODUCT_VERSION,
+    homeDir: homeDir(),
+    isPackaged: app.isPackaged,
+    exePath: process.execPath,
+    onStatus: (status) => {
+      const wins = BrowserWindow.getAllWindows();
+      if (wins.length > 0) {
+        broadcastUpdateStatus(status);
+      } else {
+        safeSend(mainWindow, 'jay:updates:status', status);
+      }
+    },
+    onPrepareQuit: () => requestQuit(true),
+  });
 
   // Register IPC before creating BrowserWindow so preload sendSync calls never race.
   registerIpc({
@@ -504,6 +544,7 @@ async function boot(
     getWindow: () => mainWindow,
     ensureWindow: () => ensureWindow(),
     tray: trayController,
+    updater,
     ui: uiVariant,
     productVersion: PRODUCT_VERSION,
     renderModeRunning: softwareRenderRunning,
@@ -521,6 +562,7 @@ async function boot(
     clearBootBroadcastTimers();
     clearFallbackTimer();
     safeSend(mainWindow, CH.serverStatus, backend.status());
+    if (updater) safeSend(mainWindow, 'jay:updates:status', updater.getStatus());
   });
 
   backend.on('status', (info: ServerInfo) => broadcastServerStatus(info));
@@ -586,11 +628,16 @@ if (!app.requestSingleInstanceLock()) {
     app.commandLine.appendSwitch('force-renderer-accessibility', 'basic');
   }
 
-  // Kick off backend boot immediately so V8 module load overlaps Chromium initialization.
+  // Kick off local ShellBridge (powerSaveBlocker / openUrl) + backend boot immediately so V8 module load overlaps Chromium initialization.
   const preferredPort = process.env.KITSUNE_PORT
     ? defaultPort()
     : (isValidPort(initialSettings.port) ? initialSettings.port : defaultPort());
-  const backendStartPromise = backend.start(preferredPort);
+  const backendStartPromise = shellBridge
+    .start()
+    .catch((err) => {
+      console.warn('[main] shellBridge failed to start:', err instanceof Error ? err.message : String(err));
+    })
+    .then(() => backend.start(preferredPort));
 
   app.on('second-instance', () => {
     if (mainWindow && !mainWindow.isDestroyed()) {

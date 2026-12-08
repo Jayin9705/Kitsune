@@ -32,6 +32,11 @@ import {
   type WorklogYearNode,
 } from '../shared/worklog-types';
 import {
+  DEFAULT_TITLE_GEN_CONFIG,
+  type TitleGenConfig,
+  type TitleGenState,
+} from '../shared/v122-types';
+import {
   WORKLOG_READONLY_SYSTEM_PREFIX,
   analyzeSessionForWorklog,
   buildDigestMarkdown,
@@ -57,6 +62,7 @@ import {
   workspaceDisplayName,
   type SessionTurnLike,
 } from './worklog-markdown';
+import { mountModelShare, type ModelShareService } from './model-share';
 
 // ============================================================================
 // Public Interfaces & Error Type
@@ -115,6 +121,7 @@ export interface WorklogHostLike {
   interact?: (promptId: string, action: string) => void;
   stopSession?: (sessionKey: string) => void;
   deleteSession?: (sessionKey: string) => Promise<void>;
+  accountPool?: (agent: string) => unknown[];
 }
 
 export interface WorklogAtomRunnerLike {
@@ -532,6 +539,7 @@ export function createWorklogService(options: WorklogServiceOptions) {
   const homeDir = path.resolve(options.homeDir);
   const worklogDir = path.join(homeDir, 'worklog');
   const configFile = path.join(worklogDir, 'config.json');
+  const titleGenConfigFile = path.join(homeDir, 'title-gen.json');
   const sessionStateFile = path.join(worklogDir, 'session-state.json');
   const activityFile = path.join(worklogDir, 'activity.jsonl');
   const defaultStorageRoot = path.join(worklogDir, 'logs');
@@ -2748,6 +2756,201 @@ export function createWorklogService(options: WorklogServiceOptions) {
     };
   }
 
+  // ---- Session Auto-Title Config (`<homeDir>/title-gen.json` -> `globalThis.__kitsuneTitleConfig`) ----
+
+  function publishTitleGenConfig(cfg: TitleGenConfig): void {
+    (globalThis as Record<string, unknown>).__kitsuneTitleConfig = {
+      enabled: cfg.enabled,
+      agentId: cfg.agentId,
+      modelId: cfg.modelId,
+    };
+  }
+
+  function loadTitleGenConfig(): TitleGenConfig {
+    const raw = safeReadJson<Record<string, unknown>>(titleGenConfigFile);
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return { ...DEFAULT_TITLE_GEN_CONFIG };
+    }
+    const enabled = typeof raw.enabled === 'boolean' ? raw.enabled : DEFAULT_TITLE_GEN_CONFIG.enabled;
+    const agentId = typeof raw.agentId === 'string' ? raw.agentId.replace(/[\r\n\0]/g, '').trim().slice(0, 64) : '';
+    const modelId = typeof raw.modelId === 'string' ? raw.modelId.replace(/[\r\n\0]/g, '').trim().slice(0, 160) : '';
+    return { enabled, agentId, modelId };
+  }
+
+  function saveTitleGenConfig(cfg: TitleGenConfig): void {
+    atomicWriteFileSync(titleGenConfigFile, JSON.stringify(cfg, null, 2) + '\n');
+    publishTitleGenConfig(cfg);
+  }
+
+  // Sync persisted title-gen config into globalThis immediately at mount time.
+  publishTitleGenConfig(loadTitleGenConfig());
+
+  function readSignedInAgentSet(installedIds: string[]): Set<string> | null {
+    const signedIn = new Set<string>();
+    let observedAccountSource = false;
+
+    if (typeof host?.accountPool === 'function') {
+      observedAccountSource = true;
+      for (const id of installedIds) {
+        try {
+          const pool = host.accountPool(id);
+          if (Array.isArray(pool) && pool.length > 0) signedIn.add(id);
+        } catch {
+          // ignore per-agent pool errors
+        }
+      }
+    }
+
+    const accountFiles = [path.join(homeDir, 'setting.json')];
+    const accountsDir = process.env.JAY_LITE_ACCOUNTS_DIR?.trim() || path.join(homeDir, 'accounts');
+    accountFiles.push(path.join(accountsDir, 'accounts.json'));
+
+    for (const file of accountFiles) {
+      const parsed = safeReadJson<{ agent_accounts?: Array<{ agent?: string }> }>(file);
+      if (Array.isArray(parsed?.agent_accounts)) {
+        observedAccountSource = true;
+        for (const item of parsed.agent_accounts) {
+          if (typeof item?.agent === 'string' && item.agent.trim()) {
+            signedIn.add(item.agent.trim());
+          }
+        }
+      }
+    }
+
+    return observedAccountSource && signedIn.size > 0 ? signedIn : null;
+  }
+
+  function pickTitleLightModel(agentId: string, catalog: WorklogModelCatalog): string | null {
+    const ids = catalog.models.map((m) => m.id).filter(Boolean);
+    if (agentId === 'claude') {
+      const haiku = ids.find((id) => id.toLowerCase().includes('haiku'));
+      if (haiku) return haiku;
+    } else if (agentId === 'antigravity') {
+      const geminiFlash = ids.find((id) => /^gemini-\d/i.test(id) && /flash/i.test(id));
+      if (geminiFlash) return geminiFlash;
+      const geminiAny = ids.find((id) => /^gemini-\d/i.test(id));
+      if (geminiAny) return geminiAny;
+    }
+    return catalog.defaultModel || ids[0] || null;
+  }
+
+  async function resolveTitleGenState(cfg: TitleGenConfig): Promise<TitleGenState> {
+    const agents = await listAgents();
+    const installedAgents = agents.filter((a) => a.installed && !a.hidden && a.id !== 'gui');
+    const installedSet = new Set(installedAgents.map((a) => a.id));
+
+    const settingObj = safeReadJson<{ defaultAgent?: string }>(path.join(homeDir, 'setting.json'));
+    const settingDefault =
+      typeof settingObj?.defaultAgent === 'string' ? settingObj.defaultAgent.trim() : '';
+    const hostDefault = typeof host?.defaultAgent === 'string' ? host.defaultAgent.trim() : '';
+
+    let resolvedAgent: string | null = null;
+    if (cfg.agentId && (installedSet.size === 0 || installedSet.has(cfg.agentId))) {
+      resolvedAgent = cfg.agentId;
+    } else {
+      const candidates = Array.from(
+        new Set(
+          [settingDefault, hostDefault, ...installedAgents.map((a) => a.id)].filter(
+            (id) => Boolean(id) && id !== 'gui',
+          ),
+        ),
+      );
+      const signedIn = readSignedInAgentSet([...installedSet]);
+      if (signedIn) {
+        resolvedAgent =
+          candidates.find((id) => signedIn.has(id) && (installedSet.size === 0 || installedSet.has(id))) ??
+          null;
+      }
+      if (!resolvedAgent) {
+        resolvedAgent =
+          candidates.find((id) => installedSet.has(id)) ||
+          settingDefault ||
+          hostDefault ||
+          null;
+      }
+    }
+
+    let resolvedModel: string | null = null;
+    if (resolvedAgent) {
+      if (cfg.modelId && (!cfg.agentId || cfg.agentId === resolvedAgent)) {
+        resolvedModel = cfg.modelId;
+      } else if (typeof host?.getCatalog === 'function') {
+        try {
+          const rawCat = await host.getCatalog(resolvedAgent);
+          const normCat = normalizeCatalogPayload(resolvedAgent, rawCat);
+          resolvedModel = pickTitleLightModel(resolvedAgent, normCat);
+        } catch {
+          resolvedModel = null;
+        }
+      }
+    }
+
+    return {
+      enabled: cfg.enabled,
+      agentId: cfg.agentId,
+      modelId: cfg.modelId,
+      resolvedAgent,
+      resolvedModel,
+    };
+  }
+
+  async function getTitleGenConfig(): Promise<TitleGenState> {
+    const cfg = loadTitleGenConfig();
+    publishTitleGenConfig(cfg);
+    return resolveTitleGenState(cfg);
+  }
+
+  async function updateTitleGenConfig(body: unknown): Promise<{ ok: true; config: TitleGenState }> {
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      throw new WorklogHttpError(400, 'Request body must be a JSON object');
+    }
+    const raw = body as Record<string, unknown>;
+    if (raw.enabled !== undefined && typeof raw.enabled !== 'boolean') {
+      throw new WorklogHttpError(400, 'enabled must be a boolean');
+    }
+    if (raw.agentId !== undefined) {
+      if (typeof raw.agentId !== 'string') {
+        throw new WorklogHttpError(400, 'agentId must be a string');
+      }
+      if (/[\r\n\0]/.test(raw.agentId)) {
+        throw new WorklogHttpError(400, 'agentId contains invalid characters');
+      }
+    }
+    if (raw.modelId !== undefined) {
+      if (typeof raw.modelId !== 'string') {
+        throw new WorklogHttpError(400, 'modelId must be a string');
+      }
+      if (/[\r\n\0]/.test(raw.modelId)) {
+        throw new WorklogHttpError(400, 'modelId contains invalid characters');
+      }
+    }
+
+    const saved = await withLock('__title_gen_config__', async () => {
+      const prev = loadTitleGenConfig();
+      const nextEnabled = raw.enabled !== undefined ? (raw.enabled as boolean) : prev.enabled;
+      const nextAgentId =
+        raw.agentId !== undefined ? (raw.agentId as string).trim().slice(0, 64) : prev.agentId;
+      let nextModelId = prev.modelId;
+      if (raw.modelId !== undefined) {
+        nextModelId = (raw.modelId as string).trim().slice(0, 160);
+      } else if (raw.agentId !== undefined && nextAgentId !== prev.agentId) {
+        nextModelId = '';
+      }
+      const next: TitleGenConfig = {
+        enabled: nextEnabled,
+        agentId: nextAgentId,
+        modelId: nextModelId,
+      };
+      saveTitleGenConfig(next);
+      return next;
+    });
+
+    return {
+      ok: true,
+      config: await resolveTitleGenState(saved),
+    };
+  }
+
   // ---- Session-End Automatic Hook (`host.onTurnSettled`) ----
 
   const handleTurnSettled = (sessionKey: string, _taskId: string | null, failure: unknown) => {
@@ -2816,6 +3019,8 @@ export function createWorklogService(options: WorklogServiceOptions) {
     testModel,
     generateDigest,
     getActivity,
+    getTitleGenConfig,
+    updateTitleGenConfig,
     resolveEffectiveSettings,
     dispose,
   };
@@ -2839,6 +3044,7 @@ async function readJsonBody<T = Record<string, unknown>>(c: WorklogRouteContext)
 
 export function mountWorklog(ctx: WorklogMountContext): {
   service: WorklogService;
+  modelShare: ModelShareService;
   dispose: () => void;
 } {
   const service = createWorklogService(ctx);
@@ -2994,8 +3200,30 @@ export function mountWorklog(ctx: WorklogMountContext): {
     wrap((c) => service.getActivity(c.req.query('workspace'), Number(c.req.query('limit') || 50))),
   );
 
+  // 20. GET /api/title-gen/config
+  app.get('/api/title-gen/config', wrap(() => service.getTitleGenConfig()));
+
+  // 21. POST /api/title-gen/config
+  app.post(
+    '/api/title-gen/config',
+    wrap(async (c) => service.updateTitleGenConfig(await readJsonBody(c))),
+  );
+
+  // 22-25. Cross-Agent Model Sharing routes (/api/model-share/*)
+  const modelShare = mountModelShare({
+    app,
+    host: ctx.host,
+    router: ctx.router,
+    homeDir: ctx.homeDir,
+    log: ctx.log,
+  });
+
   return {
     service,
-    dispose: () => service.dispose(),
+    modelShare: modelShare.service,
+    dispose: () => {
+      modelShare.dispose();
+      service.dispose();
+    },
   };
 }

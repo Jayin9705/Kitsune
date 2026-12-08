@@ -62,11 +62,7 @@ function purifyVendorPackage() {
   return { changed };
 }
 
-function purifyServerMain() {
-  if (!fs.existsSync(serverMainPath)) {
-    throw new Error(`Missing ${serverMainPath}`);
-  }
-  const original = fs.readFileSync(serverMainPath, 'utf8');
+export function purifyServerMainContent(original, targetVersion = rootPkgVersion) {
   let src = original;
   const report = {};
 
@@ -558,9 +554,9 @@ function purifyServerMain() {
     let seen = 0;
     src = src.replace(re, (full, pre, curVer, post) => {
       seen += 1;
-      if (curVer === rootPkgVersion) return full;
+      if (curVer === targetVersion) return full;
       appVersionUpdated += 1;
-      return `${pre}${rootPkgVersion}${post}`;
+      return `${pre}${targetVersion}${post}`;
     });
     if (seen !== expectedCount) {
       throw new Error(`Expected ${expectedCount} match(es) for ${label}, found ${seen}`);
@@ -568,7 +564,7 @@ function purifyServerMain() {
     appVersionTotal += seen;
   }
   report.appVersion =
-    appVersionUpdated > 0 ? `patched(${appVersionUpdated}/${appVersionTotal}->${rootPkgVersion})` : 'already-patched';
+    appVersionUpdated > 0 ? `patched(${appVersionUpdated}/${appVersionTotal}->${targetVersion})` : 'already-patched';
 
   // 6p) Mount Kitsune Work Log backend routes & session-end hook (worklog.cjs) and dispose on server close.
   const worklogMountOld =
@@ -625,6 +621,766 @@ function purifyServerMain() {
   );
   src = r.src;
   report.ttfbExpose = r.status;
+
+  // 6r) Fix recurring `API Error: 422 平台凭据不可用` (`【Matrix】 session title`):
+  //     - Default matrix `thinkPay` to "account" instead of "auto".
+  //     - `Qgn.payment`: NEVER return `route: "cloud"` in portable local mode or when `!c10.ok`.
+  //     - `Qgn.engine`: treat "auto" as "account" in portable local mode so signed-in defaultAgent is used.
+  //     - `r9e`/`OZn`/`c8i`/`A1a`/`dyn.nameSession`/`dyn.runTurn`: honor `globalThis.__kitsuneTitleConfig`
+  //       (`enabled`, `agentId`, `modelId`), fall back to signed-in local agent only (no cross-agent model
+  //       mismatch, forced `route: "local"`), stop cleanly without retry on `off` / `no_agent`, and silence
+  //       OS notifications, Dynamic Island, and Task Monitor for all `oneShotSessions`.
+  const thinkPayDefaultOld = ',"thinkModel":"","thinkModelDup":"","thinkPay":"auto","briefAt":"09:00"';
+  const thinkPayDefaultPatched = ',"thinkModel":"","thinkModelDup":"","thinkPay":"account","briefAt":"09:00"';
+  r = replaceAnchor(
+    src,
+    'matrix default thinkPay account',
+    thinkPayDefaultOld,
+    thinkPayDefaultPatched,
+    (s) => s.includes(thinkPayDefaultPatched),
+  );
+  src = r.src;
+  report.titleThinkPayDefault = r.status;
+
+  const thinkPayNormOld = '"thinkPay":_Lt["includes"](g4["thinkPay"])?g4["thinkPay"]:b10["thinkPay"]??"auto"';
+  const thinkPayNormPatched = '"thinkPay":_Lt["includes"](g4["thinkPay"])?g4["thinkPay"]:b10["thinkPay"]??"account"';
+  r = replaceAnchor(
+    src,
+    'matrix normalize thinkPay fallback account',
+    thinkPayNormOld,
+    thinkPayNormPatched,
+    (s) => s.includes(thinkPayNormPatched),
+  );
+  src = r.src;
+  report.titleThinkPayNormalize = r.status;
+
+  const qgnPaymentOld =
+    'async["payment"](a10,b10){if(a10==="account")return{"route":"local","says":"this computer\'s own agent login"};let c10=await this["machines"]["matrixTurnCapability"]({"session":b10,...a10==="auto"?{}:{"pay":a10}});return a10==="auto"?(!c10["ok"]&&c10["code"]!=="not-cloud"&&this["say"]("matrix: no capability from machines ("+c10["code"]+"); running on this host\'s own sign-in"),{"route":"cloud",...c10["ok"]?{"userToken":c10["value"]["token"]}:{},"says":c10["ok"]?"space first, then the owner":"this host\'s sign-in"}):c10["ok"]?c10["value"]["pay"]===a10?{"route":"cloud","userToken":c10["value"]["token"],"says":a10==="space"?"the space\'s credit alone":"the owner\'s own credit alone"}:a10==="space"?{"route":"cloud","spaceCreditOnly":true,"says":"the space\'s credit alone (through the owner\'s window)"}:{"refused":"machines does not know \\u300Cthe owner\'s own credit\\u300D yet"}:{"refused":c10["code"]==="not-cloud"?"this computer is in no cloud space":"machines would not mint it ("+c10["code"]+")"}}';
+  const qgnPaymentPatched =
+    'async["payment"](a10,b10){if(a10==="account"||a10==="auto"&&process["env"]["JAY_LITE_PORTABLE"]==="1")return{"route":"local","says":"this computer\'s own agent login"};let c10=await this["machines"]["matrixTurnCapability"]({"session":b10,...a10==="auto"?{}:{"pay":a10}});return a10==="auto"?c10["ok"]?{"route":"cloud","userToken":c10["value"]["token"],"says":"space first, then the owner"}:(c10["code"]!=="not-cloud"&&this["say"]("matrix: no capability from machines ("+c10["code"]+"); running on this host\'s own sign-in"),{"route":"local","says":"this computer\'s own agent login"}):c10["ok"]?c10["value"]["pay"]===a10?{"route":"cloud","userToken":c10["value"]["token"],"says":a10==="space"?"the space\'s credit alone":"the owner\'s own credit alone"}:a10==="space"?{"route":"cloud","spaceCreditOnly":true,"says":"the space\'s credit alone (through the owner\'s window)"}:{"refused":"machines does not know \\u300Cthe owner\'s own credit\\u300D yet"}:{"refused":c10["code"]==="not-cloud"?"this computer is in no cloud space":"machines would not mint it ("+c10["code"]+")"}}';
+  r = replaceAnchor(
+    src,
+    'Qgn.payment local-only fallback',
+    qgnPaymentOld,
+    qgnPaymentPatched,
+    (s) => s.includes(qgnPaymentPatched),
+  );
+  src = r.src;
+  report.qgnPaymentLocal = r.status;
+
+  const qgnEngineOld =
+    '["engine"](a10){let b10=this["host"]();return b10?Fgn(a10,g5r(b10,this["jayAgent"]())):{"unable":"not_installed","agent":null}}';
+  const qgnEnginePatched =
+    '["engine"](a10){let b10=this["host"]();return b10?Fgn(a10==="auto"&&process["env"]["JAY_LITE_PORTABLE"]==="1"?"account":a10,g5r(b10,this["jayAgent"]())):{"unable":"not_installed","agent":null}}';
+  r = replaceAnchor(
+    src,
+    'Qgn.engine portable account resolution',
+    qgnEngineOld,
+    qgnEnginePatched,
+    (s) => s.includes(qgnEnginePatched),
+  );
+  src = r.src;
+  report.qgnEngineLocal = r.status;
+
+  const r9eOZnOld =
+    'function r9e(){return n9e()||qyi()}async function OZn(b10){let d10=t9e(),f10=!d10&&b10["fallback"]&&qyi()?rqt:null;';
+  const r9eOZnPatched =
+    'function r9e(){let _tc=globalThis["__kitsuneTitleConfig"];if(_tc&&_tc["enabled"]===false)return false;return n9e()||qyi()}async function OZn(b10){let _tc=globalThis["__kitsuneTitleConfig"];if(_tc&&_tc["enabled"]===false)return{"miss":"off"};let d10=t9e(),f10=!d10&&b10["fallback"]&&qyi()?rqt:null;';
+  r = replaceAnchor(
+    src,
+    'r9e/OZn __kitsuneTitleConfig enabled guard',
+    r9eOZnOld,
+    r9eOZnPatched,
+    (s) => s.includes(r9eOZnPatched),
+  );
+  src = r.src;
+  report.titleConfigOZn = r.status;
+
+  const c8iRetryOld =
+    'if(g4["miss"]==="off")return fce(a10["sessionKey"]);let h10=g4["via"]??"utility",j10=h10==="harness"?"Jay Bot\'s background session":"utility model";if(g4["miss"]==="empty"){fce(a10["sessionKey"]),f10({"outcome":"empty","via":h10,"final":true,...g4["why"]?{"reason":"cut"}:{}}),a10["log"]?.("[title] "+j10+" gave no usable title for "+a10["sessionKey"]+(g4["why"]?": "+g4["why"]:""));return}let k5=g4["error"]["replace"](/\\s+/g," ")["trim"]()["slice"](0,m6c),m10=g4["retry"]===false?void 0:l8i[d10];';
+  const c8iRetryPatched =
+    'if(g4["miss"]==="off"||g4["error"]==="off")return fce(a10["sessionKey"]);let h10=g4["via"]??"utility",j10=h10==="harness"?"Jay Bot\'s background session":"utility model";if(g4["miss"]==="empty"){fce(a10["sessionKey"]),f10({"outcome":"empty","via":h10,"final":true,...g4["why"]?{"reason":"cut"}:{}}),a10["log"]?.("[title] "+j10+" gave no usable title for "+a10["sessionKey"]+(g4["why"]?": "+g4["why"]:""));return}if(g4["error"]==="no_agent"){fce(a10["sessionKey"]),f10({"outcome":"failed","via":h10,"final":true,"reason":"no_agent"}),a10["log"]?.("[title] "+j10+" skipped for "+a10["sessionKey"]+": no_agent");return}let k5=String(g4["error"]??"failed")["replace"](/\\s+/g," ")["trim"]()["slice"](0,m6c),m10=g4["retry"]===false?void 0:l8i[d10];';
+  r = replaceAnchor(
+    src,
+    'c8i stop cleanly on off/no_agent',
+    c8iRetryOld,
+    c8iRetryPatched,
+    (s) => s.includes(c8iRetryPatched),
+  );
+  src = r.src;
+  report.titleC8iNoRetry = r.status;
+
+  const matrixAdapterOld =
+    '"background":(h10,j10)=>{if(!j10){a10["oneShotSessions"]["delete"](h10);return}a10["oneShotSessions"]["add"](h10),Uv(h10)},"discard":async h10=>{await a10["deleteSession"](h10)["catch"](()=>{}),a10["oneShotSessions"]["delete"](h10)},"prompt":(h10,j10)=>a10["prompt"](h10,j10),';
+  const matrixAdapterPatched =
+    '"oneShotSessions":a10["oneShotSessions"],"noteOrigin":(h10,j10,k5)=>a10["noteTurnOrigin"]?.(h10,j10,k5),"background":(h10,j10)=>{if(!j10){a10["oneShotSessions"]["delete"](h10);return}a10["oneShotSessions"]["add"](h10),Uv(h10)},"discard":async h10=>{await a10["deleteSession"](h10)["catch"](()=>{}),a10["oneShotSessions"]["delete"](h10)},"prompt":(h10,j10)=>a10["prompt"](h10,j10),';
+  r = replaceAnchor(
+    src,
+    'matrix host adapter oneShotSessions & noteOrigin',
+    matrixAdapterOld,
+    matrixAdapterPatched,
+    (s) => s.includes(matrixAdapterPatched),
+  );
+  src = r.src;
+  report.matrixAdapterTitleHooks = r.status;
+
+  const kpnObserveOld =
+    '["observe"](b10){let d10=this["host"]["snapshotFor"](b10)?.["snapshot"];if(!d10)return;let f10=this["rows"]["get"](b10),g4=eJe(';
+  const kpnObservePatched =
+    '["observe"](b10){if(this["host"]["oneShotSessions"]?.["has"](b10))return;let d10=this["host"]["snapshotFor"](b10)?.["snapshot"];if(!d10)return;let f10=this["rows"]["get"](b10),g4=eJe(';
+  r = replaceAnchor(
+    src,
+    'Kpn.observe ignore oneShotSessions',
+    kpnObserveOld,
+    kpnObservePatched,
+    (s) => s.includes(kpnObservePatched),
+  );
+  src = r.src;
+  report.kpnIgnoreOneShot = r.status;
+
+  const jpnObserveOld =
+    '["observe"](b10){if(this["disposed"]||b10["startsWith"]("gui:")||(this["retireSuperseded"](b10),hu(b10)!==b10))return;';
+  const jpnObservePatched =
+    '["observe"](b10){if(this["disposed"]||b10["startsWith"]("gui:")||this["host"]["oneShotSessions"]?.["has"](b10)||(this["retireSuperseded"](b10),hu(b10)!==b10))return;';
+  r = replaceAnchor(
+    src,
+    'Jpn.observe ignore oneShotSessions',
+    jpnObserveOld,
+    jpnObservePatched,
+    (s) => s.includes(jpnObservePatched),
+  );
+  src = r.src;
+  report.jpnIgnoreOneShot = r.status;
+
+  const statusDirtyOld =
+    '["markStatusDirty"](b10,c10){if([...this["clients"]["values"]()]["some"](d10=>d10["watchStatus"])){';
+  const statusDirtyPatched =
+    '["markStatusDirty"](b10,c10){if(this["host"]["oneShotSessions"]?.["has"](b10))return;if([...this["clients"]["values"]()]["some"](d10=>d10["watchStatus"])){';
+  r = replaceAnchor(
+    src,
+    'markStatusDirty ignore oneShotSessions',
+    statusDirtyOld,
+    statusDirtyPatched,
+    (s) => s.includes(statusDirtyPatched),
+  );
+  src = r.src;
+  report.statusDirtyIgnoreOneShot = r.status;
+
+  const baselineStatusOld =
+    'for(let{sessionKey:z6,seq:A10,snapshot:B2}of this["host"]["liveSnapshots"]())x5&&!x5["seesNow"](z6,b10["viewer"]?.["userId"])';
+  const baselineStatusPatched =
+    'for(let{sessionKey:z6,seq:A10,snapshot:B2}of this["host"]["liveSnapshots"]())if(!this["host"]["oneShotSessions"]?.["has"](z6))x5&&!x5["seesNow"](z6,b10["viewer"]?.["userId"])';
+  r = replaceAnchor(
+    src,
+    'baselineStatus ignore oneShotSessions',
+    baselineStatusOld,
+    baselineStatusPatched,
+    (s) => s.includes(baselineStatusPatched),
+  );
+  src = r.src;
+  report.baselineStatusIgnoreOneShot = r.status;
+
+  const dynTitleOld =
+    'async["nameSession"](a10,b10){let c10=this["estimate"](b10["model"],a10["length"],0,V1d),d10=await this["runTurn"]({"uid":"","readerName":"","prompt":a10,"sessionKey":null,"model":b10["model"],...b10["effort"]?{"effort":b10["effort"]}:{},"estimate":c10,"thinkingOff":true},"session title",z1d);return d10["sessionKey"]&&this["release"](d10["sessionKey"]),d10}async["runTurn"](b10,g4,j10){let k5=this["host"]();if(!k5)return{"ok":false,"reason":"no_agent"};let n10=this["store"]["settings"](),q5=this["thinker"]["engine"](n10["thinkPay"]);if(!b10["sessionKey"]&&"unable"in q5)return{"ok":false,"reason":"no_agent"};let v10=b10["sessionKey"]?Y1d(b10["sessionKey"]):"unable"in q5?"":q5["agent"];if(!v10||!k5["runnable"](v10))return{"ok":false,"reason":"no_agent"};let x5=(g4==="session title"?"title":"triage")+"-"+(0,IVr["randomUUID"])(),y4=await this["thinker"]["payment"](n10["thinkPay"],x5);if("refused"in y4)return this["say"]("triage: \\u540E\\u53F0\\u5224\\u65AD\\u989D\\u5EA6\\u6765\\u6E90 "+n10["thinkPay"]+" refused: "+y4["refused"]),{"ok":false,"reason":"refused"};let z6=!b10["sessionKey"],A10=z6?(0,IVr["randomUUID"])():null,B2=A10?v10+":"+A10:b10["sessionKey"];HTe(B2,{"thinkingOff":!!b10["thinkingOff"]}),k5["background"]?.(B2,true),z6&&(this["live"]["add"](B2),this["persist"]());let D2=GG[g4]??g4,E5;try{E5=await k5["prompt"]({"origin":"agent","clientRef":x5,"prompt":""+Tb+g4+"\\n\\n"+b10["prompt"],"naming":{"title":""+Tb+D2+(b10["readerName"]?" \\xB7 "+b10["readerName"]:"")},"author":HY,"agent":v10,"model":b10["model"]||null,...b10["effort"]?{"effort":b10["effort"]}:{},"route":y4["route"],...y4["userToken"]?{"userToken":y4["userToken"]}:{},...y4["spaceCreditOnly"]?{"spaceCreditOnly":true}:{},...b10["sessionKey"]?{"sessionKey":b10["sessionKey"]}:{},"workdir":this["workdir"](k5)},A10?{"presetSessionId":A10}:void 0)}catch(F10){return this["say"]("triage: could not start a turn: "+F10["message"]),{"ok":false,"reason":"failed",...b10["sessionKey"]?{"sessionKey":b10["sessionKey"]}:{}}}return HTe(E5["sessionKey"],{"thinkingOff":!!b10["thinkingOff"]}),E5["sessionKey"]!==B2&&(k5["background"]?.(E5["sessionKey"],true),this["live"]["add"](E5["sessionKey"]),this["persist"]()),this["thinker"]["own"]["add"](E5["sessionKey"]),this["thinker"]["noteSpend"](E5["sessionKey"],b10["estimate"]),await new Promise(G10=>{let H10=setTimeout(()=>{this["waits"]["delete"](E5["sessionKey"]),k5["stop"]?.(E5["sessionKey"]),G10({"ok":false,"reason":"timeout","sessionKey":E5["sessionKey"]})},j10);H10["unref"]?.(),this["waits"]["set"](E5["sessionKey"],{"taskId":E5["taskId"],"resolve":G10,"timer":H10,"model":b10["model"],"pay":n10["thinkPay"]})})}["release"](a10){Q7e(a10),this["thinker"]["own"]["delete"](a10),this["live"]["delete"](a10);let b10=this["host"]();(b10?.["discard"]?.(a10)??Promise["resolve"]())["then"](()=>(b10?.["background"]?.(a10,false),this["persist"]()))}';
+  const dynTitlePatched =
+    'async["nameSession"](a10,b10={}){let _tc=globalThis["__kitsuneTitleConfig"];if(_tc&&_tc["enabled"]===false)return{"ok":false,"reason":"off","retry":false};let c10=this["estimate"](b10["model"]||"",a10["length"],0,V1d),d10=await this["runTurn"]({"uid":"","readerName":"","prompt":a10,"sessionKey":null,...b10["agent"]?{"agent":b10["agent"]}:{},"model":b10["model"]||"",...b10["effort"]?{"effort":b10["effort"]}:{},"estimate":c10,"thinkingOff":true},"session title",z1d);return d10["sessionKey"]&&this["release"](d10["sessionKey"]),d10}async["runTurn"](b10,g4,j10){let _isT=g4==="session title",_tc=_isT?globalThis["__kitsuneTitleConfig"]:null;if(_isT&&_tc&&_tc["enabled"]===false)return{"ok":false,"reason":"off","retry":false};let k5=this["host"]();if(!k5)return{"ok":false,"reason":"no_agent",..._isT?{"retry":false}:{}};let n10=this["store"]["settings"](),v10="",_m=b10["model"]||null,_ef=b10["effort"]||null,_pay=n10["thinkPay"],y4;if(_isT){let _ca=typeof _tc?.["agentId"]=="string"?_tc["agentId"]["trim"]():"",_cm=typeof _tc?.["modelId"]=="string"?_tc["modelId"]["trim"]():"";if(b10["sessionKey"])v10=Y1d(b10["sessionKey"]);else if(_ca&&k5["runnable"](_ca))v10=_ca;else{let _q=this["thinker"]["engine"]("account");v10="unable"in _q?"":_q["agent"]}if(!v10||!k5["runnable"](v10))return{"ok":false,"reason":"no_agent","retry":false};if(_cm&&_ca&&_ca===v10){_m=_cm,_ef=b10["agent"]===v10&&b10["model"]===_cm?b10["effort"]||null:null}else{let _okM=false;if(_m){if(b10["agent"])_okM=b10["agent"]===v10;else{let _kn=typeof y5r=="function"?y5r(v10):[];_okM=_kn["length"]>0?_kn["includes"](_m):!(v10!=="claude"&&/^claude-/i["test"](_m))&&!(v10==="claude"&&/^gemini-/i["test"](_m))}}if(!_okM){if(v10==="antigravity"&&typeof Nx=="function"&&!Nx()&&typeof cU=="function"){try{await cU(v10)}catch{}}_m=typeof CUe=="function"&&CUe(v10,"account")?null:(typeof EUe=="function"?EUe(v10,"light"):null)||null,_ef=null}}_pay="account",y4={"route":"local","says":"this computer\'s own agent login"}}else{let q5=this["thinker"]["engine"](n10["thinkPay"]);if(!b10["sessionKey"]&&"unable"in q5)return{"ok":false,"reason":"no_agent"};v10=b10["sessionKey"]?Y1d(b10["sessionKey"]):"unable"in q5?"":q5["agent"];if(!v10||!k5["runnable"](v10))return{"ok":false,"reason":"no_agent"}}let x5=(_isT?"title":"triage")+"-"+(0,IVr["randomUUID"])();if(!_isT){y4=await this["thinker"]["payment"](n10["thinkPay"],x5);if("refused"in y4)return this["say"]("triage: \\u540E\\u53F0\\u5224\\u65AD\\u989D\\u5EA6\\u6765\\u6E90 "+n10["thinkPay"]+" refused: "+y4["refused"]),{"ok":false,"reason":"refused"}}let z6=!b10["sessionKey"],A10=z6?(0,IVr["randomUUID"])():null,B2=A10?v10+":"+A10:b10["sessionKey"];HTe(B2,{"thinkingOff":!!b10["thinkingOff"]}),k5["background"]?.(B2,true),_isT&&k5["oneShotSessions"]?.["add"]?.(B2),z6&&(this["live"]["add"](B2),this["persist"]());let D2=GG[g4]??g4,E5;try{E5=await k5["prompt"]({"origin":"agent","clientRef":x5,"prompt":""+Tb+g4+"\\n\\n"+b10["prompt"],"naming":{"title":""+Tb+D2+(b10["readerName"]?" \\xB7 "+b10["readerName"]:"")},..._isT?{}:{"author":HY},"agent":v10,"model":_m||null,..._ef?{"effort":_ef}:{},"route":y4["route"],...y4["userToken"]?{"userToken":y4["userToken"]}:{},...y4["spaceCreditOnly"]?{"spaceCreditOnly":true}:{},...b10["sessionKey"]?{"sessionKey":b10["sessionKey"]}:{},"workdir":this["workdir"](k5)},A10?{"presetSessionId":A10}:void 0)}catch(F10){return z6&&(this["live"]["delete"](B2),this["persist"](),k5["background"]?.(B2,false),_isT&&k5["oneShotSessions"]?.["delete"]?.(B2)),this["say"]("triage: could not start a turn: "+F10["message"]),{"ok":false,"reason":"failed",...b10["sessionKey"]?{"sessionKey":b10["sessionKey"]}:{}}}return HTe(E5["sessionKey"],{"thinkingOff":!!b10["thinkingOff"]}),E5["sessionKey"]!==B2&&(k5["background"]?.(E5["sessionKey"],true),_isT&&(k5["oneShotSessions"]?.["add"]?.(E5["sessionKey"]),k5["oneShotSessions"]?.["delete"]?.(B2)),this["live"]["add"](E5["sessionKey"]),this["persist"]()),_isT&&E5["taskId"]&&k5["noteOrigin"]?.(E5["sessionKey"],E5["taskId"],{"kind":"title","authorRole":"system"}),this["thinker"]["own"]["add"](E5["sessionKey"]),this["thinker"]["noteSpend"](E5["sessionKey"],b10["estimate"]),await new Promise(G10=>{let H10=setTimeout(()=>{this["waits"]["delete"](E5["sessionKey"]),k5["stop"]?.(E5["sessionKey"]),G10({"ok":false,"reason":"timeout","sessionKey":E5["sessionKey"]})},j10);H10["unref"]?.(),this["waits"]["set"](E5["sessionKey"],{"taskId":E5["taskId"],"resolve":G10,"timer":H10,"model":_m||"","pay":_pay})})}["release"](a10){Q7e(a10),this["thinker"]["own"]["delete"](a10),this["live"]["delete"](a10);let b10=this["host"]();(b10?.["discard"]?.(a10)??Promise["resolve"]())["then"](()=>(b10?.["background"]?.(a10,false),b10?.["oneShotSessions"]?.["delete"]?.(a10),this["persist"]()))}';
+  r = replaceAnchor(
+    src,
+    'dyn.nameSession/runTurn/release local-only title config & silent execution',
+    dynTitleOld,
+    dynTitlePatched,
+    (s) => s.includes(dynTitlePatched),
+  );
+  src = r.src;
+  report.dynTitleLocalSilent = r.status;
+
+  const a1aOld =
+    'function A1a(b10,c10={}){let d10=c10["settleMs"]??5e3,f10=0,g4=[],h10=async()=>(f10>=2&&await new Promise(k5=>g4["push"](k5)),f10+=1,()=>{f10-=1,g4["shift"]()?.()}),j10=()=>!b10["overSpaceBudget"]();return{"ready":()=>j10()&&"model"in b10["pick"](),"complete":async k5=>{let m10=await h10();try{if(!j10())return{"ok":false,"reason":"refused","retry":false};let p10=b10["pick"]();if(!("model"in p10))return{"ok":false,"reason":p10["unable"]==="refused"?"refused":"no_agent","retry":false};if(p10["agent"]!=="claude"&&d10>0&&(await new Promise(v10=>setTimeout(v10,d10)["unref"]?.()),p10=b10["pick"](),!("model"in p10)))return{"ok":false,"reason":p10["unable"]==="refused"?"refused":"no_agent","retry":false};let q5=await b10["nameSession"](k5,p10);return q5["ok"]?{"ok":true,"reply":q5["text"]}:{"ok":false,"reason":q5["reason"],"retry":q5["reason"]==="timeout"||q5["reason"]==="failed"}}finally{m10()}}}}';
+  const a1aPatched =
+    'function A1a(b10,c10={}){let d10=c10["settleMs"]??5e3,f10=0,g4=[],h10=async()=>(f10>=2&&await new Promise(k5=>g4["push"](k5)),f10+=1,()=>{f10-=1,g4["shift"]()?.()}),j10=()=>!b10["overSpaceBudget"](),_pt=()=>{let _tc=globalThis["__kitsuneTitleConfig"];if(_tc&&_tc["enabled"]===false)return{"unable":"off"};let _h=b10["host"]?.();if(!_h)return{"unable":"no_agent"};let _ca=typeof _tc?.["agentId"]=="string"?_tc["agentId"]["trim"]():"",_cm=typeof _tc?.["modelId"]=="string"?_tc["modelId"]["trim"]():"";if(_ca&&_h["runnable"]?.(_ca)){let _m=_cm;if(!_m){if(_ca==="antigravity"&&typeof Nx=="function"&&!Nx()){typeof cU=="function"&&cU(_ca);_m=""}else if(typeof CUe=="function"&&CUe(_ca,"account"))_m="";else _m=(typeof EUe=="function"?EUe(_ca,"light"):null)??""}let _ef=_m&&typeof LBa=="function"?LBa(_ca,_m):[],_eq=_ef["includes"]("low")?"low":_ef[0]??null;return{"agent":_ca,"model":_m,..._eq?{"effort":_eq}:{}}}let _e=b10["thinker"]?.["engine"]?.("account");if(!_e||"unable"in _e||!_e["agent"]||!_h["runnable"]?.(_e["agent"]))return{"unable":"no_agent"};let _ag=_e["agent"];b10["agent"]=_ag;if(_ag==="antigravity"&&typeof Nx=="function"&&!Nx()){typeof cU=="function"&&cU(_ag);return{"agent":_ag,"model":""}}if(typeof CUe=="function"&&CUe(_ag,"account"))return{"agent":_ag,"model":""};let _n=(typeof EUe=="function"?EUe(_ag,"light"):null)??"",_p=_n&&typeof LBa=="function"?LBa(_ag,_n):[],_q=_p["includes"]("low")?"low":_p[0]??null;return{"agent":_ag,"model":_n,..._q?{"effort":_q}:{}}};return{"ready":()=>{let _tc=globalThis["__kitsuneTitleConfig"];if(_tc&&_tc["enabled"]===false)return false;return j10()&&"model"in _pt()},"complete":async k5=>{let _tc0=globalThis["__kitsuneTitleConfig"];if(_tc0&&_tc0["enabled"]===false)return{"ok":false,"reason":"off","retry":false};let m10=await h10();try{let _tc1=globalThis["__kitsuneTitleConfig"];if(_tc1&&_tc1["enabled"]===false)return{"ok":false,"reason":"off","retry":false};if(!j10())return{"ok":false,"reason":"refused","retry":false};let p10=_pt();if(!("model"in p10))return{"ok":false,"reason":p10["unable"]==="off"?"off":p10["unable"]==="refused"?"refused":"no_agent","retry":false};if(p10["agent"]==="antigravity"&&!p10["model"]&&d10>0&&(await new Promise(v10=>setTimeout(v10,d10)["unref"]?.()),p10=_pt(),!("model"in p10)))return{"ok":false,"reason":p10["unable"]==="off"?"off":p10["unable"]==="refused"?"refused":"no_agent","retry":false};let q5=await b10["nameSession"](k5,p10);return q5["ok"]?{"ok":true,"reply":q5["text"]}:{"ok":false,"reason":q5["reason"],"retry":q5["retry"]===false?false:q5["reason"]==="timeout"||q5["reason"]==="failed"}}finally{m10()}}}}';
+  r = replaceAnchor(
+    src,
+    'A1a rqt title harness local config & picker',
+    a1aOld,
+    a1aPatched,
+    (s) => s.includes(a1aPatched),
+  );
+  src = r.src;
+  report.a1aTitleHarness = r.status;
+
+  // 6s) Fix Vibe install Windows EPERM/EBUSY rename error in liteInstallVibe:
+  //     Windows Defender transiently locks freshly extracted runtime/ immediately after
+  //     vibe-acp.exe --version probe. Retry rename with backoff (up to 12 tries) and fall
+  //     back to recursive cpSync if rename still throws EPERM/EBUSY/EACCES.
+  const vibeRenameOld = '    _fs.renameSync(expanded, destination);\n    KB("vibe-acp", destination);';
+  const vibeRenamePatched = [
+    '    {',
+    '      let _moved = false, _lastErr = null;',
+    '      for (let _try = 0; _try < 12; _try++) {',
+    '        try {',
+    '          if (_fs.existsSync(destination)) _fs.rmSync(destination, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });',
+    '          _fs.renameSync(expanded, destination);',
+    '          _moved = true;',
+    '          break;',
+    '        } catch (_e) {',
+    '          _lastErr = _e;',
+    '          if (signal?.aborted) throw new Error("cancelled");',
+    '          const _code = _e && _e.code;',
+    '          if (_code !== "EPERM" && _code !== "EBUSY" && _code !== "EACCES") throw _e;',
+    '          await new Promise(_r => setTimeout(_r, 250 + _try * 100));',
+    '        }',
+    '      }',
+    '      if (!_moved) {',
+    '        try {',
+    '          if (_fs.existsSync(destination)) _fs.rmSync(destination, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });',
+    '          _fs.cpSync(expanded, destination, { recursive: true, force: true });',
+    '          _moved = true;',
+    '        } catch (_cpErr) {',
+    '          throw _lastErr || _cpErr;',
+    '        }',
+    '      }',
+    '    }',
+    '    KB("vibe-acp", destination);',
+  ].join('\n');
+  r = replaceAnchor(
+    src,
+    'liteInstallVibe Windows EPERM resilient rename',
+    vibeRenameOld,
+    vibeRenamePatched,
+    (s) => s.includes(vibeRenamePatched),
+  );
+  src = r.src;
+  report.vibeInstallEpermRename = r.status;
+
+  // 6t) Fix Vibe missing models (`deepseek-v4-1-flash-1017`, `zai-glm-5-4`, `zai-glm-5-3`,
+  //     `zai-glm-5-3-flash`, `codestral-2508`, `mistral-small-2603`, etc.) by merging
+  //     canonical `completion_chat: true` non-voxtral models from Mistral `/v1/models`
+  //     into `liteVibeQueryModels`, and ensuring non-native selected models are registered
+  //     in `VIBE_HOME/config.toml` cleanly before `makeMistralVibeDriver` spawns `vibe-acp`.
+  const vibeHelpersOld =
+    'function liteVibeModelError(status) { return { status, models: [], current: null }; }\nasync function liteVibeQueryModels(binary, selectedModel) {';
+  const vibeHelpersInjected = [
+    'function liteVibeModelError(status) { return { status, models: [], current: null }; }',
+    'function liteVibeFormatModelLabel(id) {',
+    '  const k = String(id || "").trim();',
+    '  const low = k.toLowerCase();',
+    '  const map = {',
+    '    "mistral-large-4": "Mistral Large 4",',
+    '    "mistral-large-4-0": "Mistral Large 4",',
+    '    "mistral-large-2512": "Mistral Large 2512",',
+    '    "mistral-medium-3.5": "Mistral Medium 3.5",',
+    '    "mistral-medium-3-5": "Mistral Medium 3.5",',
+    '    "mistral-medium-2604": "Mistral Medium 3.5",',
+    '    "mistral-medium-latest": "Mistral Medium 3.5",',
+    '    "mistral-small-2603": "Mistral Small 2603",',
+    '    "mistral-small-latest": "Mistral Small",',
+    '    "codestral-2508": "Codestral 2508",',
+    '    "deepseek-v4-1-flash-1017": "DeepSeek V4.1 Flash",',
+    '    "zai-glm-5-4": "GLM-5.4",',
+    '    "zai-glm-5-3": "GLM-5.3",',
+    '    "zai-glm-5-3-flash": "GLM-5.3 Flash",',
+    '    "zai-glm-5-3-flash-vibe-free": "GLM-5.3 Flash (Free)"',
+    '  };',
+    '  if (map[low]) return map[low];',
+    '  if (/^zai-glm-/i.test(k)) {',
+    '    const parts = k.slice(8).split("-");',
+    '    if (parts.length >= 2 && /^\\d+$/.test(parts[0]) && /^\\d+$/.test(parts[1])) {',
+    '      const tail = parts.slice(2).map(p => p ? p[0].toUpperCase() + p.slice(1) : "").join(" ");',
+    '      return "GLM-" + parts[0] + "." + parts[1] + (tail ? " " + tail : "");',
+    '    }',
+    '  }',
+    '  const ds = /^deepseek-v(\\d+)-(\\d+)(?:-([a-z]+))?/i.exec(k);',
+    '  if (ds) return "DeepSeek V" + ds[1] + "." + ds[2] + (ds[3] ? " " + ds[3][0].toUpperCase() + ds[3].slice(1) : "");',
+    '  if (/^(?:mistral|codestral|devstral|magistral|ministral|pixtral)/i.test(k)) {',
+    '    return k.split("-").map(p => /^\\d/.test(p) ? p : (p ? p[0].toUpperCase() + p.slice(1) : "")).join(" ");',
+    '  }',
+    '  return k;',
+    '}',
+    'function liteVibeReadKeyAndBaseFromEnv(env) {',
+    '  const _fs = require("node:fs"), _p = require("node:path");',
+    '  const rawHome = typeof env?.VIBE_HOME === "string" ? env.VIBE_HOME : "";',
+    '  const vibeDir = typeof liteStripWinLongPath === "function" ? liteStripWinLongPath(rawHome) : rawHome;',
+    '  let apiKey = typeof env?.MISTRAL_API_KEY === "string" && env.MISTRAL_API_KEY.trim() ? env.MISTRAL_API_KEY.trim() : "";',
+    '  if (!apiKey && vibeDir) {',
+    '    try {',
+    '      const txt = _fs.readFileSync(_p.join(vibeDir, ".env"), "utf8");',
+    '      const m = /^\\s*(?:export\\s+)?MISTRAL_API_KEY\\s*=\\s*(.+?)\\s*$/m.exec(txt);',
+    '      if (m) apiKey = m[1].replace(/^["\']|["\']$/g, "").trim();',
+    '    } catch {}',
+    '  }',
+    '  let apiBase = "https://api.mistral.ai";',
+    '  if (vibeDir) {',
+    '    try {',
+    '      const raw = JSON.parse(_fs.readFileSync(_p.join(vibeDir, "whoami_cache.json"), "utf8"));',
+    '      let bestStamp = -1;',
+    '      for (const entry of Object.values(raw || {})) {',
+    '        const b = typeof entry?.payload?.api_base === "string" ? entry.payload.api_base.trim().replace(/\\/+$/, "") : "";',
+    '        const st = Number(entry?.stored_at_timestamp) || 0;',
+    '        if (/^https?:\\/\\/[^/\\s]+/i.test(b) && st >= bestStamp) {',
+    '          bestStamp = st;',
+    '          apiBase = b.replace(/\\/v1$/i, "");',
+    '        }',
+    '      }',
+    '    } catch {}',
+    '  }',
+    '  return { apiKey, apiBase, vibeDir };',
+    '}',
+    'function liteVibeParseMistralModelsPayload(payload) {',
+    '  const nonChat = /^(?:voxtral|mistral-embed|codestral-embed|mistral-moderation|mistral-ocr|mistral-tts|mistral-transcribe)/i;',
+    '  const list = Array.isArray(payload?.data) ? payload.data : Array.isArray(payload) ? payload : [];',
+    '  const byCanon = new Map();',
+    '  let order = 0;',
+    '  for (const item of list) {',
+    '    if (!item || typeof item !== "object") continue;',
+    '    const id = typeof item.id === "string" ? item.id.trim() : "";',
+    '    if (!id || /[\\x00-\\x1f]/.test(id) || nonChat.test(id)) continue;',
+    '    const caps = item.capabilities && typeof item.capabilities === "object" ? item.capabilities : null;',
+    '    if (caps ? caps.completion_chat !== true : /embed|moderation|ocr|transcribe|tts|whisper|audio/i.test(id)) continue;',
+    '    const rawName = typeof item.name === "string" ? item.name.trim() : "";',
+    '    const canon = rawName && !nonChat.test(rawName) ? rawName : id;',
+    '    const isCanon = id === canon;',
+    '    const prev = byCanon.get(canon);',
+    '    if (!prev) byCanon.set(canon, { item, isCanon, order: order++ });',
+    '    else if (isCanon && !prev.isCanon) byCanon.set(canon, { item, isCanon: true, order: prev.order });',
+    '  }',
+    '  const out = [];',
+    '  for (const [canon, rec] of [...byCanon.entries()].sort((a, b) => a[1].order - b[1].order)) {',
+    '    const id = (typeof rec.item.id === "string" && rec.item.id.trim()) || canon;',
+    '    const ctx = typeof rec.item.max_context_length === "number" && rec.item.max_context_length > 0 ? Math.floor(rec.item.max_context_length) : null;',
+    '    out.push({ id, label: liteVibeFormatModelLabel(id), ...(ctx ? { contextWindow: ctx } : {}) });',
+    '  }',
+    '  return out;',
+    '}',
+    'async function liteVibeFetchMistralApiModels(env) {',
+    '  const { apiKey, apiBase, vibeDir } = liteVibeReadKeyAndBaseFromEnv(env);',
+    '  let apiModels = [];',
+    '  if (apiKey && typeof fetch === "function") {',
+    '    const ctrl = new AbortController();',
+    '    const timer = setTimeout(() => ctrl.abort(), 5000);',
+    '    timer.unref?.();',
+    '    try {',
+    '      const resp = await fetch(apiBase + "/v1/models", { method: "GET", headers: { "Authorization": "Bearer " + apiKey, "Accept": "application/json" }, signal: ctrl.signal });',
+    '      if (resp.ok) apiModels = liteVibeParseMistralModelsPayload(await resp.json());',
+    '    } catch {} finally { clearTimeout(timer); }',
+    '  }',
+    '  let cachedModels = [];',
+    '  if (vibeDir) {',
+    '    try {',
+    '      const _fs = require("node:fs"), _p = require("node:path");',
+    '      const raw = JSON.parse(_fs.readFileSync(_p.join(vibeDir, "model_catalog_cache.json"), "utf8"));',
+    '      let best = [], bestStamp = -1;',
+    '      for (const entry of Object.values(raw || {})) {',
+    '        const ms = entry?.payload?.models;',
+    '        const st = Number(entry?.stored_at_timestamp) || 0;',
+    '        if (Array.isArray(ms) && ms.length && st >= bestStamp) { bestStamp = st; best = ms; }',
+    '      }',
+    '      for (const m of best) {',
+    '        const id = typeof m?.id === "string" ? m.id.trim() : "";',
+    '        if (!id || /^(?:voxtral|mistral-embed)/i.test(id)) continue;',
+    '        if (m.capabilities && m.capabilities.completion_chat === false) continue;',
+    '        cachedModels.push({ id, label: (typeof m.label === "string" && m.label.trim()) || liteVibeFormatModelLabel(id), ...(typeof m.max_context_length === "number" && m.max_context_length > 0 ? { contextWindow: Math.floor(m.max_context_length) } : {}) });',
+    '      }',
+    '    } catch {}',
+    '  }',
+    '  return liteVibeMergeModels(apiModels, cachedModels);',
+    '}',
+    'function liteVibeMergeModels(baseModels, extraModels) {',
+    '  const out = [];',
+    '  const byId = new Map();',
+    '  for (const m of Array.isArray(baseModels) ? baseModels : []) {',
+    '    if (!m || typeof m.id !== "string" || !m.id.trim() || byId.has(m.id)) continue;',
+    '    const copy = { ...m };',
+    '    byId.set(copy.id, copy);',
+    '    out.push(copy);',
+    '  }',
+    '  for (const m of Array.isArray(extraModels) ? extraModels : []) {',
+    '    if (!m || typeof m.id !== "string" || !m.id.trim()) continue;',
+    '    const prev = byId.get(m.id);',
+    '    if (!prev) {',
+    '      const copy = { ...m };',
+    '      byId.set(copy.id, copy);',
+    '      out.push(copy);',
+    '    } else {',
+    '      if ((!prev.label || prev.label === prev.id) && m.label && m.label !== m.id) prev.label = m.label;',
+    '      if (!prev.contextWindow && m.contextWindow) prev.contextWindow = m.contextWindow;',
+    '    }',
+    '  }',
+    '  return out;',
+    '}',
+    'function liteVibeEnsureModelInConfig(vibeHomeRaw, modelId) {',
+    '  try {',
+    '    const id = typeof modelId === "string" ? modelId.trim() : "";',
+    '    if (!id || !/^[A-Za-z0-9._:-]{1,160}$/.test(id)) return false;',
+    '    if (typeof liteVibeCache !== "undefined" && liteVibeCache?._nativeIds?.has?.(id)) return false;',
+    '    const rawDir = typeof vibeHomeRaw === "string" ? vibeHomeRaw : "";',
+    '    const dir = typeof liteStripWinLongPath === "function" ? liteStripWinLongPath(rawDir) : rawDir;',
+    '    if (!dir) return false;',
+    '    const _fs = require("node:fs"), _p = require("node:path");',
+    '    const cfgPath = _p.join(dir, "config.toml");',
+    '    let prev = "";',
+    '    try { if (_fs.existsSync(cfgPath)) prev = _fs.readFileSync(cfgPath, "utf8"); } catch {}',
+    '    const esc = id.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\\\$&");',
+    '    if (new RegExp("^\\\\s*(?:alias|name)\\\\s*=\\\\s*[\\"\']" + esc + "[\\"\']\\\\s*$", "m").test(prev)) return false;',
+    '    _fs.mkdirSync(dir, { recursive: true });',
+    '    const block = "\\n[[models]]\\nname = \\"" + id + "\\"\\nprovider = \\"mistral\\"\\nalias = \\"" + id + "\\"\\n";',
+    '    const next = prev ? (prev.endsWith("\\n") ? prev + block : prev + "\\n" + block) : block.trimStart();',
+    '    const tmp = cfgPath + "." + process.pid + ".tmp";',
+    '    _fs.writeFileSync(tmp, next, "utf8");',
+    '    try { _fs.renameSync(tmp, cfgPath); } catch { _fs.copyFileSync(tmp, cfgPath); try { _fs.rmSync(tmp, { force: true }); } catch {} }',
+    '    return true;',
+    '  } catch { return false; }',
+    '}',
+    'async function liteVibeQueryModels(binary, selectedModel) {',
+  ].join('\n');
+  r = replaceAnchor(
+    src,
+    'Vibe Mistral /v1/models discovery & config.toml helpers',
+    vibeHelpersOld,
+    vibeHelpersInjected,
+    (s) => s.includes('function liteVibeFetchMistralApiModels('),
+  );
+  src = r.src;
+  report.vibeModelHelpers = r.status;
+
+  const vibeQueryMergeOld =
+    '    if (!menu?.models.length) return liteVibeModelError("empty");\n    return { ...menu, status: "ready", modes: mode?.models ?? [], currentMode: mode?.current ?? null, thinking: thinking?.models ?? [], currentThinking: thinking?.current ?? null };';
+  const vibeQueryMergePatched = [
+    '    const _baseModels = Array.isArray(menu?.models) ? menu.models : [];',
+    '    const _nativeIds = new Set(_baseModels.map(m => m.id));',
+    '    let _mergedModels = _baseModels;',
+    '    if (!selectedModel) {',
+    '      const _apiModels = await liteVibeFetchMistralApiModels(env).catch(() => []);',
+    '      if (_apiModels.length) _mergedModels = liteVibeMergeModels(_baseModels, _apiModels);',
+    '    }',
+    '    if (!_mergedModels.length) return liteVibeModelError("empty");',
+    '    const _current = menu?.current || _mergedModels[0]?.id || null;',
+    '    if (liteVibeCache) liteVibeCache._nativeIds = _nativeIds;',
+    '    return { configId: menu?.configId ?? "model", models: _mergedModels, current: _current, _nativeIds: [..._nativeIds], status: "ready", modes: mode?.models ?? [], currentMode: mode?.current ?? null, thinking: thinking?.models ?? [], currentThinking: thinking?.current ?? null };',
+  ].join('\n');
+  r = replaceAnchor(
+    src,
+    'liteVibeQueryModels merge Mistral /v1/models',
+    vibeQueryMergeOld,
+    vibeQueryMergePatched,
+    (s) => s.includes(vibeQueryMergePatched),
+  );
+  src = r.src;
+  report.vibeQueryMergeModels = r.status;
+
+  const vibeDriverEnvOld =
+    '    _vibeEnv(input){return{...(Cf("https://api.mistral.ai")?.env||{}),...liteVibeActiveEnv(),...(input?.env||{}),...(input?.model?{VIBE_ACTIVE_MODEL:input.model}:{})};}';
+  const vibeDriverEnvPatched =
+    '    _vibeEnv(input){const _ev={...(Cf("https://api.mistral.ai")?.env||{}),...liteVibeActiveEnv(),...(input?.env||{}),...(input?.model?{VIBE_ACTIVE_MODEL:input.model}:{})};if(input?.model&&typeof liteVibeEnsureModelInConfig==="function")liteVibeEnsureModelInConfig(_ev.VIBE_HOME,input.model);return _ev;}';
+  r = replaceAnchor(
+    src,
+    'makeMistralVibeDriver ensure selected model in config.toml',
+    vibeDriverEnvOld,
+    vibeDriverEnvPatched,
+    (s) => s.includes(vibeDriverEnvPatched),
+  );
+  src = r.src;
+  report.vibeDriverEnsureConfig = r.status;
+
+  const vibeApplySelOld =
+    '    if (menu && !menu.models.some(r => r.id === value)) throw new Error("Mistral Vibe no longer offers the selected " + kind + ".");';
+  const vibeApplySelPatched =
+    '    if (kind !== "model" && menu && !menu.models.some(r => r.id === value)) throw new Error("Mistral Vibe no longer offers the selected " + kind + ".");';
+  r = replaceAnchor(
+    src,
+    'liteVibeApplySelection allow merged Mistral model selection',
+    vibeApplySelOld,
+    vibeApplySelPatched,
+    (s) => s.includes(vibeApplySelPatched),
+  );
+  src = r.src;
+  report.vibeApplySelectionRelaxModel = r.status;
+
+  // 6u) Cross-Agent Model Sharing virtual providers/profiles/credentials + Claude/DSH BYOK
+  //     hardening + critical Mistral protocol fixes in NMt (Anthropic<->Chat) and F6s (Responses<->Chat):
+  //     - Hook Hi(), Js(), ji(), Pl(), dc(), oTt() to serve `globalThis.__kitsuneModelShares`
+  //     - Hook router onAccountsChanged & expose `globalThis.__kitsuneBroadcastCatalogs`
+  //     - Clear `CLAUDE_CODE_OAUTH_TOKEN` in Claude BYOK `$8s`
+  //     - Bridge `dsh` via NMt/UMt in `_Ll` and `w9l`
+  //     - Extract list-shaped `delta.content` / `message.content` (`text` + `thinking`) in NMt & F6s
+  //     - Strip `stream_options`/`seed`/`user`/invalid `reasoning_effort`/`reasoning_content`/`cache_control`
+  //       and deterministically map `tool_call_id` <-> `[A-Za-z0-9]{9}` for `mistral.ai` upstreams
+  const hiJsOld =
+    'function Hi(){let a10=Dc()["providers"]||{};return Object["values"](a10)["sort"]((b10,c10)=>b10["createdAt"]["localeCompare"](c10["createdAt"]))}function Js(a10){return Dc()["providers"]?.[a10]||null}';
+  const hiJsPatched =
+    'function Hi(){let a10=Dc()["providers"]||{},_sp=globalThis["__kitsuneModelShares"]?.["providers"],_base=Object["values"](a10)["sort"]((b10,c10)=>b10["createdAt"]["localeCompare"](c10["createdAt"]));return Array["isArray"](_sp)&&_sp["length"]?[..._base,..._sp]:_base}function Js(a10){let _p=Dc()["providers"]?.[a10];if(_p)return _p;let _sp=globalThis["__kitsuneModelShares"]?.["providers"];return Array["isArray"](_sp)?_sp["find"](b10=>b10["id"]===a10)||null:null}';
+  r = replaceAnchor(
+    src,
+    'virtual share providers in Hi/Js',
+    hiJsOld,
+    hiJsPatched,
+    (s) => s.includes(hiJsPatched),
+  );
+  src = r.src;
+  report.shareVirtualProviders = r.status;
+
+  const jiPlOld =
+    'function ji(){let a10=Dc();return[...Object["values"](a10["profiles"]||{})["sort"]((b10,c10)=>b10["createdAt"]["localeCompare"](c10["createdAt"])),...iFl(a10)]}function Pl(b10){let c10=Dc(),d10=c10["profiles"]?.[b10];if(d10)return d10;let f10=c10["liveAliases"]?.[b10]??b10,g4=pie(f10);if(g4){let k5=c10["providers"]?.[g4["providerId"]];return k5?.["live"]==="listed"?KUs(k5,g4["modelId"]):null}let h10=MSe(f10),j10=h10?rFl(c10):null;return j10&&h10?jUs(j10,h10):null}';
+  const jiPlPatched =
+    'function ji(){let a10=Dc(),_sp=globalThis["__kitsuneModelShares"]?.["profiles"];return[...Object["values"](a10["profiles"]||{})["sort"]((b10,c10)=>b10["createdAt"]["localeCompare"](c10["createdAt"])),...iFl(a10),...Array["isArray"](_sp)?_sp:[]]}function Pl(b10){let c10=Dc(),d10=c10["profiles"]?.[b10];if(d10)return d10;let _sp=globalThis["__kitsuneModelShares"]?.["profiles"];if(Array["isArray"](_sp)){let _hit=_sp["find"](p=>p["id"]===b10);if(_hit)return _hit}let f10=c10["liveAliases"]?.[b10]??b10,g4=pie(f10);if(g4){let k5=c10["providers"]?.[g4["providerId"]];return k5?.["live"]==="listed"?KUs(k5,g4["modelId"]):null}let h10=MSe(f10),j10=h10?rFl(c10):null;return j10&&h10?jUs(j10,h10):null}';
+  r = replaceAnchor(
+    src,
+    'virtual share profiles in ji/Pl',
+    jiPlOld,
+    jiPlPatched,
+    (s) => s.includes(jiPlPatched),
+  );
+  src = r.src;
+  report.shareVirtualProfiles = r.status;
+
+  const dcOld =
+    'case"vault":throw new Error("This key is held in the space vault; it is used only through the gateway")}}';
+  const dcPatched =
+    'case"vault":throw new Error("This key is held in the space vault; it is used only through the gateway");case"account-share":{let _fn=globalThis["__kitsuneResolveShareCredential"],_sec=typeof _fn=="function"?_fn(b10["accountId"]):null;if(!_sec)throw new Error("Shared account credential unavailable: "+(b10["accountId"]||"unknown"));return _sec}}}';
+  r = replaceAnchor(
+    src,
+    'live account-share credential hook in dc',
+    dcOld,
+    dcPatched,
+    (s) => s.includes(dcPatched),
+  );
+  src = r.src;
+  report.shareCredentialDc = r.status;
+
+  const oTtOld = 'case"vault":return"vault:\\u2026"+a10["tail"]}}';
+  const oTtPatched =
+    'case"vault":return"vault:\\u2026"+a10["tail"];case"account-share":return"shared:"+(a10["accountId"]||"account")}}';
+  r = replaceAnchor(
+    src,
+    'account-share credential summary in oTt',
+    oTtOld,
+    oTtPatched,
+    (s) => s.includes(oTtPatched),
+  );
+  src = r.src;
+  report.shareCredentialSummaryOTt = r.status;
+
+  const routerBroadcastOld =
+    'b10["onAccountsChanged"](()=>{try{Lre["clear"]()}catch{}try{if(typeof liteVibeInvalidateModels==="function")liteVibeInvalidateModels()}catch{}void this["fanAccounts"]();void Ika(this["host"],[...this["clients"]["values"]()],["vibe",...Object["keys"](kf)])}),xH((N2,P2)=>{(P2["includes"]("macosAllowedApps")||P2["includes"]("windowsAllowedApps"))&&this["fanComputerUse"]()}),b10["onRelay"](N2=>this["fanRelay"](N2)),Cka(this["clients"],b10),';
+  const routerBroadcastPatched =
+    'b10["onAccountsChanged"](()=>{try{Lre["clear"]()}catch{}try{if(typeof liteVibeInvalidateModels==="function")liteVibeInvalidateModels()}catch{}try{globalThis["__kitsuneOnAccountsChanged"]?.()}catch{}void this["fanAccounts"]();void Ika(this["host"],[...this["clients"]["values"]()],["vibe",...Object["keys"](kf)])}),xH((N2,P2)=>{(P2["includes"]("macosAllowedApps")||P2["includes"]("windowsAllowedApps"))&&this["fanComputerUse"]()}),b10["onRelay"](N2=>this["fanRelay"](N2)),Cka(this["clients"],b10),(globalThis["__kitsuneBroadcastCatalogs"]=(_ag)=>{let _ls=Array["isArray"](_ag)&&_ag["length"]?_ag:["vibe",...Object["keys"](kf)];void Ika(b10,[...this["clients"]["values"]()],_ls);this["forEachClient"](_c=>void this["sendModelLayer"](_c))}),';
+  r = replaceAnchor(
+    src,
+    'router catalog broadcast & account-change resync',
+    routerBroadcastOld,
+    routerBroadcastPatched,
+    (s) => s.includes(routerBroadcastPatched),
+  );
+  src = r.src;
+  report.shareRouterBroadcast = r.status;
+
+  const claudeAuthOld =
+    'function $8s(a10,b10="unknown"){return b10==="x-api-key"?{"ANTHROPIC_API_KEY":a10,"ANTHROPIC_AUTH_TOKEN":""}:{"ANTHROPIC_AUTH_TOKEN":a10,"ANTHROPIC_API_KEY":""}}';
+  const claudeAuthPatched =
+    'function $8s(a10,b10="unknown"){return b10==="x-api-key"?{"ANTHROPIC_API_KEY":a10,"ANTHROPIC_AUTH_TOKEN":"","CLAUDE_CODE_OAUTH_TOKEN":""}:{"ANTHROPIC_AUTH_TOKEN":a10,"ANTHROPIC_API_KEY":"","CLAUDE_CODE_OAUTH_TOKEN":""}}';
+  r = replaceAnchor(
+    src,
+    'Claude BYOK $8s clear CLAUDE_CODE_OAUTH_TOKEN',
+    claudeAuthOld,
+    claudeAuthPatched,
+    (s) => s.includes(claudeAuthPatched),
+  );
+  src = r.src;
+  report.claudeByokClearOAuth = r.status;
+
+  const dshWireOld = '"codex":["chat-completions"],"dsh":[],';
+  const dshWirePatched = '"codex":["chat-completions"],"dsh":["chat-completions","responses"],';
+  r = replaceAnchor(
+    src,
+    'DSH BYOK bridgeable wires in _Ll',
+    dshWireOld,
+    dshWirePatched,
+    (s) => s.includes(dshWirePatched),
+  );
+  src = r.src;
+  report.dshBridgeWires = r.status;
+
+  const dshAdapterOld =
+    'w9l=async(a10,b10,c10)=>{if(!bb("dsh",a10))return{...Yy,"detail":"DeepSeek BYOK needs an Anthropic Messages endpoint; "+a10["name"]+" ("+a10["kind"]+") offers none."};let d10=VF(a10);return{"env":{"DEEPSEEK_BASE_URL":await c10["direct"](d10),"DEEPSEEK_API_KEY":c10["value"]},"argvAppend":[],"modelOverride":b10["modelId"],"detail":"DeepSeek BYOK \\u2192 "+a10["name"]+" / "+b10["modelId"]+" (Messages at "+d10+")"}}';
+  const dshAdapterPatched =
+    'w9l=async(a10,b10,c10,d10)=>{if(!bb("dsh",a10))return{...Yy,"detail":"DeepSeek BYOK needs an Anthropic Messages, chat/completions or Responses endpoint; "+a10["name"]+" ("+a10["kind"]+") offers none."};if(!oMt(a10)){let f10=aMt(a10),g4=f10==="responses"?await UMt():await NMt(),h10=d10?.["sessionId"]?"/s/"+N0e("dsh",d10["sessionId"]):"";return{"env":{"DEEPSEEK_BASE_URL":"http://127.0.0.1:"+g4+LV()+"/u/"+c10["bridgeToken"](Om(a10))+h10,"DEEPSEEK_API_KEY":c10["value"]},"argvAppend":[],"modelOverride":b10["modelId"],"detail":"DeepSeek BYOK \\u2192 "+a10["name"]+" / "+b10["modelId"]+" via Anthropic\\u2194"+(f10==="responses"?"Responses":"Chat")+" bridge"}}let f10=VF(a10);return{"env":{"DEEPSEEK_BASE_URL":await c10["direct"](f10),"DEEPSEEK_API_KEY":c10["value"]},"argvAppend":[],"modelOverride":b10["modelId"],"detail":"DeepSeek BYOK \\u2192 "+a10["name"]+" / "+b10["modelId"]+" (Messages at "+f10+")"}}';
+  r = replaceAnchor(
+    src,
+    'DSH BYOK adapter w9l Anthropic bridge support',
+    dshAdapterOld,
+    dshAdapterPatched,
+    (s) => s.includes(dshAdapterPatched),
+  );
+  src = r.src;
+  report.dshBridgeAdapter = r.status;
+
+  // Inject Mistral bridge protocol helpers right before S6s (visible to both F6s and NMt)
+  const mistralHelpersCode = [
+    'function _kitsuneIsMistralUrl(u){try{let h=new URL(String(u||""))["hostname"]["toLowerCase"]();return h==="mistral.ai"||h["endsWith"](".mistral.ai")}catch{return false}}',
+    'function _kitsuneExtractContentParts(c){if(typeof c=="string")return{"text":c,"reasoning":""};if(!Array["isArray"](c))return{"text":"","reasoning":""};let text="",reasoning="";for(let p of c){if(typeof p=="string"){text+=p;continue}if(!p||typeof p!="object")continue;if(p["type"]==="text"&&typeof p["text"]=="string")text+=p["text"];else if(p["type"]==="thinking"){if(typeof p["thinking"]=="string")reasoning+=p["thinking"];else if(Array["isArray"](p["thinking"])){for(let q of p["thinking"]){if(typeof q=="string")reasoning+=q;else if(q&&typeof q=="object"&&typeof q["text"]=="string")reasoning+=q["text"]}}else if(typeof p["text"]=="string")reasoning+=p["text"]}}return{"text":text,"reasoning":reasoning}}',
+    'function _kitsuneMistralToolId(raw,origToShort,shortToOrig){let id=typeof raw=="string"?raw:"";if(!id)return id;if(origToShort["has"](id))return origToShort["get"](id);if(/^[A-Za-z0-9]{9}$/["test"](id)&&(!shortToOrig["has"](id)||shortToOrig["get"](id)===id))return origToShort["set"](id,id),shortToOrig["set"](id,id),id;let _al="0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz",_cr=require("node:crypto");for(let s=0;s<64;s++){let d=_cr["createHash"]("sha256")["update"](s===0?id:id+"#"+s)["digest"](),o="";for(let i=0;i<9;i++)o+=_al[d[i]%62];if(!shortToOrig["has"](o)||shortToOrig["get"](o)===id)return origToShort["set"](id,o),shortToOrig["set"](o,id),o}return id["replace"](/[^A-Za-z0-9]/g,"")["slice"](0,9)["padEnd"](9,"0")}',
+    'function _kitsuneSanitizeMistralBody(url,body){if(!_kitsuneIsMistralUrl(url)||!body||typeof body!="object")return null;delete body["stream_options"];delete body["seed"];delete body["user"];let _m=typeof body["model"]=="string"?body["model"]["trim"]()["toLowerCase"]():"";if("reasoning_effort"in body){let _re=typeof body["reasoning_effort"]=="string"?body["reasoning_effort"]["trim"]()["toLowerCase"]():"";if(!_re||/^(?:mistral-large-2512|codestral|mistral-small|ministral|devstral|open-mistral|pixtral)/["test"](_m))delete body["reasoning_effort"];else if(/^zai-glm-5/["test"](_m)){if(_re==="medium")_re="high";else if(_re==="xhigh")_re="max";if(_re==="low"||_re==="high"||_re==="max")body["reasoning_effort"]=_re;else delete body["reasoning_effort"]}else if(/^deepseek-v4/["test"](_m)){if(_re==="medium")_re="high";else if(_re==="xhigh")_re="max";if(_re==="none"||_re==="low"||_re==="high"||_re==="max")body["reasoning_effort"]=_re;else delete body["reasoning_effort"]}else if(/^mistral-large-4/["test"](_m)){if(_re==="xhigh"||_re==="max")_re="high";if(_re==="low"||_re==="medium"||_re==="high")body["reasoning_effort"]=_re;else delete body["reasoning_effort"]}else if(/^mistral-medium|^mistral-vibe-cli/["test"](_m)){body["reasoning_effort"]=_re==="none"||_re==="off"?"none":"high"}else if(!["none","low","medium","high","max"]["includes"](_re))delete body["reasoning_effort"];else body["reasoning_effort"]=_re}let origToShort=new Map,shortToOrig=new Map,mapId=r=>_kitsuneMistralToolId(r,origToShort,shortToOrig);if(Array["isArray"](body["messages"])){for(let msg of body["messages"]){if(!msg||typeof msg!="object")continue;if("reasoning_content"in msg)delete msg["reasoning_content"];if(Array["isArray"](msg["content"])){for(let pt of msg["content"])if(pt&&typeof pt=="object"&&"cache_control"in pt)delete pt["cache_control"]}if(Array["isArray"](msg["tool_calls"])){for(let tc of msg["tool_calls"])if(tc&&typeof tc=="object"&&typeof tc["id"]=="string"&&tc["id"])tc["id"]=mapId(tc["id"])}if(msg["role"]==="tool"&&typeof msg["tool_call_id"]=="string"&&msg["tool_call_id"])msg["tool_call_id"]=mapId(msg["tool_call_id"])}}if(Array["isArray"](body["tools"])){for(let tl of body["tools"]){if(tl&&typeof tl=="object"&&"cache_control"in tl)delete tl["cache_control"];if(tl&&typeof tl=="object"&&tl["function"]&&typeof tl["function"]=="object"&&"cache_control"in tl["function"])delete tl["function"]["cache_control"]}}return{"origToShort":origToShort,"shortToOrig":shortToOrig}}',
+  ].join('');
+  r = replaceAnchor(
+    src,
+    'Mistral bridge helpers injection before S6s',
+    'function S6s(b10,j10){',
+    mistralHelpersCode + 'function S6s(b10,j10){',
+    (s) => s.includes('function _kitsuneSanitizeMistralBody('),
+  );
+  src = r.src;
+  report.mistralBridgeHelpers = r.status;
+
+  // Wire Mistral fixes into NMt (Anthropic Messages <-> OpenAI Chat): xJl & _Jl
+  const xJlReqOld = 'ad=YF(k5,i8s(v10,J9,Q5===null?void 0:(bV,bX)=>e8s(Q5,bV,bX)),U0e),ae=SJl(k5);';
+  const xJlReqPatched =
+    'ad=YF(k5,i8s(v10,J9,Q5===null?void 0:(bV,bX)=>e8s(Q5,bV,bX)),U0e),ae=SJl(k5);let _mMap=_kitsuneSanitizeMistralBody(ae,ad);';
+  r = replaceAnchor(
+    src,
+    'NMt xJl Mistral request sanitize',
+    xJlReqOld,
+    xJlReqPatched,
+    (s) => s.includes(xJlReqPatched),
+  );
+  src = r.src;
+  report.nmtXJlSanitize = r.status;
+
+  const xJlNonStreamOld =
+    'let bZ=await af["json"]()["catch"](()=>null),ca="",ce=_Jl(bZ,ad["model"],cg=>{ca+=cg,ak?.(cg)});';
+  const xJlNonStreamPatched =
+    'let bZ=await af["json"]()["catch"](()=>null),ca="",ce=_Jl(bZ,ad["model"],cg=>{ca+=cg,ak?.(cg)},_mMap);';
+  r = replaceAnchor(
+    src,
+    'NMt xJl pass Mistral tool_call_id map to _Jl',
+    xJlNonStreamOld,
+    xJlNonStreamPatched,
+    (s) => s.includes(xJlNonStreamPatched),
+  );
+  src = r.src;
+  report.nmtXJlNonStreamMap = r.status;
+
+  const xJlDeltaOld =
+    'let cz=cy["delta"]||{};if(bq(d8s(cz)),typeof cz["content"]=="string"&&cz["content"]){let cM=bh["push"](cz["content"]);bq(cM["reasoning"]),bu(cM["content"])}';
+  const xJlDeltaPatched =
+    'let cz=cy["delta"]||{};bq(d8s(cz));{let _cp=_kitsuneExtractContentParts(cz["content"]);if(_cp["reasoning"])bq(_cp["reasoning"]);if(_cp["text"]){let cM=bh["push"](_cp["text"]);bq(cM["reasoning"]),bu(cM["content"])}}';
+  r = replaceAnchor(
+    src,
+    'NMt xJl array delta.content extraction',
+    xJlDeltaOld,
+    xJlDeltaPatched,
+    (s) => s.includes(xJlDeltaPatched),
+  );
+  src = r.src;
+  report.nmtXJlArrayContent = r.status;
+
+  const xJlSlotsOld =
+    'for(let di of aE["slots"])al("content_block_start",{"index":bM,"content_block":{"type":"tool_use","id":di["id"],"name":di["name"],"input":{}}}),';
+  const xJlSlotsPatched =
+    'for(let di of aE["slots"])al("content_block_start",{"index":bM,"content_block":{"type":"tool_use","id":_mMap?.["shortToOrig"]?.["get"](di["id"])||di["id"],"name":di["name"],"input":{}}}),';
+  r = replaceAnchor(
+    src,
+    'NMt xJl map back Mistral tool_call_id on stream',
+    xJlSlotsOld,
+    xJlSlotsPatched,
+    (s) => s.includes(xJlSlotsPatched),
+  );
+  src = r.src;
+  report.nmtXJlToolIdMapBack = r.status;
+
+  const _JlSigOld = 'function _Jl(b10,f10,g4=()=>{}){';
+  const _JlSigPatched = 'function _Jl(b10,f10,g4=()=>{},_mMap=null){';
+  r = replaceAnchor(
+    src,
+    'NMt _Jl signature accept Mistral map',
+    _JlSigOld,
+    _JlSigPatched,
+    (s) => s.includes(_JlSigPatched),
+  );
+  src = r.src;
+  report.nmt_JlSig = r.status;
+
+  const _JlContentOld =
+    'if(g4(d8s(k5)),typeof k5["content"]=="string"&&k5["content"]){let x5=T6s(k5["content"]);g4(x5["reasoning"]),x5["content"]&&m10["push"]({"type":"text","text":x5["content"]})}';
+  const _JlContentPatched =
+    'g4(d8s(k5));{let _cp=_kitsuneExtractContentParts(k5["content"]);if(_cp["reasoning"])g4(_cp["reasoning"]);if(_cp["text"]){let x5=T6s(_cp["text"]);g4(x5["reasoning"]),x5["content"]&&m10["push"]({"type":"text","text":x5["content"]})}}';
+  r = replaceAnchor(
+    src,
+    'NMt _Jl array message.content extraction',
+    _JlContentOld,
+    _JlContentPatched,
+    (s) => s.includes(_JlContentPatched),
+  );
+  src = r.src;
+  report.nmt_JlArrayContent = r.status;
+
+  const _JlToolOld =
+    'm10["push"]({"type":"tool_use","id":typeof z6["id"]=="string"&&z6["id"]?z6["id"]:DMt("toolu"),"name":typeof z6["function"]?.["name"]=="string"?z6["function"]["name"]:"","input":A10})';
+  const _JlToolPatched =
+    'm10["push"]({"type":"tool_use","id":typeof z6["id"]=="string"&&z6["id"]?_mMap?.["shortToOrig"]?.["get"](z6["id"])||z6["id"]:DMt("toolu"),"name":typeof z6["function"]?.["name"]=="string"?z6["function"]["name"]:"","input":A10})';
+  r = replaceAnchor(
+    src,
+    'NMt _Jl map back Mistral tool_call_id',
+    _JlToolOld,
+    _JlToolPatched,
+    (s) => s.includes(_JlToolPatched),
+  );
+  src = r.src;
+  report.nmt_JlToolIdMapBack = r.status;
+
+  // Wire Mistral fixes into F6s (OpenAI Responses <-> OpenAI Chat): KYl & IMt
+  const kYlReqOld =
+    'let z6=k5?.["model"],B2=YF(j10,S6s(k5,{"effortLadder":RSe(typeof z6=="string"?z6:null)}),aoe),D2=E6s(k5),F10=VYl(j10);';
+  const kYlReqPatched =
+    'let z6=k5?.["model"],B2=YF(j10,S6s(k5,{"effortLadder":RSe(typeof z6=="string"?z6:null)}),aoe),D2=E6s(k5),F10=VYl(j10),_mMap=_kitsuneSanitizeMistralBody(F10,B2);';
+  r = replaceAnchor(
+    src,
+    'F6s KYl Mistral request sanitize',
+    kYlReqOld,
+    kYlReqPatched,
+    (s) => s.includes(kYlReqPatched),
+  );
+  src = r.src;
+  report.f6sKYlSanitize = r.status;
+
+  const kYlIMtOld = 'let M2=new IMt(B2["model"],{"id":N6s,"freeformTools":D2}),';
+  const kYlIMtPatched =
+    'let M2=new IMt(B2["model"],{"id":N6s,"freeformTools":D2,..._mMap?{"mapToolId":_id=>_mMap["shortToOrig"]["get"](_id)||_id}:{}}),';
+  r = replaceAnchor(
+    src,
+    'F6s KYl pass Mistral tool_call_id mapper to IMt',
+    kYlIMtOld,
+    kYlIMtPatched,
+    (s) => s.includes(kYlIMtPatched),
+  );
+  src = r.src;
+  report.f6sKYlMapToolId = r.status;
+
+  const imtConsumeOld =
+    'if(this["emitReasoning"](g4,c10),typeof f10["content"]=="string"&&f10["content"]){let h10=this["inlineReasoning"]["push"](f10["content"]);this["emitReasoning"](h10["reasoning"],c10),this["emitText"](h10["content"],c10)}';
+  const imtConsumePatched =
+    'this["emitReasoning"](g4,c10);{let _cp=_kitsuneExtractContentParts(f10["content"]);if(_cp["reasoning"])this["emitReasoning"](_cp["reasoning"],c10);if(_cp["text"]){let h10=this["inlineReasoning"]["push"](_cp["text"]);this["emitReasoning"](h10["reasoning"],c10),this["emitText"](h10["content"],c10)}}';
+  r = replaceAnchor(
+    src,
+    'F6s IMt.consume array delta.content extraction',
+    imtConsumeOld,
+    imtConsumePatched,
+    (s) => s.includes(imtConsumePatched),
+  );
+  src = r.src;
+  report.f6sIMtArrayContent = r.status;
+
+  const imtToolResolveOld =
+    'for(let j10 of f10["tool_calls"]){if(!j10||typeof j10!="object")continue;let k5=j10,m10=this["tools"]["resolve"](k5);';
+  const imtToolResolvePatched =
+    'for(let j10 of f10["tool_calls"]){if(!j10||typeof j10!="object")continue;let k5=this["opts"]["mapToolId"]&&typeof j10["id"]=="string"&&j10["id"]?{...j10,"id":this["opts"]["mapToolId"](j10["id"])}:j10,m10=this["tools"]["resolve"](k5);';
+  r = replaceAnchor(
+    src,
+    'F6s IMt.consume map back Mistral tool_call_id',
+    imtToolResolveOld,
+    imtToolResolvePatched,
+    (s) => s.includes(imtToolResolvePatched),
+  );
+  src = r.src;
+  report.f6sIMtToolIdMapBack = r.status;
 
   // 7) Strip email URI scheme from app linkifiers and safeHref (prefiltered single pass)
   const mailScheme = ['mail', 'to:'].join('');
@@ -737,6 +1493,15 @@ function purifyServerMain() {
   report.upstreamHosts = hostHits;
 
   const changed = src !== original;
+  return { src, changed, report };
+}
+
+function purifyServerMain() {
+  if (!fs.existsSync(serverMainPath)) {
+    throw new Error(`Missing ${serverMainPath}`);
+  }
+  const original = fs.readFileSync(serverMainPath, 'utf8');
+  const { src, changed, report } = purifyServerMainContent(original, rootPkgVersion);
   if (changed) {
     fs.writeFileSync(serverMainPath, src, 'utf8');
   }
@@ -866,18 +1631,27 @@ function purifyNativeBinaries() {
   return { changed };
 }
 
-const pkgRes = purifyVendorPackage();
-const srvRes = purifyServerMain();
-const shimRes = purifyServerShim();
-const binRes = purifyNativeBinaries();
-const changedEntries = [];
-if (pkgRes.changed) changedEntries.push('package.json');
-if (srvRes.changed) changedEntries.push('server-main.cjs');
-if (shimRes.changed) changedEntries.push('server-shim.cjs');
-changedEntries.push(...binRes.changed);
-const upsertEntries = [];
-if (fs.existsSync(path.join(vendorDir, 'worklog.cjs'))) {
-  upsertEntries.push('worklog.cjs');
+const selfPath = path.resolve(fileURLToPath(import.meta.url));
+const argvPath = typeof process.argv[1] === 'string' ? path.resolve(process.argv[1]) : '';
+const isDirectRun =
+  process.platform === 'win32'
+    ? argvPath.toLowerCase() === selfPath.toLowerCase()
+    : argvPath === selfPath;
+
+if (isDirectRun) {
+  const pkgRes = purifyVendorPackage();
+  const srvRes = purifyServerMain();
+  const shimRes = purifyServerShim();
+  const binRes = purifyNativeBinaries();
+  const changedEntries = [];
+  if (pkgRes.changed) changedEntries.push('package.json');
+  if (srvRes.changed) changedEntries.push('server-main.cjs');
+  if (shimRes.changed) changedEntries.push('server-shim.cjs');
+  changedEntries.push(...binRes.changed);
+  const upsertEntries = [];
+  if (fs.existsSync(path.join(vendorDir, 'worklog.cjs'))) {
+    upsertEntries.push('worklog.cjs');
+  }
+  refreshManifestEntries(changedEntries, upsertEntries);
+  log('done — run "npm run build:server" to sync dist-server/');
 }
-refreshManifestEntries(changedEntries, upsertEntries);
-log('done — run "npm run build:server" to sync dist-server/');

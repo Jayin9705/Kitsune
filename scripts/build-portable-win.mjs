@@ -1,6 +1,8 @@
 // Packages a standalone Windows x64 portable distribution into:
 //   release/Kitsune-win-x64-portable/Kitsune.exe
 //   release/Kitsune-v<version>-win-x64-portable.zip
+//   release/Kitsune-v<version>-app-update.zip
+//   release/update-manifest.json
 //
 // Layout inside release/Kitsune-win-x64-portable/:
 //   Kitsune.exe                     Electron runtime renamed from electron.exe, with Kitsune icon & PE metadata
@@ -38,7 +40,37 @@ const stageDir = path.join(releaseDir, stageName);
 const appDir = path.join(stageDir, 'resources', 'app');
 const zipName = `Kitsune-v${version}-win-x64-portable.zip`;
 const zipPath = path.join(releaseDir, zipName);
+const appUpdateZipName = `Kitsune-v${version}-app-update.zip`;
+const appUpdateZipPath = path.join(releaseDir, appUpdateZipName);
+const updateManifestName = 'update-manifest.json';
+const updateManifestPath = path.join(releaseDir, updateManifestName);
 const skipZip = process.env.KITSUNE_PORTABLE_SKIP_ZIP === '1';
+const ignoreSizeBudget = process.env.KITSUNE_IGNORE_SIZE_BUDGET === '1';
+
+// Keep only the Chromium UI locale packs that Kitsune actually uses (+ en-US fallback).
+// Dropping the remaining ~50 unused language packs trims ~45 MB uncompressed (~11.4 MB zipped).
+const KEEP_ELECTRON_LOCALES = new Set([
+  'en-us.pak',
+  'en-gb.pak',
+  'zh-cn.pak',
+  'zh-tw.pak',
+  'ja.pak',
+]);
+
+// WebGPU D3D12 HLSL compiler (24.6 MB uncompressed / ~9.7 MB zipped): neither statically
+// nor delay-imported by Electron; Kitsune uses DOM/Canvas2D/WebGL2, not WebGPU.
+const SKIP_ELECTRON_RUNTIME_FILES = new Set([
+  'resources/default_app.asar',
+  'dxcompiler.dll',
+  'dxil.dll',
+]);
+
+// Regression budgets so future releases never silently bloat by tens of MB.
+const SIZE_BUDGET_BYTES = {
+  appUncompressed: 75 * 1024 * 1024,
+  appUpdateZip: 28 * 1024 * 1024,
+  portableZip: 160 * 1024 * 1024,
+};
 
 const electronDistDir = path.join(root, 'node_modules', 'electron', 'dist');
 const assetsDir = path.join(root, 'assets');
@@ -56,6 +88,25 @@ function sha256File(filePath) {
   const hash = crypto.createHash('sha256');
   hash.update(fs.readFileSync(filePath));
   return hash.digest('hex');
+}
+
+function resolveElectronVersion() {
+  const electronPkgPath = path.join(root, 'node_modules', 'electron', 'package.json');
+  if (fs.existsSync(electronPkgPath)) {
+    try {
+      const electronPkg = JSON.parse(fs.readFileSync(electronPkgPath, 'utf8'));
+      const ver = String(electronPkg.version || '').trim();
+      if (ver) return ver;
+    } catch {
+      /* fall back to root package.json */
+    }
+  }
+  const raw = String(pkg.devDependencies?.electron || pkg.dependencies?.electron || '').trim();
+  const cleaned = raw.replace(/^[~^=v]+/, '').trim();
+  if (!cleaned) {
+    fail('cannot determine Electron version from node_modules/electron/package.json or package.json');
+  }
+  return cleaned;
 }
 
 function fmtBytes(bytes) {
@@ -492,13 +543,46 @@ async function main() {
   fs.mkdirSync(releaseDir, { recursive: true });
   cleanStageDir(stageDir);
   fs.rmSync(zipPath, { force: true });
+  fs.rmSync(appUpdateZipPath, { force: true });
+  fs.rmSync(updateManifestPath, { force: true });
   fs.mkdirSync(stageDir, { recursive: true });
 
-  // 1. Copy Electron Windows runtime (excluding resources/default_app.asar), rename electron.exe -> Kitsune.exe,
+  // 1. Copy Electron Windows runtime (excluding resources/default_app.asar, unused Chromium locales,
+  //    and optional WebGPU dxcompiler.dll), rename electron.exe -> Kitsune.exe,
   //    and embed the Kitsune icon + clean PE version metadata.
-  const runtimeStats = copyTree(electronDistDir, stageDir, (rel) => {
+  let skippedLocaleFiles = 0;
+  let skippedLocaleBytes = 0;
+  let skippedOptionalFiles = 0;
+  let skippedOptionalBytes = 0;
+  const runtimeStats = copyTree(electronDistDir, stageDir, (rel, fullPath) => {
     const lower = rel.toLowerCase();
-    if (lower === 'resources/default_app.asar') return false;
+    if (SKIP_ELECTRON_RUNTIME_FILES.has(lower)) {
+      try {
+        const st = fs.lstatSync(fullPath);
+        if (st.isFile()) {
+          skippedOptionalFiles += 1;
+          skippedOptionalBytes += st.size;
+        }
+      } catch {
+        /* ignore stat errors */
+      }
+      return false;
+    }
+    if (lower.startsWith('locales/') && lower.endsWith('.pak')) {
+      const base = path.posix.basename(lower);
+      if (!KEEP_ELECTRON_LOCALES.has(base)) {
+        try {
+          const st = fs.lstatSync(fullPath);
+          if (st.isFile()) {
+            skippedLocaleFiles += 1;
+            skippedLocaleBytes += st.size;
+          }
+        } catch {
+          /* ignore stat errors */
+        }
+        return false;
+      }
+    }
     return true;
   });
   const kitsuneExePath = path.join(stageDir, 'Kitsune.exe');
@@ -511,7 +595,11 @@ async function main() {
     fs.renameSync(electronLicense, path.join(stageDir, 'LICENSE.electron.txt'));
   }
   fs.copyFileSync(path.join(root, 'LICENSE'), path.join(stageDir, 'LICENSE'));
-  console.log(`[build-portable] staged Electron runtime (${runtimeStats.files} files, ${fmtBytes(runtimeStats.bytes)})`);
+  console.log(
+    `[build-portable] staged Electron runtime (${runtimeStats.files} files, ${fmtBytes(runtimeStats.bytes)}; ` +
+      `trimmed ${skippedLocaleFiles} unused locales / ${fmtBytes(skippedLocaleBytes)} and ` +
+      `${skippedOptionalFiles} optional runtime files / ${fmtBytes(skippedOptionalBytes)})`,
+  );
 
   // 2. Stage minimal resources/app/ payload.
   fs.mkdirSync(appDir, { recursive: true });
@@ -566,13 +654,24 @@ async function main() {
     }
   }
 
-  // 3. Hygiene verification before archiving.
+  // 3. Hygiene verification & size breakdown before archiving.
   const stageTotals = verifyStageClean(stageDir);
+  const appUncompressedBytes =
+    assetsStats.bytes + distStats.bytes + electronAppStats.bytes + vendorStats.bytes;
   console.log(
-    `[build-portable] verified clean stage: ${stageTotals.totalFiles} files, ${fmtBytes(stageTotals.totalBytes)} uncompressed`,
+    `[build-portable] verified clean stage: ${stageTotals.totalFiles} files, ${fmtBytes(stageTotals.totalBytes)} uncompressed ` +
+      `(Electron runtime: ${fmtBytes(runtimeStats.bytes)}, resources/app: ${fmtBytes(appUncompressedBytes)})`,
   );
+  if (!ignoreSizeBudget && appUncompressedBytes > SIZE_BUDGET_BYTES.appUncompressed) {
+    fail(
+      `resources/app uncompressed size ${fmtBytes(appUncompressedBytes)} exceeds budget ${fmtBytes(SIZE_BUDGET_BYTES.appUncompressed)} ` +
+        `(set KITSUNE_IGNORE_SIZE_BUDGET=1 to bypass intentionally).`,
+    );
+  }
 
-  // 4. Compress to release/Kitsune-v<version>-win-x64-portable.zip.
+  // 4. Compress release/Kitsune-v<version>-win-x64-portable.zip,
+  //    release/Kitsune-v<version>-app-update.zip (resources/app only, zip root `app/...`),
+  //    and write release/update-manifest.json.
   if (skipZip) {
     const elapsedSec = ((Date.now() - t0) / 1000).toFixed(1);
     console.log(`[build-portable] staged directory ready (zip skipped): ${stageDir}`);
@@ -584,10 +683,55 @@ async function main() {
 
   const zipStat = fs.statSync(zipPath);
   const zipHash = sha256File(zipPath);
+
+  console.log(`[build-portable] compressing ${appUpdateZipName} ...`);
+  compressPortableZip(appDir, appUpdateZipPath);
+
+  const appZipStat = fs.statSync(appUpdateZipPath);
+  const appZipHash = sha256File(appUpdateZipPath);
+
+  if (!ignoreSizeBudget) {
+    if (appZipStat.size > SIZE_BUDGET_BYTES.appUpdateZip) {
+      fail(
+        `${appUpdateZipName} (${fmtBytes(appZipStat.size)}) exceeds size budget ${fmtBytes(SIZE_BUDGET_BYTES.appUpdateZip)} ` +
+          `(set KITSUNE_IGNORE_SIZE_BUDGET=1 to bypass intentionally).`,
+      );
+    }
+    if (zipStat.size > SIZE_BUDGET_BYTES.portableZip) {
+      fail(
+        `${zipName} (${fmtBytes(zipStat.size)}) exceeds size budget ${fmtBytes(SIZE_BUDGET_BYTES.portableZip)} ` +
+          `(set KITSUNE_IGNORE_SIZE_BUDGET=1 to bypass intentionally).`,
+      );
+    }
+  }
+
+  const electronVersion = resolveElectronVersion();
+  const updateManifest = {
+    schemaVersion: 1,
+    version,
+    electronVersion,
+    publishedAt: new Date().toISOString(),
+    portableZip: {
+      name: zipName,
+      size: zipStat.size,
+      sha256: zipHash,
+    },
+    appUpdate: {
+      name: appUpdateZipName,
+      size: appZipStat.size,
+      sha256: appZipHash,
+    },
+  };
+  fs.writeFileSync(updateManifestPath, JSON.stringify(updateManifest, null, 2) + '\n', 'utf8');
+
   const elapsedSec = ((Date.now() - t0) / 1000).toFixed(1);
   console.log(`[build-portable] ready: ${zipPath}`);
   console.log(`[build-portable] size: ${fmtBytes(zipStat.size)} (${zipStat.size} bytes)`);
   console.log(`[build-portable] sha256: ${zipHash}`);
+  console.log(`[build-portable] app-update: ${appUpdateZipPath}`);
+  console.log(`[build-portable] app-update size: ${fmtBytes(appZipStat.size)} (${appZipStat.size} bytes)`);
+  console.log(`[build-portable] app-update sha256: ${appZipHash}`);
+  console.log(`[build-portable] manifest: ${updateManifestPath} (electron ${electronVersion})`);
   console.log(`[build-portable] completed in ${elapsedSec}s`);
 }
 

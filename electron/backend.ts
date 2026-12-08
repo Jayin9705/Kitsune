@@ -26,6 +26,8 @@ import type { ServerInfo } from '../shared/types';
 export interface BackendOpcodes {
   /** Extra env for the backend child. */
   extraEnv?: Record<string, string>;
+  /** Dynamic extra env evaluated on every backend spawn (e.g. ShellBridge endpoint). */
+  getExtraEnv?: () => Record<string, string>;
   /** Called for every stdout/stderr line. */
   onLog?: (line: string, stream: 'out' | 'err') => void;
 }
@@ -328,6 +330,7 @@ export class Backend extends EventEmitter {
         JAY_INSTANCE_KEY: 'kitsune-rebuilt',
         NO_COLOR: '1',
         ...(this.opts.extraEnv ?? {}),
+        ...(this.opts.getExtraEnv ? this.opts.getExtraEnv() : {}),
       };
 
       const args = [entry, 'serve', '--port', String(port), '--no-open'];
@@ -397,6 +400,14 @@ export class Backend extends EventEmitter {
         if (this.stopping || this.generation !== gen) return;
         // During attempt 0 EADDRINUSE retry, avoid flashing an intermediate error phase.
         if (attempt === 0 && sawAddrInUse && this.info.phase === 'starting') return;
+        // When the backend exits cleanly (code 0) after reaching ready — e.g., user clicked
+        // "Restart Service" in Settings while JAY_SHELL_ENDPOINT is attached — respawn it cleanly.
+        if (code === 0 && !signal && this.info.phase === 'ready') {
+          this.update({ phase: 'restarting', pid: null, token: null, error: undefined });
+          this.scheduleLogFlush(true);
+          void this.restart(port);
+          return;
+        }
         this.update({ phase: 'error', pid: null, token: null, error: bootExitError });
         this.scheduleLogFlush(true);
       });
