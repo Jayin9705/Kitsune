@@ -1168,6 +1168,8 @@ export function createModelShareService(options: ModelShareServiceOptions) {
 
   let disposed = false;
   const sourceModelsCache = new Map<string, { payload: SourceModelsPayload; expiresAt: number }>();
+  let cachedCliRows: { rows: Array<{ id: string; label?: string; installed?: boolean }>; expiresAt: number } | null = null;
+  let cliRowsInflight: Promise<Array<{ id: string; label?: string; installed?: boolean }>> | null = null;
 
   function getAccountsRoot(): string {
     return resolveAccountsRoot(homeDir, options.accountsRoot);
@@ -1442,19 +1444,61 @@ export function createModelShareService(options: ModelShareServiceOptions) {
       });
     }
 
+    const hasInstalledFromCards = [...installedById.values()].some((v) => v.installed);
     if (typeof host?.cliRows === 'function') {
-      try {
-        const rows = await host.cliRows(false);
-        for (const row of rows || []) {
-          if (!row?.id || row.id === 'gui') continue;
-          const prev = installedById.get(row.id);
-          installedById.set(row.id, {
-            installed: Boolean(row.installed ?? prev?.installed),
-            label: row.label?.trim() || prev?.label || getAgentDisplayLabel(row.id, host),
-          });
+      const now = Date.now();
+      let rows: Array<{ id: string; label?: string; installed?: boolean }> | null = null;
+      if (cachedCliRows && now < cachedCliRows.expiresAt) {
+        rows = cachedCliRows.rows;
+      } else {
+        const kickCliRows = () => {
+          if (cliRowsInflight) return cliRowsInflight;
+          const p = Promise.resolve()
+            .then(() => host.cliRows!(false))
+            .then((res) => {
+              const list = Array.isArray(res) ? res : [];
+              cachedCliRows = { rows: list, expiresAt: Date.now() + 60_000 };
+              return list;
+            })
+            .catch(() => [])
+            .finally(() => {
+              if (cliRowsInflight === p) cliRowsInflight = null;
+            });
+          cliRowsInflight = p;
+          return p;
+        };
+        if (hasInstalledFromCards) {
+          // Live server already populated host.agentCards with installed agents — return immediately
+          // (<10 ms) without blocking the event loop on synchronous CLI probes; warm cache in background.
+          const bg = setTimeout(() => {
+            if (!disposed) void kickCliRows();
+          }, 50);
+          bg.unref?.();
+        } else {
+          const p = kickCliRows();
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            rows = await Promise.race([
+              p,
+              new Promise<null>((resolve) => {
+                timer = setTimeout(() => resolve(null), 2500);
+                timer.unref?.();
+              }),
+            ]);
+          } catch {
+            rows = null;
+          } finally {
+            if (timer) clearTimeout(timer);
+          }
         }
-      } catch {
-        // ignore cliRows failure, fall back to agentCards / agents.json
+      }
+      for (const row of rows || []) {
+        if (!row?.id || row.id === 'gui') continue;
+        const prev = installedById.get(row.id);
+        installedById.set(row.id, {
+          installed: Boolean(row.installed ?? prev?.installed),
+          label: row.label?.trim() || prev?.label || getAgentDisplayLabel(row.id, host),
+        });
       }
     }
 

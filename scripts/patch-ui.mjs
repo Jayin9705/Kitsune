@@ -766,6 +766,20 @@ editRendererFile('assets/desktop-app-CxaLn7oG.js', (s, f) => {
     replace: '!1&&Y&&!B&&!Ne&&!Ct&&t.jsx(NY,{',
     already: '!1&&Y&&!B&&!Ne&&!Ct&&t.jsx(NY,{',
   });
+  s = patchOnce(s, f, {
+    label: 'replace legacy models.utility/promptGuess search index with models.share',
+    find: '{id:"models.utility",section:"models",title:{zh:"后台小任务模型",en:"Utility model"},desc:{zh:"挑一个你的模型专门跑轻量后台活：新会话自动起名、重命名推荐、预测下一条输入。",en:"One of your models for light background chores: naming new sessions, suggesting names on rename, guessing your next message."},alias:["utility","小任务","轻量","起名","命名","标题","title","name","rename","重命名","background","后台"],cloudHidden:!0},{id:"models.promptGuess",section:"models",title:{zh:"预测下一条输入",en:"Guess my next message"},desc:{zh:"每轮结束后用你的模型猜你下一句，灰字显示在输入框里，按 Tab 填入。所有智能体都可用。",en:"After each turn, one of your models guesses your next message; it shows greyed in the input and Tab fills it in. For every agent."},alias:["预测","猜","下一句","下一条","补全","自动补全","输入建议","灰字","提示词","tab","ghost text","suggestion","autocomplete","next prompt","prompt suggestion","predict","codex"],cloudHidden:!0}',
+    replace:
+      '{id:"models.share",section:"models",title:{zh:"跨智能体共享模型",en:"Cross-Agent Model Sharing"},desc:{zh:"按账号将已登录模型开放给其他已安装智能体，支持多选智能体与模型并在对话框即选即用。",en:"Share models from signed-in accounts across installed agents with per-agent model selection."},alias:["共享","共享模型","跨智能体","share","vibe","claude","codex","model share"],cloudHidden:!0}',
+    already: '{id:"models.share",section:"models",',
+  });
+  s = patchOnce(s, f, {
+    label: 'replace legacy models.utility/promptGuess ja search map with models.share',
+    find: '"models.utility":{title:"バックグラウンド用モデル",desc:"新規セッションの自動命名、名前変更の候補、次の入力予測など軽量なバックグラウンド処理に使うモデルを選びます。",alias:["ユーティリティ","軽量","バックグラウンド","自動命名","タイトル","名前変更"]},"models.promptGuess":{title:"次の入力を予測",desc:"各ターンの終了後に次のメッセージを予測し、入力欄に薄く表示して Tab で補完します。すべてのエージェントで使えます。",alias:["予測","補完","オートコンプリート","入力候補","ゴーストテキスト","プロンプト候補"]}',
+    replace:
+      '"models.share":{title:"クロスエージェントモデル共有",desc:"アカウントのモデルを他のインストール済みエージェントへ共有します。",alias:["共有","クロスエージェント","share","vibe"]}',
+    already: '"models.share":{title:',
+  });
   return s;
 });
 
@@ -897,10 +911,17 @@ editRendererFile('assets/settings-modal-CejBoFnQ.js', (s, f) => {
 //     2) Persist live CLI install progress/logs in `yr(t)` across Settings modal close/reopen
 //        so background installs keep streaming logs & status seamlessly.
 // ---------------------------------------------------------------------------
-const MODEL_SHARE_LAZY_DECL = [
+const MODEL_SHARE_LAZY_DECL_V1 = [
   '/*kitsune-model-share-v1*/',
   'const kitsuneModelShareCardLazy=u.lazy(()=>import("./kitsune-extras-ui.js").then(m=>({default:m.ModelShareCardAction})));',
   'const kitsuneModelShareHubLazy=u.lazy(()=>import("./kitsune-extras-ui.js").then(m=>({default:m.ModelShareHubAction})));',
+].join('');
+
+const MODEL_SHARE_LAZY_DECL = [
+  '/*kitsune-model-share-v2*/',
+  'const kitsuneModelShareCardLazy=u.lazy(()=>import("./kitsune-extras-ui.js").then(m=>({default:m.ModelShareCardAction})));',
+  'const kitsuneModelShareHubLazy=u.lazy(()=>import("./kitsune-extras-ui.js").then(m=>({default:m.ModelShareHubAction})));',
+  'const kitsuneModelShareSectionLazy=u.lazy(()=>import("./kitsune-extras-ui.js").then(m=>({default:m.ModelShareSection})));',
 ].join('');
 
 const YR_BG_CLI_PERSIST = [
@@ -922,10 +943,26 @@ const YR_BG_CLI_PERSIST = [
 
 editRendererFile('assets/locked-section-Dwrh7pYh.js', (s, f) => {
   s = patchOnce(s, f, {
-    label: 'declare lazy ModelShareCardAction and ModelShareHubAction in locked-section',
-    find: 'function LiteAccountsHub({ client, t, locale, toast, readOnly, onOpenAgent }) {',
+    label: 'declare lazy ModelShare components in locked-section',
+    find: [
+      `${MODEL_SHARE_LAZY_DECL_V1}\nfunction LiteAccountsHub({ client, t, locale, toast, readOnly, onOpenAgent }) {`,
+      'function LiteAccountsHub({ client, t, locale, toast, readOnly, onOpenAgent }) {',
+    ],
     replace: `${MODEL_SHARE_LAZY_DECL}\nfunction LiteAccountsHub({ client, t, locale, toast, readOnly, onOpenAgent }) {`,
-    already: '/*kitsune-model-share-v1*/',
+    already: '/*kitsune-model-share-v2*/',
+  });
+  s = patchOnce(s, f, {
+    label: 'mount ModelShareSection at top of Settings -> Models page (xk)',
+    find: 'd&&e.jsx(Zl,{client:t,locale:n}),e.jsx(ft,{anchor:"models.providers",',
+    replace:
+      'd&&e.jsx(Zl,{client:t,locale:n}),!d&&e.jsx(u.Suspense,{fallback:null,children:e.jsx(kitsuneModelShareSectionLazy,{client:t,locale:n,toast:a})}),e.jsx(ft,{anchor:"models.providers",',
+    already: 'e.jsx(kitsuneModelShareSectionLazy,{client:t,locale:n,toast:a})',
+  });
+  s = patchOnce(s, f, {
+    label: 'remove redundant legacy utility model section (models.utility / Ab) from Settings -> Models',
+    find: '!d&&e.jsx(ft,{anchor:"models.utility",title:x.title,description:x.hint,children:e.jsx(Ab,{client:t,locale:n,profiles:T,providers:M})}),',
+    replace: '/*kitsune-models-utility-removed-v1*/',
+    already: '/*kitsune-models-utility-removed-v1*/',
   });
   s = patchOnce(s, f, {
     label: 'mount ModelShareHubAction in LiteAccountsHub header',

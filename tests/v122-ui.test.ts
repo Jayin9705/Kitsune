@@ -604,6 +604,7 @@ describe('v1.2.2 sandboxed bundler + patch-ui.mjs integration & idempotency', ()
       expect(exportedNames.has('ModelShareCardAction')).toBe(true);
       expect(exportedNames.has('ModelShareHubAction')).toBe(true);
       expect(exportedNames.has('ModelShareModal')).toBe(true);
+      expect(exportedNames.has('ModelShareSection')).toBe(true);
 
       // 1b) Verify hub.keyOrigin.account-share i18n keys across en, zh-CN, ja
       const triagePendingSrc = fs.readFileSync(path.join(sandboxAssets, 'triage-pending-lCQ0IVcJ.js'), 'utf8');
@@ -612,11 +613,15 @@ describe('v1.2.2 sandboxed bundler + patch-ui.mjs integration & idempotency', ()
       const indexJaSrc = fs.readFileSync(path.join(sandboxAssets, 'index-BcOibvcg.js'), 'utf8');
       expect(indexJaSrc).toContain('"hub.keyOrigin.account-share":"共有アカウント"');
 
-      // 1c) Verify locked-section-Dwrh7pYh.js mounts ModelShare buttons & background CLI install persistence
+      // 1c) Verify locked-section-Dwrh7pYh.js mounts ModelShare buttons + Models-page section, removes legacy utility card, and persists background CLI installs
       const lockedSectionSrc = fs.readFileSync(path.join(sandboxAssets, 'locked-section-Dwrh7pYh.js'), 'utf8');
-      expect(lockedSectionSrc).toContain('/*kitsune-model-share-v1*/');
+      expect(lockedSectionSrc).toContain('/*kitsune-model-share-v2*/');
       expect(lockedSectionSrc).toContain('import("./kitsune-extras-ui.js").then(m=>({default:m.ModelShareCardAction}))');
       expect(lockedSectionSrc).toContain('import("./kitsune-extras-ui.js").then(m=>({default:m.ModelShareHubAction}))');
+      expect(lockedSectionSrc).toContain('import("./kitsune-extras-ui.js").then(m=>({default:m.ModelShareSection}))');
+      expect(lockedSectionSrc).toContain('e.jsx(kitsuneModelShareSectionLazy,{client:t,locale:n,toast:a})');
+      expect(lockedSectionSrc).toContain('/*kitsune-models-utility-removed-v1*/');
+      expect(lockedSectionSrc).not.toContain('anchor:"models.utility"');
       expect(lockedSectionSrc).toContain('e.jsx(kitsuneModelShareHubLazy, { locale, client, toast, accountsCount: rows.length })');
       expect(lockedSectionSrc).toContain('e.jsx(kitsuneModelShareCardLazy, { accountId: W.id, sourceAgent: ag, accountKind: W.kind, locale, client, toast })');
       expect(lockedSectionSrc).toContain('e.jsx(kitsuneModelShareCardLazy, { accountId: W.id, sourceAgent: r, accountKind: W.kind, locale: n, client: t, toast: f })');
@@ -630,6 +635,8 @@ describe('v1.2.2 sandboxed bundler + patch-ui.mjs integration & idempotency', ()
       expect(desktopAppSrc).toContain('Te("settings.open","system")');
       expect(desktopAppSrc).toContain('setUpdateMembership?.({action:"status"})');
       expect(desktopAppSrc).toContain('!1&&Y&&!B&&!Ne&&!Ct&&t.jsx(NY,{');
+      expect(desktopAppSrc).toContain('{id:"models.share",section:"models",');
+      expect(desktopAppSrc).not.toContain('{id:"models.utility",section:"models",');
       expect(desktopAppSrc).toContain('/*kitsune-worklog-stage-v1*/');
       expect(desktopAppSrc).toContain('function UV(){return null}');
 
@@ -653,6 +660,7 @@ describe('v1.2.2 sandboxed bundler + patch-ui.mjs integration & idempotency', ()
       expect(cssSrc.slice(extStart, extEnd)).toContain('.kx-rail-badge');
       expect(cssSrc.slice(extStart, extEnd)).toContain('.ms-overlay');
       expect(cssSrc.slice(extStart, extEnd)).toContain('.ms-card-btn');
+      expect(cssSrc.slice(extStart, extEnd)).toContain('.ms-sec-card');
 
       // 5) Syntax check every modified ESM / CSS artifact via esbuild.transformSync
       expect(() => transformSync(extrasUiSrc, { loader: 'js', format: 'esm' })).not.toThrow();

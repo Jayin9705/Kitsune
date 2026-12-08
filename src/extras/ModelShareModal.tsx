@@ -51,6 +51,12 @@ export interface ModelShareHubActionProps {
   accountsCount?: number;
 }
 
+export interface ModelShareSectionProps {
+  locale?: string;
+  client?: KitsuneWsClientLike | null;
+  toast?: ((msg: string, ok?: boolean) => void) | null;
+}
+
 interface ShareCopy {
   modalTitle: string;
   modalSub: string;
@@ -1815,5 +1821,317 @@ export function ModelShareHubAction({
         />
       )}
     </>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 4. ModelShareSection (Dedicated Settings -> Models section)
+// ---------------------------------------------------------------------------
+
+interface SectionCopy {
+  title: string;
+  desc: string;
+  manageAll: string;
+  refreshAria: string;
+  configure: string;
+  editShare: string;
+  loading: string;
+  emptyTitle: string;
+  emptyDesc: string;
+  statusInactive: string;
+  statusActive: (modelCount: number, targetsPreview: string, targetCount: number) => string;
+  badgeActive: (modelCount: number) => string;
+  badgePaused: string;
+  unshareableFootnote: (names: string) => string;
+  toggleAria: (label: string) => string;
+}
+
+const SECTION_COPY: Record<ExtrasLocale, SectionCopy> = {
+  'zh-CN': {
+    title: '跨智能体共享模型',
+    desc: '按账号将已登录模型（如 Mistral Vibe）开放给 Claude Code、Codex 等已安装智能体，配置后可直接在对话框选用。',
+    manageAll: '管理共享',
+    refreshAria: '刷新账号与共享状态',
+    configure: '配置共享',
+    editShare: '管理模型',
+    loading: '正在加载可共享账号…',
+    emptyTitle: '暂无可共享的 API / Token 账号',
+    emptyDesc: '请先在「设置 → 智能体」中登录或导入 Mistral Vibe 或 API Key / Token 账号，即可在此一键开放给其他智能体。',
+    statusInactive: '未开启共享 — 点击右侧「配置共享」勾选目标智能体与可读模型',
+    statusActive: (mc, preview, tc) =>
+      `已开放 ${mc} 个模型给 ${preview}${tc > 3 ? ` 等 ${tc} 个智能体` : ''}`,
+    badgeActive: (mc) => `${mc} 模型共享中`,
+    badgePaused: '已暂停',
+    unshareableFootnote: (names) =>
+      `注：${names} 使用专属 OAuth 登录态，无法提取标准 API Key，不参与跨智能体共享。`,
+    toggleAria: (label) => `切换「${label}」跨智能体模型共享`,
+  },
+  en: {
+    title: 'Cross-Agent Model Sharing',
+    desc: 'Share models from signed-in API/token accounts (e.g. Mistral Vibe) with installed agents like Claude Code and Codex.',
+    manageAll: 'Manage sharing',
+    refreshAria: 'Refresh shareable accounts',
+    configure: 'Configure',
+    editShare: 'Edit models',
+    loading: 'Loading shareable accounts…',
+    emptyTitle: 'No shareable API / token accounts yet',
+    emptyDesc: 'Sign in or import a Mistral Vibe or API-key/token account under Settings → Agents to share its models here.',
+    statusInactive: 'Not shared — click Configure to pick target agents and readable models',
+    statusActive: (mc, preview, tc) =>
+      `Sharing ${mc} model${mc === 1 ? '' : 's'} with ${preview}${tc > 3 ? ` +${tc - 3}` : ''}`,
+    badgeActive: (mc) => `${mc} shared`,
+    badgePaused: 'Paused',
+    unshareableFootnote: (names) =>
+      `Note: ${names} use proprietary OAuth sessions and cannot be shared as standard API keys.`,
+    toggleAria: (label) => `Toggle cross-agent sharing for ${label}`,
+  },
+  ja: {
+    title: 'クロスエージェントモデル共有',
+    desc: 'Mistral Vibe などのアカウントのモデルを Claude Code や Codex など他のインストール済みエージェントへ共有します。',
+    manageAll: '共有を管理',
+    refreshAria: 'アカウントと共有状態を更新',
+    configure: '共有設定',
+    editShare: 'モデル編集',
+    loading: '共有可能なアカウントを読み込み中…',
+    emptyTitle: '共有可能な API / トークンアカウントがありません',
+    emptyDesc: '「設定 → エージェント」で Mistral Vibe や API キーアカウントを追加すると、ここで共有設定できます。',
+    statusInactive: '共有オフ — 「共有設定」から対象エージェントとモデルを選択してください',
+    statusActive: (mc, preview, tc) =>
+      `${mc} 件のモデルを ${preview}${tc > 3 ? ` 他${tc - 3}件` : ''} に共有中`,
+    badgeActive: (mc) => `${mc} 件共有中`,
+    badgePaused: '一時停止',
+    unshareableFootnote: (names) =>
+      `注：${names} は専用 OAuth 認証のため標準 API キー共有の対象外です。`,
+    toggleAria: (label) => `${label} のクロスエージェント共有を切り替え`,
+  },
+};
+
+export function ModelShareSection({
+  locale,
+  client,
+  toast,
+}: ModelShareSectionProps): React.ReactElement {
+  const loc = normalizeLocale(locale);
+  const t = COPY[loc];
+  const st = SECTION_COPY[loc];
+  const snap = useModelShareStore();
+  const [modalTarget, setModalTarget] = useState<{
+    accountId?: string | null;
+    sourceAgent?: string | null;
+  } | null>(null);
+  const [togglingId, setTogglingId] = useState<string | null>(null);
+
+  useEffect(() => {
+    void modelShareStore.load(true).catch(() => {
+      // fail-soft on initial load
+    });
+  }, []);
+
+  const shareableAccounts = useMemo(
+    () => (snap.state?.accounts ?? []).filter((a) => a.shareable),
+    [snap.state?.accounts],
+  );
+
+  const unshareableAccounts = useMemo(
+    () => (snap.state?.accounts ?? []).filter((a) => !a.shareable),
+    [snap.state?.accounts],
+  );
+
+  const targetLabelMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const ag of snap.state?.targetAgents ?? []) {
+      map.set(ag.id, ag.label);
+    }
+    return map;
+  }, [snap.state?.targetAgents]);
+
+  const handleQuickToggle = useCallback(
+    async (acct: ShareableAccountInfo, rule: AccountModelShareRule | null) => {
+      if (togglingId) return;
+      if (!rule || rule.targetAgents.length === 0 || rule.models.length === 0) {
+        setModalTarget({ accountId: acct.accountId, sourceAgent: acct.sourceAgent });
+        return;
+      }
+      setTogglingId(acct.accountId);
+      try {
+        const nextRule: AccountModelShareRule = {
+          ...rule,
+          enabled: !rule.enabled,
+          updatedAt: new Date().toISOString(),
+        };
+        const res = await modelShareApi.saveRule(nextRule);
+        modelShareStore.setState(res.state);
+        notifyCatalogRefresh(client, rule.targetAgents);
+        const acctLabel = acct.label || acct.accountId;
+        if (nextRule.enabled) {
+          toast?.(t.toastSaved(acctLabel, nextRule.targetAgents.length), true);
+        } else {
+          toast?.(t.toastDisabled(acctLabel), true);
+        }
+      } catch (err) {
+        toast?.(err instanceof Error ? err.message : t.errSave, false);
+      } finally {
+        setTogglingId(null);
+      }
+    },
+    [togglingId, client, toast, t],
+  );
+
+  const handleRefresh = useCallback(() => {
+    void modelShareStore.load(true).catch(() => {
+      /* ignore transient refresh failure */
+    });
+  }, []);
+
+  const unshareableSummary = useMemo(() => {
+    if (unshareableAccounts.length === 0) return '';
+    const uniqueLabels = [...new Set(unshareableAccounts.map((a) => a.sourceAgentLabel || a.sourceAgent))];
+    return uniqueLabels.join(loc === 'zh-CN' || loc === 'ja' ? '、' : ', ');
+  }, [unshareableAccounts, loc]);
+
+  return (
+    <section
+      className="ms-sec"
+      data-setting="models.share"
+      data-kitsune-model-share-section=""
+    >
+      <div className="ms-sec-head">
+        <div className="ms-sec-head-copy">
+          <div className="ms-sec-title-row">
+            <span className="ms-sec-ico" aria-hidden="true">
+              <ShareNetworkIcon size={14} />
+            </span>
+            <h3 className="ms-sec-title">{st.title}</h3>
+          </div>
+          <p className="ms-sec-desc">{st.desc}</p>
+        </div>
+        <div className="ms-sec-head-acts">
+          <button
+            type="button"
+            className="ms-sec-icon-btn"
+            aria-label={st.refreshAria}
+            title={st.refreshAria}
+            disabled={snap.loading}
+            onClick={handleRefresh}
+          >
+            <RefreshIcon spinning={snap.loading} />
+          </button>
+          <button
+            type="button"
+            className="ms-sec-manage-btn"
+            onClick={() => setModalTarget({})}
+          >
+            <ShareNetworkIcon size={12} />
+            <span>{st.manageAll}</span>
+          </button>
+        </div>
+      </div>
+
+      <div className="ms-sec-card">
+        {snap.loading && !snap.state ? (
+          <div className="ms-sec-empty">
+            <span className="kx-spinner kx-spinner-sm" aria-hidden="true" />
+            <span>{st.loading}</span>
+          </div>
+        ) : snap.error && !snap.state ? (
+          <div className="ms-sec-empty">
+            <span>{snap.error}</span>
+            <button type="button" className="ms-sec-cfg-btn is-edit" onClick={handleRefresh}>
+              {t.retry}
+            </button>
+          </div>
+        ) : shareableAccounts.length === 0 ? (
+          <div className="ms-sec-empty is-col">
+            <div className="ms-sec-empty-title">{st.emptyTitle}</div>
+            <div className="ms-sec-empty-desc">{st.emptyDesc}</div>
+          </div>
+        ) : (
+          <div className="ms-sec-rows">
+            {shareableAccounts.map((acct) => {
+              const rule = snap.state?.shares[acct.accountId] ?? null;
+              const active = isRuleActivelySharing(rule);
+              const hasSavedTargets = Boolean(rule && rule.targetAgents.length > 0 && rule.models.length > 0);
+              const modelCount = rule ? getRuleEffectiveModelCount(rule) : 0;
+              const targetPreview = rule
+                ? rule.targetAgents
+                    .slice(0, 3)
+                    .map((id) => targetLabelMap.get(id) || id)
+                    .join(loc === 'zh-CN' || loc === 'ja' ? '、' : ', ')
+                : '';
+
+              return (
+                <div
+                  key={acct.accountId}
+                  className={`ms-sec-row ${active ? 'is-active' : ''}`}
+                  data-model-share-row={acct.accountId}
+                >
+                  <div className="ms-sec-row-main">
+                    <div className="ms-sec-row-top">
+                      <span className="ms-sec-acct-agent">{acct.sourceAgentLabel || acct.sourceAgent}</span>
+                      <span className="ms-sec-acct-sep" aria-hidden="true">·</span>
+                      <span className="ms-sec-acct-name">{acct.label || acct.accountId}</span>
+                      <span className="ms-proto-pill">{getProtocolLabel(acct.protocolKind, t)}</span>
+                      {active ? (
+                        <span className="ms-sec-status-pill is-on">{st.badgeActive(modelCount)}</span>
+                      ) : hasSavedTargets ? (
+                        <span className="ms-sec-status-pill is-paused">{st.badgePaused}</span>
+                      ) : null}
+                    </div>
+                    <div className="ms-sec-row-sub">
+                      {active && rule
+                        ? st.statusActive(modelCount, targetPreview, rule.targetAgents.length)
+                        : st.statusInactive}
+                    </div>
+                  </div>
+                  <div className="ms-sec-row-ctrl">
+                    {hasSavedTargets && (
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={active}
+                        aria-label={st.toggleAria(acct.label || acct.accountId)}
+                        className={`ms-switch ${active ? 'is-on' : ''}`}
+                        disabled={togglingId === acct.accountId}
+                        onClick={() => void handleQuickToggle(acct, rule)}
+                      >
+                        <span className="ms-switch-thumb" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className={`ms-sec-cfg-btn ${active ? 'is-edit' : 'is-primary'}`}
+                      data-model-share-cfg-btn={acct.accountId}
+                      onClick={() =>
+                        setModalTarget({
+                          accountId: acct.accountId,
+                          sourceAgent: acct.sourceAgent,
+                        })
+                      }
+                    >
+                      {active || hasSavedTargets ? st.editShare : st.configure}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+        {unshareableSummary && (
+          <div className="ms-sec-footnote">{st.unshareableFootnote(unshareableSummary)}</div>
+        )}
+      </div>
+
+      {modalTarget !== null && (
+        <ModelShareModal
+          open
+          initialAccountId={modalTarget.accountId ?? null}
+          initialSourceAgent={modalTarget.sourceAgent ?? null}
+          locale={locale}
+          client={client}
+          toast={toast}
+          onClose={() => setModalTarget(null)}
+        />
+      )}
+    </section>
   );
 }

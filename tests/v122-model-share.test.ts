@@ -1405,4 +1405,23 @@ describe('v1.2.2 purify-server.mjs Sections 6s, 6t, 6u sandbox patching & runtim
 
     expect(m3s('antigravity')).toEqual([]);
   });
+
+  it('Section 6v: patches ykt to safely move existing agy binary aside before Antigravity upgrade with rollback', async () => {
+    const modPath = '../scripts/purify-server.mjs';
+    const { purifyServerMainContent } = (await import(modPath)) as {
+      purifyServerMainContent: (
+        src: string,
+        ver: string,
+      ) => { src: string; changed: boolean; report: Record<string, unknown> };
+    };
+    const raw = fs.readFileSync(serverMainPath, 'utf8');
+    const pass1 = purifyServerMainContent(raw, '1.2.2');
+    expect(['patched', 'already-patched']).toContain(pass1.report.agyUpgradeRenameAside);
+    expect(pass1.src).toContain('moved existing "+_base+" aside for clean upgrade');
+    expect(pass1.src).toContain('if(b10["id"]==="antigravity")');
+
+    const pass2 = purifyServerMainContent(pass1.src, '1.2.2');
+    expect(pass2.changed).toBe(false);
+    expect(pass2.report.agyUpgradeRenameAside).toBe('already-patched');
+  });
 });

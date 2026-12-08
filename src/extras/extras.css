@@ -2057,3 +2057,283 @@
   gap: 8px;
   flex-shrink: 0;
 }
+
+/* ============================================================================
+ * 5. Settings -> Models Dedicated Cross-Agent Model Sharing Section (`ms-sec-*`)
+ * ========================================================================== */
+
+:where(.ms-sec),
+:where(.ms-sec) :where(*, *::before, *::after) {
+  box-sizing: border-box;
+}
+
+:where(.ms-sec) :where(button) {
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.ms-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ms-sec-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+}
+
+.ms-sec-head-copy {
+  min-width: 0;
+  flex: 1 1 280px;
+}
+
+.ms-sec-title-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.ms-sec-ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--th-ok, #22c55e) 15%, transparent);
+  color: var(--th-badge-ok-text, var(--th-ok, #22c55e));
+  flex-shrink: 0;
+}
+
+.ms-sec-title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--th-fg);
+}
+
+.ms-sec-desc {
+  margin: 5px 0 0;
+  font-size: 12px;
+  line-height: 1.48;
+  color: var(--th-fg-4);
+}
+
+.ms-sec-head-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+}
+
+.ms-sec-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  border: 1px solid var(--edge-default);
+  background: var(--surface-2);
+  color: var(--th-fg-3);
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.ms-sec-icon-btn:hover:not(:disabled) {
+  background: var(--surface-3, var(--surface-elev));
+  border-color: var(--edge-strong);
+  color: var(--th-fg);
+}
+
+.ms-sec-manage-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--edge-default);
+  background: var(--surface-2);
+  color: var(--th-fg-2);
+  font-size: 12px;
+  font-weight: 500;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.ms-sec-manage-btn:hover {
+  background: var(--surface-3, var(--surface-elev));
+  border-color: var(--edge-strong);
+  color: var(--th-fg);
+}
+
+.ms-sec-card {
+  border-radius: 10px;
+  border: 1px solid var(--edge-subtle);
+  background: var(--surface-2);
+  overflow: hidden;
+}
+
+.ms-sec-rows {
+  display: flex;
+  flex-direction: column;
+}
+
+.ms-sec-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding: 12px 15px;
+  border-bottom: 1px solid var(--edge-subtle);
+  transition: background-color 0.14s ease;
+}
+
+.ms-sec-row:last-child {
+  border-bottom: none;
+}
+
+.ms-sec-row.is-active {
+  background: color-mix(in srgb, var(--th-ok, #22c55e) 4%, transparent);
+}
+
+.ms-sec-row-main {
+  min-width: 0;
+  flex: 1 1 260px;
+}
+
+.ms-sec-row-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ms-sec-acct-agent {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--th-fg);
+}
+
+.ms-sec-acct-sep {
+  color: var(--th-fg-5);
+}
+
+.ms-sec-acct-name {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--th-fg-2);
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+}
+
+.ms-sec-status-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.ms-sec-status-pill.is-on {
+  border: 1px solid color-mix(in srgb, var(--th-ok, #22c55e) 40%, transparent);
+  background: color-mix(in srgb, var(--th-ok, #22c55e) 14%, transparent);
+  color: var(--th-badge-ok-text, var(--th-ok, #22c55e));
+}
+
+.ms-sec-status-pill.is-paused {
+  border: 1px solid var(--edge-default);
+  background: var(--surface-1);
+  color: var(--th-fg-4);
+}
+
+.ms-sec-row-sub {
+  margin-top: 4px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--th-fg-4);
+}
+
+.ms-sec-row-ctrl {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.ms-sec-cfg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 500;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.ms-sec-cfg-btn.is-primary {
+  border: 1px solid color-mix(in srgb, var(--th-ok, #22c55e) 45%, transparent);
+  background: color-mix(in srgb, var(--th-ok, #22c55e) 16%, transparent);
+  color: var(--th-badge-ok-text, var(--th-ok, #22c55e));
+}
+
+.ms-sec-cfg-btn.is-primary:hover {
+  background: color-mix(in srgb, var(--th-ok, #22c55e) 25%, transparent);
+  border-color: color-mix(in srgb, var(--th-ok, #22c55e) 65%, transparent);
+}
+
+.ms-sec-cfg-btn.is-edit {
+  border: 1px solid var(--edge-default);
+  background: var(--surface-1);
+  color: var(--th-fg-2);
+}
+
+.ms-sec-cfg-btn.is-edit:hover {
+  background: var(--surface-3, var(--surface-elev));
+  border-color: var(--edge-strong);
+  color: var(--th-fg);
+}
+
+.ms-sec-empty {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 16px 15px;
+  font-size: 12px;
+  color: var(--th-fg-4);
+}
+
+.ms-sec-empty.is-col {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.ms-sec-empty-title {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--th-fg-2);
+}
+
+.ms-sec-empty-desc {
+  font-size: 11.5px;
+  line-height: 1.48;
+  color: var(--th-fg-4);
+}
+
+.ms-sec-footnote {
+  padding: 9px 15px;
+  border-top: 1px solid var(--edge-subtle);
+  background: color-mix(in srgb, var(--surface-1) 45%, transparent);
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--th-fg-5);
+}

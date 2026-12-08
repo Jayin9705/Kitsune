@@ -1382,6 +1382,54 @@ export function purifyServerMainContent(original, targetVersion = rootPkgVersion
   src = r.src;
   report.f6sIMtToolIdMapBack = r.status;
 
+  // 6v) Fix Antigravity portable in-place upgrade (`ykt`): Google's official install.ps1 /
+  //     install.sh refuses to overwrite an existing `agy.exe` (`Notice: 'agy.exe' is already
+  //     installed`), exiting 0 while leaving the old version untouched. On NTFS Windows,
+  //     renaming an existing (even running!) `.exe` aside succeeds; we move it to `.prev-<ts>`
+  //     before invoking the installer, restore it automatically on failure, and clean up stale
+  //     `.prev-*` backups best-effort after a successful upgrade.
+  const agyUpgradeOld = [
+    '    f10?.("installing into portable folder: "+_cliDir);',
+    '    await Sf(h10?Il():"bash",h10?["-NoProfile","-ExecutionPolicy","Bypass","-File",j10]:[j10],f10,Vbe,_vEnv);',
+    '    liteHarvestVendorBin(b10,_cliDir,f10,_startMs);',
+  ].join('\n');
+  const agyUpgradePatched = [
+    '    f10?.("installing into portable folder: "+_cliDir);',
+    '    const _agyBackups=[];',
+    '    if(b10["id"]==="antigravity"){',
+    '      const _agyCandidates=[LL["default"]["join"](_locApp,"agy","bin","agy.exe"),LL["default"]["join"](_cliDir,".local","bin","agy"),LL["default"]["join"](_cliDir,"bin","agy")];',
+    '      for(const _cand of _agyCandidates){',
+    '        const _dir=LL["default"]["dirname"](_cand),_base=LL["default"]["basename"](_cand);',
+    '        try{if(FL["default"]["existsSync"](_dir)){for(const _ent of FL["default"]["readdirSync"](_dir)){if(_ent.startsWith(_base+".prev-")){try{FL["default"]["unlinkSync"](LL["default"]["join"](_dir,_ent))}catch{}}}}}catch{}',
+    '        if(FL["default"]["existsSync"](_cand)){',
+    '          const _bak=_cand+".prev-"+Date.now();',
+    '          try{FL["default"]["renameSync"](_cand,_bak);_agyBackups.push([_cand,_bak]);f10?.("moved existing "+_base+" aside for clean upgrade")}catch{}',
+    '        }',
+    '      }',
+    '    }',
+    '    try{',
+    '      await Sf(h10?Il():"bash",h10?["-NoProfile","-ExecutionPolicy","Bypass","-File",j10]:[j10],f10,Vbe,_vEnv);',
+    '    }catch(_upErr){',
+    '      for(const [_orig,_bak] of _agyBackups){if(!FL["default"]["existsSync"](_orig)&&FL["default"]["existsSync"](_bak)){try{FL["default"]["renameSync"](_bak,_orig)}catch{}}}',
+    '      throw _upErr;',
+    '    }',
+    '    if(_agyBackups.length){',
+    '      const _anyNew=_agyBackups.some(([_orig])=>FL["default"]["existsSync"](_orig));',
+    '      if(!_anyNew){for(const [_orig,_bak] of _agyBackups){if(FL["default"]["existsSync"](_bak)){try{FL["default"]["renameSync"](_bak,_orig)}catch{}}}}',
+    '      else{for(const [,_bak] of _agyBackups){try{FL["default"]["unlinkSync"](_bak)}catch{}}}',
+    '    }',
+    '    liteHarvestVendorBin(b10,_cliDir,f10,_startMs);',
+  ].join('\n');
+  r = replaceAnchor(
+    src,
+    'Antigravity portable upgrade rename-aside in ykt',
+    agyUpgradeOld,
+    agyUpgradePatched,
+    (s) => s.includes('moved existing "+_base+" aside for clean upgrade'),
+  );
+  src = r.src;
+  report.agyUpgradeRenameAside = r.status;
+
   // 7) Strip email URI scheme from app linkifiers and safeHref (prefiltered single pass)
   const mailScheme = ['mail', 'to:'].join('');
   let mailStripped = 0;

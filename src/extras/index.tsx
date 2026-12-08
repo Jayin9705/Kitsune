@@ -9,9 +9,11 @@ import {
   ModelShareCardAction as ModelShareCardActionInner,
   ModelShareHubAction as ModelShareHubActionInner,
   ModelShareModal as ModelShareModalInner,
+  ModelShareSection as ModelShareSectionInner,
   type ModelShareCardActionProps,
   type ModelShareHubActionProps,
   type ModelShareModalProps,
+  type ModelShareSectionProps,
 } from './ModelShareModal';
 import { RailUpdateBadge as RailUpdateBadgeInner, type RailUpdateBadgeProps } from './RailUpdateBadge';
 import { SystemExtras as SystemExtrasInner, type SystemExtrasProps } from './SystemExtras';
@@ -100,10 +102,19 @@ export function ModelShareModal(props: ModelShareModalProps): React.ReactElement
   );
 }
 
+export function ModelShareSection(props: ModelShareSectionProps): React.ReactElement {
+  return (
+    <ExtrasErrorBoundary>
+      <ModelShareSectionInner {...props} />
+    </ExtrasErrorBoundary>
+  );
+}
+
 export type {
   ModelShareCardActionProps,
   ModelShareHubActionProps,
   ModelShareModalProps,
+  ModelShareSectionProps,
   RailUpdateBadgeProps,
   SystemExtrasProps,
 };
