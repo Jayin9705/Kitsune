@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mockElectron = vi.hoisted(() => {
@@ -91,6 +92,7 @@ import {
   GITHUB_OWNER,
   GITHUB_REPO,
   GITHUB_RELEASES_URL,
+  launchWindowsApplyScript,
   normalizeVersion,
   parseSha256FromReleaseBody,
   PortableUpdater,
@@ -404,6 +406,12 @@ describe('v1.2.2 Windows PowerShell 5.1 apply script', () => {
     expect(/^[\x09\x0a\x0d\x20-\x7e]*$/.test(appScript)).toBe(true);
     expect(appScript).toContain("'.kitsune-data', 'accounts', 'cli-tools'");
     expect(appScript).toContain('AddSeconds(25)');
+    expect(appScript).toContain('AddSeconds(5)');
+    expect(appScript).toContain('Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue');
+    expect(appScript).toContain("Join-Path $rootDir 'cli-tools'");
+    expect(appScript).toContain('[int]$attempts = 15, [int]$delayMs = 400');
+    expect(appScript).toContain('Invoke-WithRetry { Move-OrCopyTree');
+    expect(appScript).toContain('Copy-Item -LiteralPath $src -Destination $dst -Recurse -Force');
     expect(appScript).toContain("Rename-Item -LiteralPath $targetAppDir -NewName 'app.bak' -Force");
     expect(appScript).toContain("dist-electron\\main.cjs");
     expect(appScript).toContain('Start-Process -FilePath $exePath');
@@ -579,6 +587,133 @@ describe('v1.2.2 Windows PowerShell 5.1 apply script', () => {
     );
     expect(fs.readFileSync(path.join(rbDir, '.kitsune-data', 'home', 'setting.json'), 'utf8')).toBe('{"safe":1}');
   });
+
+  it('survives immediate parent process.exit(0) via launchWindowsApplyScript, swaps resources/app, writes updater-apply.log, and self-deletes', async () => {
+    expect(launchWindowsApplyScript).toBeTypeOf('function');
+    if (process.platform !== 'win32') return;
+
+    // Bundle live electron/updater.ts into a standalone CJS helper so a real child Node process
+    // calls the exact launchWindowsApplyScript implementation and immediately exits (0ms).
+    const bundledUpdaterPath = path.join(tempRoot, 'updater-bundle.cjs');
+    await build({
+      entryPoints: [path.join(root, 'electron', 'updater.ts')],
+      bundle: true,
+      platform: 'node',
+      format: 'cjs',
+      outfile: bundledUpdaterPath,
+      plugins: [
+        {
+          name: 'mock-electron-for-child',
+          setup(build) {
+            build.onResolve({ filter: /^electron$/ }, () => ({ path: 'electron', namespace: 'mock-electron' }));
+            build.onLoad({ filter: /.*/, namespace: 'mock-electron' }, () => ({
+              contents: 'module.exports = { shell: { openExternal: async () => undefined } };',
+              loader: 'js',
+            }));
+          },
+        },
+      ],
+    });
+
+    const box = path.join(tempRoot, 'detached survival box');
+    const { portableDir } = makeFakePortableLayout(box);
+    fs.mkdirSync(path.join(portableDir, 'accounts'), { recursive: true });
+    fs.mkdirSync(path.join(portableDir, 'cli-tools'), { recursive: true });
+    fs.writeFileSync(path.join(portableDir, '.kitsune-data', 'home', 'setting.json'), '{"detached":true}', 'utf8');
+    fs.writeFileSync(path.join(portableDir, 'accounts', 'user.json'), '{"acct":"keep"}', 'utf8');
+    fs.writeFileSync(path.join(portableDir, 'cli-tools', 'agy.exe'), 'keep-cli', 'utf8');
+
+    const updatesDir = path.join(portableDir, '.kitsune-data', 'home', 'updates', '1.2.4');
+    const stagingDir = path.join(updatesDir, 'staging');
+    const upgradedMarker = '// detached-parent-exited-swap-v1.2.4';
+    writeValidStagedApp(stagingDir, upgradedMarker);
+
+    const logPath = path.join(portableDir, '.kitsune-data', 'home', 'logs', 'updater-apply.log');
+    const scriptPath = path.join(box, 'kitsune-apply-update-detached.ps1');
+    const childRunnerPath = path.join(box, 'parent-exits-immediately.cjs');
+
+    fs.writeFileSync(
+      childRunnerPath,
+      [
+        "const fs = require('node:fs');",
+        `const { buildWindowsApplyScript, launchWindowsApplyScript } = require(${JSON.stringify(bundledUpdaterPath)});`,
+        'const cfg = JSON.parse(process.argv[2]);',
+        'const script = buildWindowsApplyScript({',
+        '  oldPid: process.pid,',
+        '  portableDir: cfg.portableDir,',
+        '  stagingDir: cfg.stagingDir,',
+        '  updatesVersionDir: cfg.updatesVersionDir,',
+        "  packageKind: 'app',",
+        '  exePath: cfg.exePath,',
+        '  logPath: cfg.logPath,',
+        '});',
+        "fs.writeFileSync(cfg.scriptPath, script, 'utf8');",
+        'launchWindowsApplyScript(cfg.scriptPath);',
+        'process.exit(0);',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const cfgPayload = JSON.stringify({
+      portableDir,
+      stagingDir,
+      updatesVersionDir: updatesDir,
+      exePath: path.join(portableDir, 'Noop-Skip-Launch.exe'),
+      logPath,
+      scriptPath,
+    });
+
+    const childRes = spawnSync(process.execPath, [childRunnerPath, cfgPayload], {
+      encoding: 'utf8',
+      timeout: 15_000,
+    });
+    expect(childRes.error).toBeUndefined();
+    expect(childRes.status, `child launcher failed: ${childRes.stderr}`).toBe(0);
+
+    const mainCjsPath = path.join(portableDir, 'resources', 'app', 'dist-electron', 'main.cjs');
+    const deadline = Date.now() + 20_000;
+    let swapped = false;
+    let scriptDeleted = false;
+    let logContent = '';
+
+    while (Date.now() < deadline) {
+      if (fs.existsSync(mainCjsPath)) {
+        try {
+          swapped = fs.readFileSync(mainCjsPath, 'utf8') === upgradedMarker;
+        } catch {
+          swapped = false;
+        }
+      }
+      if (fs.existsSync(logPath)) {
+        try {
+          logContent = fs.readFileSync(logPath, 'utf8');
+        } catch {
+          /* wait for flush */
+        }
+      }
+      scriptDeleted = !fs.existsSync(scriptPath);
+      if (swapped && scriptDeleted && logContent.includes('Updater apply completed successfully')) {
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 200));
+    }
+
+    // Give PowerShell a moment to close handles cleanly before afterEach removes tempRoot.
+    await new Promise((r) => setTimeout(r, 250));
+
+    expect(swapped, `resources/app was not swapped after parent exited; log:\n${logContent}`).toBe(true);
+    expect(fs.existsSync(logPath), 'updater-apply.log was not created').toBe(true);
+    expect(logContent).toContain('Updater apply started');
+    expect(logContent).toContain('Updater apply completed successfully');
+    expect(scriptDeleted, 'apply .ps1 script did not self-delete').toBe(true);
+    expect(fs.existsSync(path.join(portableDir, 'resources', 'app.bak'))).toBe(false);
+    expect(fs.existsSync(updatesDir)).toBe(false);
+    expect(fs.readFileSync(path.join(portableDir, '.kitsune-data', 'home', 'setting.json'), 'utf8')).toBe(
+      '{"detached":true}',
+    );
+    expect(fs.readFileSync(path.join(portableDir, 'accounts', 'user.json'), 'utf8')).toBe('{"acct":"keep"}');
+    expect(fs.readFileSync(path.join(portableDir, 'cli-tools', 'agy.exe'), 'utf8')).toBe('keep-cli');
+  }, 25_000);
 });
 
 describe('v1.2.2 PortableUpdater lifecycle & IPC wiring', () => {
@@ -1008,7 +1143,7 @@ describe('v1.2.2 PortableUpdater lifecycle & IPC wiring', () => {
 
   it('wires PortableUpdater in electron/main.ts and emits app-update.zip + update-manifest.json in build-portable-win.mjs', () => {
     const mainSrc = fs.readFileSync(path.join(root, 'electron', 'main.ts'), 'utf8');
-    expect(mainSrc).toContain("const PRODUCT_VERSION = '1.2.3';");
+    expect(mainSrc).toContain("const PRODUCT_VERSION = '1.2.4';");
     expect(mainSrc).toContain('new PortableUpdater(');
     expect(mainSrc).toContain('onPrepareQuit: () => requestQuit(true)');
     expect(mainSrc).toContain('updater?.scheduleStartupCheck()');

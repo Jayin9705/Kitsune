@@ -1,5 +1,5 @@
 import { shell } from 'electron';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -541,6 +541,7 @@ export function buildWindowsApplyScript(params: ApplyScriptParams): string {
     '',
     'function Get-BlockingProcesses([string]$rootDir, [int]$targetPid) {',
     "  $rootPrefix = $rootDir.TrimEnd('\\') + '\\'",
+    "  $cliToolsPrefix = (Join-Path $rootDir 'cli-tools').TrimEnd('\\') + '\\'",
     "  $appPrefix = (Join-Path (Join-Path $rootDir 'resources') 'app').TrimEnd('\\') + '\\'",
     "  $exePrefix = Join-Path $rootDir 'Kitsune.exe'",
     '  $found = @()',
@@ -551,11 +552,18 @@ export function buildWindowsApplyScript(params: ApplyScriptParams): string {
     '      if ($id -eq $PID) { continue }',
     '      $exe = [string]$proc.ExecutablePath',
     '      $cmd = [string]$proc.CommandLine',
-    '      $matchPid = ($targetPid -gt 0 -and $id -eq $targetPid)',
-    '      $matchExe = ($exe -and $exe.StartsWith($rootPrefix, [System.StringComparison]::OrdinalIgnoreCase))',
-    '      $matchCmd = ($cmd -and (($cmd.IndexOf($appPrefix, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) -or ($cmd.IndexOf($exePrefix, [System.StringComparison]::OrdinalIgnoreCase) -ge 0)))',
     '      if ($cmd -and $cmd.IndexOf("kitsune-apply-update-", [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {',
     '        continue',
+    '      }',
+    '      $matchPid = ($targetPid -gt 0 -and $id -eq $targetPid)',
+    '      if (-not $matchPid -and $exe -and $exe.StartsWith($cliToolsPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {',
+    '        continue',
+    '      }',
+    '      $matchCmd = ($cmd -and (($cmd.IndexOf($appPrefix, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) -or ($cmd.IndexOf($exePrefix, [System.StringComparison]::OrdinalIgnoreCase) -ge 0)))',
+    "      if ($packageKind -eq 'app') {",
+    '        $matchExe = ($exe -and ($exe.Equals($exePrefix, [System.StringComparison]::OrdinalIgnoreCase) -or $exe.StartsWith($appPrefix, [System.StringComparison]::OrdinalIgnoreCase)))',
+    '      } else {',
+    '        $matchExe = ($exe -and $exe.StartsWith($rootPrefix, [System.StringComparison]::OrdinalIgnoreCase))',
     '      }',
     '      if ($matchPid -or $matchExe -or $matchCmd) {',
     '        $found += $proc',
@@ -571,7 +579,14 @@ export function buildWindowsApplyScript(params: ApplyScriptParams): string {
     '        if ($gp.Id -eq $PID -or $gp.Id -eq $targetPid) { continue }',
     '        $gpath = $null',
     '        try { $gpath = $gp.Path } catch {}',
-    '        if ($gpath -and $gpath.StartsWith($rootPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {',
+    '        if (-not $gpath) { continue }',
+    '        if ($gpath.StartsWith($cliToolsPrefix, [System.StringComparison]::OrdinalIgnoreCase)) { continue }',
+    "        if ($packageKind -eq 'app') {",
+    '          $gpMatch = ($gpath.Equals($exePrefix, [System.StringComparison]::OrdinalIgnoreCase) -or $gpath.StartsWith($appPrefix, [System.StringComparison]::OrdinalIgnoreCase))',
+    '        } else {',
+    '          $gpMatch = $gpath.StartsWith($rootPrefix, [System.StringComparison]::OrdinalIgnoreCase)',
+    '        }',
+    '        if ($gpMatch) {',
     '          $found += [PSCustomObject]@{ ProcessId = $gp.Id; Name = $gp.ProcessName }',
     '        }',
     '      }',
@@ -582,7 +597,7 @@ export function buildWindowsApplyScript(params: ApplyScriptParams): string {
     '',
     'function Wait-ForPortableExit([string]$rootDir, [int]$targetPid) {',
     '  $deadline = (Get-Date).AddSeconds(25)',
-    '  $graceDeadline = (Get-Date).AddSeconds(15)',
+    '  $graceDeadline = (Get-Date).AddSeconds(5)',
     '  $stoppedLeftovers = $false',
     '  while ((Get-Date) -lt $deadline) {',
     '    $blocking = @(Get-BlockingProcesses -rootDir $rootDir -targetPid $targetPid)',
@@ -606,16 +621,26 @@ export function buildWindowsApplyScript(params: ApplyScriptParams): string {
     '}',
     '',
     'function Move-OrCopyTree([string]$src, [string]$dst) {',
+    '  if (Test-Path -LiteralPath $dst) {',
+    '    Remove-Item -LiteralPath $dst -Recurse -Force -ErrorAction SilentlyContinue',
+    '  }',
     '  $srcRoot = [System.IO.Path]::GetPathRoot($src)',
     '  $dstRoot = [System.IO.Path]::GetPathRoot($dst)',
     '  if ($srcRoot -and $dstRoot -and $srcRoot.Equals($dstRoot, [System.StringComparison]::OrdinalIgnoreCase)) {',
-    '    Move-Item -LiteralPath $src -Destination $dst -Force',
-    '  } else {',
-    '    Copy-Item -LiteralPath $src -Destination $dst -Recurse -Force',
+    '    try {',
+    '      Move-Item -LiteralPath $src -Destination $dst -Force',
+    '      return',
+    '    } catch {',
+    '      Write-Log "Move-Item failed ($src -> $dst): $($_.Exception.Message); falling back to Copy-Item"',
+    '      if (Test-Path -LiteralPath $dst) {',
+    '        Remove-Item -LiteralPath $dst -Recurse -Force -ErrorAction SilentlyContinue',
+    '      }',
+    '    }',
     '  }',
+    '  Copy-Item -LiteralPath $src -Destination $dst -Recurse -Force',
     '}',
     '',
-    'function Invoke-WithRetry([scriptblock]$action, [int]$attempts = 10, [int]$delayMs = 300) {',
+    'function Invoke-WithRetry([scriptblock]$action, [int]$attempts = 15, [int]$delayMs = 400) {',
     '  for ($i = 1; $i -le $attempts; $i++) {',
     '    try {',
     '      & $action',
@@ -663,7 +688,7 @@ export function buildWindowsApplyScript(params: ApplyScriptParams): string {
     "    Invoke-WithRetry { Rename-Item -LiteralPath $targetAppDir -NewName 'app.bak' -Force }",
     '    try {',
     '      Write-Log "Installing new resources\\app from $newAppDir"',
-    '      Move-OrCopyTree -src $newAppDir -dst $targetAppDir',
+    '      Invoke-WithRetry { Move-OrCopyTree -src $newAppDir -dst $targetAppDir }',
     "      if (-not (Test-Path -LiteralPath (Join-Path $targetAppDir 'dist-electron\\main.cjs'))) {",
     '        throw "Verification failed: resources\\app\\dist-electron\\main.cjs missing after swap."',
     '      }',
@@ -685,6 +710,7 @@ export function buildWindowsApplyScript(params: ApplyScriptParams): string {
     '',
     '    Write-Log "App swap verified; relaunching $exePath"',
     '    if (Test-Path -LiteralPath $exePath) {',
+    '      Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue',
     '      Start-Process -FilePath $exePath -WorkingDirectory $portableDir',
     '    }',
     '    try { if (Test-Path -LiteralPath $backupAppDir) { Remove-Item -LiteralPath $backupAppDir -Recurse -Force } } catch {}',
@@ -729,7 +755,7 @@ export function buildWindowsApplyScript(params: ApplyScriptParams): string {
     '      foreach ($entry in $newEntries) {',
     '        if (Test-IsProtectedName $entry.Name) { continue }',
     '        $dstTarget = Join-Path $portableDir $entry.Name',
-    '        Move-OrCopyTree -src $entry.FullName -dst $dstTarget',
+    '        Invoke-WithRetry { Move-OrCopyTree -src $entry.FullName -dst $dstTarget }',
     '        $installedNew.Add($entry.Name)',
     '      }',
     '',
@@ -769,6 +795,7 @@ export function buildWindowsApplyScript(params: ApplyScriptParams): string {
     '',
     '    Write-Log "Portable swap verified; relaunching $exePath"',
     '    if (Test-Path -LiteralPath $exePath) {',
+    '      Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue',
     '      Start-Process -FilePath $exePath -WorkingDirectory $portableDir',
     '    }',
     '    try { if (Test-Path -LiteralPath $backupDir) { Remove-Item -LiteralPath $backupDir -Recurse -Force } } catch {}',
@@ -974,26 +1001,147 @@ function defaultExtractZipWindows(
   });
 }
 
-function defaultSpawnApplyScript(scriptPath: string): void {
-  const child = spawn(
-    'powershell.exe',
-    [
-      '-NoProfile',
-      '-NonInteractive',
-      '-WindowStyle',
-      'Hidden',
-      '-ExecutionPolicy',
-      'Bypass',
-      '-File',
-      scriptPath,
-    ],
+function resolveWindowsPowerShellPath(): string {
+  const systemRoot = process.env.SystemRoot || 'C:\\Windows';
+  const candidates = [
+    path.win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+    'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+  ];
+  for (const candidate of candidates) {
+    try {
+      if (fs.existsSync(candidate)) return candidate;
+    } catch {
+      /* continue */
+    }
+  }
+  return 'powershell.exe';
+}
+
+function resolveWindowsWScriptPath(): string {
+  const systemRoot = process.env.SystemRoot || 'C:\\Windows';
+  const candidates = [
+    path.win32.join(systemRoot, 'System32', 'wscript.exe'),
+    'C:\\Windows\\System32\\wscript.exe',
+  ];
+  for (const candidate of candidates) {
+    try {
+      if (fs.existsSync(candidate)) return candidate;
+    } catch {
+      /* continue */
+    }
+  }
+  return 'wscript.exe';
+}
+
+function vbsStringExpr(value: string): string {
+  const parts: string[] = [];
+  let chunk = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0x20 && code <= 0x7e) {
+      chunk += value[i] === '"' ? '""' : value[i];
+    } else {
+      if (chunk.length > 0) {
+        parts.push(`"${chunk}"`);
+        chunk = '';
+      }
+      parts.push(`ChrW(${code})`);
+    }
+  }
+  if (chunk.length > 0 || parts.length === 0) {
+    parts.push(`"${chunk}"`);
+  }
+  return parts.join(' & ');
+}
+
+function envWithoutElectronRunAsNode(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (k.toUpperCase() === 'ELECTRON_RUN_AS_NODE') continue;
+    env[k] = v;
+  }
+  return env;
+}
+
+/**
+ * Launches a Windows PowerShell 5.1 self-update apply script in its own hidden console session
+ * so it reliably executes `-File` and survives immediate parent process termination (`app.exit(0)`).
+ *
+ * Avoids Node's `spawn(..., { detached: true })` which passes Win32 `DETACHED_PROCESS` and causes
+ * Windows PowerShell 5.1 to exit 0 immediately without running `-File`.
+ * Falls back to `wscript.exe //B //NoLogo` + `WScript.Shell.Run(..., 0, False)` if `Start-Process` fails.
+ */
+export function launchWindowsApplyScript(scriptPath: string): void {
+  const resolvedScript = path.win32.resolve(scriptPath);
+  const psExe = resolveWindowsPowerShellPath();
+  const cleanEnv = envWithoutElectronRunAsNode();
+
+  const startCommand = [
+    `$p = ${psStringExpr(resolvedScript)}`,
+    `Start-Process -FilePath ${psStringExpr(psExe)} -ArgumentList @('-NoProfile','-NonInteractive','-WindowStyle','Hidden','-ExecutionPolicy','Bypass','-File',([char]34 + $p + [char]34)) -WindowStyle Hidden`,
+  ].join('; ');
+
+  const psResult = spawnSync(
+    psExe,
+    ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', startCommand],
     {
-      detached: true,
       stdio: 'ignore',
       windowsHide: true,
+      timeout: 10_000,
+      env: cleanEnv,
     },
   );
-  child.unref();
+
+  if (!psResult.error && psResult.status === 0) {
+    return;
+  }
+
+  const psReason = psResult.error
+    ? psResult.error.message
+    : psResult.signal
+      ? `terminated by signal ${psResult.signal}`
+      : `exited with code ${psResult.status ?? 'unknown'}`;
+
+  const vbsDir = path.dirname(resolvedScript);
+  const vbsPath = path.join(
+    vbsDir,
+    `kitsune-launch-update-${process.pid}-${crypto.randomBytes(4).toString('hex')}.vbs`,
+  );
+  const cmdLine = `"${psExe}" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "${resolvedScript}"`;
+  const vbsContent = `CreateObject("WScript.Shell").Run ${vbsStringExpr(cmdLine)}, 0, False\r\n`;
+
+  let vbsReason = 'unknown error';
+  try {
+    fs.mkdirSync(vbsDir, { recursive: true });
+    fs.writeFileSync(vbsPath, vbsContent, 'ascii');
+    const wscriptExe = resolveWindowsWScriptPath();
+    const vbsResult = spawnSync(wscriptExe, ['//B', '//NoLogo', vbsPath], {
+      stdio: 'ignore',
+      windowsHide: true,
+      timeout: 5_000,
+      env: cleanEnv,
+    });
+    if (!vbsResult.error && vbsResult.status === 0) {
+      return;
+    }
+    vbsReason = vbsResult.error
+      ? vbsResult.error.message
+      : vbsResult.signal
+        ? `terminated by signal ${vbsResult.signal}`
+        : `exited with code ${vbsResult.status ?? 'unknown'}`;
+  } catch (err) {
+    vbsReason = formatError(err);
+  } finally {
+    try {
+      fs.rmSync(vbsPath, { force: true });
+    } catch {
+      /* ignore cleanup error */
+    }
+  }
+
+  throw new Error(
+    `Failed to launch Windows apply script (${resolvedScript}): Start-Process failed (${psReason}); WScript fallback failed (${vbsReason}).`,
+  );
 }
 
 function formatError(err: unknown): string {
@@ -1042,7 +1190,7 @@ export class PortableUpdater {
     );
     this.fetchImpl = opts.fetchImpl ?? globalThis.fetch.bind(globalThis);
     this.extractZip = opts.extractZip ?? defaultExtractZipWindows;
-    this.spawnApplyScript = opts.spawnApplyScript ?? defaultSpawnApplyScript;
+    this.spawnApplyScript = opts.spawnApplyScript ?? launchWindowsApplyScript;
     this.openExternal = opts.openExternal ?? ((url: string) => shell.openExternal(url));
     this.tempDir = opts.tempDir ?? os.tmpdir();
     this.pid = opts.pid ?? process.pid;

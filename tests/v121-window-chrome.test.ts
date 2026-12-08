@@ -140,7 +140,7 @@ function registerTestIpc(ui: 'original' | 'rebuilt', fakeWin: ReturnType<typeof 
       wsUrl: 'ws://127.0.0.1:4970/ws',
       token: null,
       pid: 100,
-      version: '1.2.3',
+      version: '1.2.4',
       startedAt: 1,
     }),
     restart: vi.fn(),
@@ -163,7 +163,7 @@ function registerTestIpc(ui: 'original' | 'rebuilt', fakeWin: ReturnType<typeof 
     ensureWindow: () => fakeWin as never,
     tray: tray as never,
     ui,
-    productVersion: '1.2.3',
+    productVersion: '1.2.4',
     renderModeRunning: false,
     renderModeEnv: false,
     limitedAccessibilityRunning: false,
@@ -174,7 +174,7 @@ describe('v1.2.1 Windows hidden titlebar & Window Controls Overlay', () => {
   it('configures hidden titleBarStyle + titleBarOverlay on win32 in electron/main.ts while preserving icon and title', () => {
     const mainSrc = fs.readFileSync(path.join(root, 'electron', 'main.ts'), 'utf8');
 
-    expect(mainSrc).toContain("const PRODUCT_VERSION = '1.2.3';");
+    expect(mainSrc).toContain("const PRODUCT_VERSION = '1.2.4';");
     expect(mainSrc).toContain("process.platform === 'win32'");
     expect(mainSrc).toContain("titleBarStyle: 'hidden' as const");
     expect(mainSrc).toContain('titleBarOverlay: buildTitleBarOverlay(settings.theme, uiVariant)');
@@ -293,22 +293,22 @@ describe('v1.2.1 Windows hidden titlebar & Window Controls Overlay', () => {
     expect(cssSrc).toContain('-webkit-app-region: drag');
   });
 
-  it('keeps tracked product version synced to 1.2.3 across manifest, lockfile, main, and rebuilt UI', () => {
+  it('keeps tracked product version synced to 1.2.4 across manifest, lockfile, main, and rebuilt UI', () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')) as { version?: string };
     const lock = JSON.parse(fs.readFileSync(path.join(root, 'package-lock.json'), 'utf8')) as {
       version?: string;
       packages?: Record<string, { version?: string }>;
     };
-    expect(pkg.version).toBe('1.2.3');
-    expect(lock.version).toBe('1.2.3');
-    expect(lock.packages?.['']?.version).toBe('1.2.3');
+    expect(pkg.version).toBe('1.2.4');
+    expect(lock.version).toBe('1.2.4');
+    expect(lock.packages?.['']?.version).toBe('1.2.4');
 
-    expect(fs.readFileSync(path.join(root, 'src', 'App.tsx'), 'utf8')).toContain("?? '1.2.3'");
+    expect(fs.readFileSync(path.join(root, 'src', 'App.tsx'), 'utf8')).toContain("?? '1.2.4'");
     expect(fs.readFileSync(path.join(root, 'src', 'lib', 'bridge.ts'), 'utf8')).toContain(
-      "productVersion: '1.2.3'",
+      "productVersion: '1.2.4'",
     );
     expect(fs.readFileSync(path.join(root, 'src', 'pages', 'About.tsx'), 'utf8')).toContain(
-      '<span className="mono">1.2.3</span>',
+      '<span className="mono">1.2.4</span>',
     );
   });
 });
