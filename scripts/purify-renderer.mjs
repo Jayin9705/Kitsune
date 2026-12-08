@@ -263,6 +263,7 @@ const PURGED_SEARCH_IDS = new Set([
   'account.seats',
   'account.plans',
   'account.redeem',
+  'appearance.turnIsland',
 ]);
 
 const PURGED_LEDGER_ALIASES = new Set([
@@ -556,6 +557,56 @@ editFile('assets/desktop-app-CxaLn7oG.js', (s, f) => {
     already: 'fz(r,n.mode==="remote"),uz(r,!0,u.useMemo(()=>pz(',
   });
 
+  // v1.2.1 prune #3: Right-rail Mini-Apps button + dangling divider (M_) & FJ apps flag
+  s = patchUnique(s, f, {
+    label: 'v121 stub M_ right-rail mini-apps divider and launcher',
+    find: 'function M_(){return Gs(n=>n.state!==null)?t.jsxs(t.Fragment,{children:[t.jsx("span",{className:"mx-side-rule","aria-hidden":!0}),t.jsx("div",{className:"mx-side-apps",children:t.jsx($2,{vertical:!0,max:5})})]}):null}',
+    replace: 'function M_(){return null}',
+    already: 'function M_(){return null}',
+  });
+  s = patchUnique(s, f, {
+    label: 'v121 force FJ apps stage flag to false',
+    find: 'function FJ(e){const n=dc(e),s=zc(n||!e?null:e),a=Yf(),o=a?.entry??null,r=qm(a?.deps.local??null,o?.kind==="local");return e?{extensions:la("extensions",n,s),apps:!!o&&jp(o,r)&&la("apps",n,s)}:{extensions:!1,apps:!1}}',
+    replace:
+      'function FJ(e){const n=dc(e),s=zc(n||!e?null:e),a=Yf(),o=a?.entry??null,r=qm(a?.deps.local??null,o?.kind==="local");return e?{extensions:la("extensions",n,s),apps:!1}:{extensions:!1,apps:!1}}',
+    already:
+      'function FJ(e){const n=dc(e),s=zc(n||!e?null:e),a=Yf(),o=a?.entry??null,r=qm(a?.deps.local??null,o?.kind==="local");return e?{extensions:la("extensions",n,s),apps:!1}:{extensions:!1,apps:!1}}',
+  });
+
+  // v1.2.1 prune #7: Turn Island (灵动岛) toggle, IPC hook, JA search alias & background WS watchers
+  s = patchUnique(s, f, {
+    label: 'v121 stub nH turn island geometry probe',
+    find: 'function nH(){if(Md||!At)return;const e=U();e.getTurnIsland',
+    replace: 'function nH(){return;if(Md||!At)return;const e=U();e.getTurnIsland',
+    already: 'function nH(){return;',
+  });
+  s = patchUnique(s, f, {
+    label: 'v121 stub sH turn island background watcher',
+    find: 'function sH(e,n,s){u.useEffect(()=>{nH()},[]);const a=D(i=>i.relay?.login?.userId??null)',
+    replace: 'function sH(e,n,s){return;u.useEffect(()=>{nH()},[]);const a=D(i=>i.relay?.login?.userId??null)',
+    already: 'function sH(e,n,s){return;',
+  });
+  s = patchUnique(s, f, {
+    label: 'v121 noop Iq turn island IPC effect preserving hook order',
+    find: '[te,Q]=u.useState(null);u.useEffect(()=>{const F=window.jay;if(!F)return;let L=!0;F.getTurnIslandEnabled?.().then(ee=>{L&&Q(ee)});const X=F.onTurnIslandEnabled?.(ee=>Q(ee));return()=>{L=!1,X?.()}},[]);const[G,J]=u.useState(null);',
+    replace: '[te,Q]=u.useState(null);u.useEffect(()=>{},[]);const[G,J]=u.useState(null);',
+    already: '[te,Q]=u.useState(null);u.useEffect(()=>{},[]);const[G,J]=u.useState(null);',
+  });
+  s = patchUnique(s, f, {
+    label: 'v121 hide Iq turn island toggle row while keeping Ae divider',
+    find: 'Z=t.jsxs(Ut,{page:n,label:e("appearance.turnIsland"),anchor:"appearance.turnIsland",children:[t.jsx(rt,{selected:te===!0,onClick:()=>{window.jay?.setTurnIslandEnabled?.(!0)},children:e("appearance.turnIsland.show")}),t.jsx(rt,{selected:te===!1,onClick:()=>{window.jay?.setTurnIslandEnabled?.(!1)},children:e("appearance.turnIsland.hide")})]}),Le=window.jay?.getNotificationSound&&',
+    replace: 'Z=null,Le=window.jay?.getNotificationSound&&',
+    already: 'Z=null,Le=window.jay?.getNotificationSound&&',
+  });
+  s = patchUnique(s, f, {
+    label: 'v121 strip ja appearance.turnIsland search alias',
+    find: '"appearance.shell":{alias:["モダン","クラシック","新しいインターフェース","切り替え","チャット","メッセージ"]},"appearance.turnIsland":{alias:["アイランド","フローティング","上部"]},"appearance.notifySound":{',
+    replace:
+      '"appearance.shell":{alias:["モダン","クラシック","新しいインターフェース","切り替え","チャット","メッセージ"]},"appearance.notifySound":{',
+    already:
+      '"appearance.shell":{alias:["モダン","クラシック","新しいインターフェース","切り替え","チャット","メッセージ"]},"appearance.notifySound":{',
+  });
+
   return s;
 });
 
@@ -606,6 +657,139 @@ editFile('assets/reading-zoom-qwdZ1T5c.js', (s, f) => {
     replace: '"err.not-enabled":"This feature is not enabled in the local build."',
     already: '"err.not-enabled":"This feature is not enabled in the local build."',
   });
+
+  // v1.2.1 prune #1: Files/Docs row & card `...` menus — remove sendChat, share, copyLink
+  s = patchUnique(s, f, {
+    label: 'v121 remove sendChat, share, copyLink from Files row menu',
+    find: 'children:i("l.row.download")}),t.jsx(te,{onSelect:()=>void kd(l,e.kind==="collection"?{kind:"collection",id:e.id}:{kind:"docs",docs:[{id:e.id}]}),children:r("docs.row.sendChat")}),e.kind!=="collection"&&t.jsx(te,{onSelect:()=>void mN(l,e.id,"list"),"data-mx-docs-row-share":"",children:r("docs.row.share")}),w&&e.kind!=="collection"&&t.jsx(te,{onSelect:()=>w({title:k,path:e.path,doc:e,from:"row"}),children:r("docs.menu.askAgent")}),t.jsx(te,{onSelect:()=>void hN(e.id),children:r("docs.row.copyLink")}),j&&t.jsx(te,',
+    replace:
+      'children:i("l.row.download")}),w&&e.kind!=="collection"&&t.jsx(te,{onSelect:()=>w({title:k,path:e.path,doc:e,from:"row"}),children:r("docs.menu.askAgent")}),j&&t.jsx(te,',
+    already:
+      'children:i("l.row.download")}),w&&e.kind!=="collection"&&t.jsx(te,{onSelect:()=>w({title:k,path:e.path,doc:e,from:"row"}),children:r("docs.menu.askAgent")}),j&&t.jsx(te,',
+  });
+  s = patchUnique(s, f, {
+    label: 'v121 remove sendChat from secondary QD card menu',
+    find: 'd.copy&&t.jsx(te,{onSelect:d.copy,children:l("app.copy")}),t.jsx(te,{onSelect:()=>void kd(o,{kind:"docs",docs:[{id:e.id}]}),children:r("docs.row.sendChat")}),d.hand&&t.jsx(te,',
+    replace: 'd.copy&&t.jsx(te,{onSelect:d.copy,children:l("app.copy")}),d.hand&&t.jsx(te,',
+    already: 'd.copy&&t.jsx(te,{onSelect:d.copy,children:l("app.copy")}),d.hand&&t.jsx(te,',
+  });
+
+  // v1.2.1 prune #2: Files member filter (`成员 >` + `M mid2556 1` submenu) & active people chip
+  s = patchUnique(s, f, {
+    label: 'v121 remove member filter submenu in uk',
+    find: 'children:ta(b.agent)},b.agent))}),(e?.people.length??0)>0&&t.jsx(Xe,{label:o("l.person"),hint:r.people.length?String(r.people.length):void 0,children:e.people.slice(0,40).map(b=>t.jsx(we,{checked:r.people.includes(b.uid),hint:String(b.n),icon:t.jsx(To,{person:{userId:b.uid,label:b.name??b.uid},size:18}),onSelect:as(()=>y({people:Pn(r.people,b.uid)})),children:t.jsx(mk,{uid:b.uid,kept:b.name})},b.uid))}),l&&t.jsxs(t.Fragment,{children:[t.jsx(Ae,{}),',
+    replace: 'children:ta(b.agent)},b.agent))}),l&&t.jsxs(t.Fragment,{children:[t.jsx(Ae,{}),',
+    already: 'children:ta(b.agent)},b.agent))}),l&&t.jsxs(t.Fragment,{children:[t.jsx(Ae,{}),',
+  });
+  s = patchUnique(s, f, {
+    label: 'v121 remove people active-filter chip in pD',
+    find: '...n.agents.map(i=>({key:`a${i}`,label:ta(i),off:()=>o({agents:n.agents.filter(l=>l!==i)})})),...n.people.map(i=>({key:`p${i}`,label:t.jsx(mk,{uid:i,kept:e?.people.find(l=>l.uid===i)?.name}),off:()=>o({people:n.people.filter(l=>l!==i)})})),...n.final?',
+    replace: '...n.agents.map(i=>({key:`a${i}`,label:ta(i),off:()=>o({agents:n.agents.filter(l=>l!==i)})})),...n.final?',
+    already: '...n.agents.map(i=>({key:`a${i}`,label:ta(i),off:()=>o({agents:n.agents.filter(l=>l!==i)})})),...n.final?',
+  });
+
+  // v1.2.1 prune #3: Files Outputs (`产物`) — remove Mini-Apps tab (`data-lib-tab="app"`) & guard kind="app" -> "all"
+  s = patchUnique(s, f, {
+    label: 'v121 guard ue.setKind app -> all',
+    find: 'setSection:s=>e({section:s,words:"",seek:null}),setKind:s=>e({kind:s}),setBy:',
+    replace: 'setSection:s=>e({section:s,words:"",seek:null}),setKind:s=>e({kind:s==="app"?"all":s}),setBy:',
+    already: 'setSection:s=>e({section:s,words:"",seek:null}),setKind:s=>e({kind:s==="app"?"all":s}),setBy:',
+  });
+  s = patchUnique(s, f, {
+    label: 'v121 route VD outputs stage directly to XD',
+    find: 'function VD(){return ue(s=>s.kind)==="app"?t.jsx(ZD,{}):t.jsx(XD,{})}',
+    replace: 'function VD(){return t.jsx(XD,{})}',
+    already: 'function VD(){return t.jsx(XD,{})}',
+  });
+  s = patchUnique(s, f, {
+    label: 'v121 remove app tab & separator in $k and guard kind="app"',
+    find: 'function $k({counts:e,right:s}){const{session:n}=le(),a=ue(d=>d.kind),o=mt(n,Le({kinds:["app"]})).facets,r=o?o.kinds.find(d=>d.kind==="app")?.n??0:null,i=d=>{if(!e)return null;if(d==="all")return e.delivered??e.formats.reduce((m,h)=>m+h.n,0);const u=new Set(pu(d));return e.formats.filter(m=>u.has(m.format)).reduce((m,h)=>m+h.n,0)},l=d=>{ue.getState().setKind(d),Kt("kind","tabs",{kind:d})},c=f.useRef(null);return f.useEffect(()=>{const d=c.current?.querySelector(".is-on");d&&c.current&&(c.current.scrollLeft=Math.max(0,d.offsetLeft+d.offsetWidth-c.current.clientWidth))},[a]),t.jsxs("div",{className:"lib-toolbar",children:[t.jsxs("nav",{className:"lib-tabs",ref:c,children:[OD.filter(d=>d==="all"||(i(d)??0)>0||d===a).map(d=>t.jsxs("button",{type:"button",className:a===d?"is-on":"",onClick:()=>l(d),children:[t.jsx(Wh,{k:d}),i(d)!==null&&t.jsx("span",{children:i(d).toLocaleString()})]},d)),t.jsx("span",{className:"lib-tabs-sep","aria-hidden":"true"}),t.jsxs("button",{type:"button",className:a==="app"?"is-on":"","data-lib-tab":"app",onClick:()=>l("app"),children:[t.jsx(Wh,{k:"app"}),r!==null&&t.jsx("span",{children:r.toLocaleString()})]})]}),t.jsx("span",{className:"lib-grow"}),s]})}',
+    replace:
+      'function $k({counts:e,right:s}){const a=ue(d=>d.kind==="app"?"all":d.kind),o=mt(null,null).facets,r=o?o.kinds.find(d=>d.kind==="app")?.n??0:null,i=d=>{if(!e)return null;if(d==="all")return e.delivered??e.formats.reduce((m,h)=>m+h.n,0);const u=new Set(pu(d));return e.formats.filter(m=>u.has(m.format)).reduce((m,h)=>m+h.n,0)},l=d=>{const g=d==="app"?"all":d;ue.getState().setKind(g),Kt("kind","tabs",{kind:g})},c=f.useRef(null);return f.useEffect(()=>{const d=c.current?.querySelector(".is-on");d&&c.current&&(c.current.scrollLeft=Math.max(0,d.offsetLeft+d.offsetWidth-c.current.clientWidth))},[a]),t.jsxs("div",{className:"lib-toolbar",children:[t.jsxs("nav",{className:"lib-tabs",ref:c,children:[OD.filter(d=>d==="all"||(i(d)??0)>0||d===a).map(d=>t.jsxs("button",{type:"button",className:a===d?"is-on":"",onClick:()=>l(d),children:[t.jsx(Wh,{k:d}),i(d)!==null&&t.jsx("span",{children:i(d).toLocaleString()})]},d))]}),t.jsx("span",{className:"lib-grow"}),s]})}',
+    already:
+      'function $k({counts:e,right:s}){const a=ue(d=>d.kind==="app"?"all":d.kind),o=mt(null,null).facets,',
+  });
+  s = patchUnique(s, f, {
+    label: 'v121 guard XD kind app -> all',
+    find: 'function XD(){const e=Ce(),{session:s}=le(),n=ue(j=>j.kind),a=ue(j=>j.by),',
+    replace: 'function XD(){const e=Ce(),{session:s}=le(),n=ue(j=>j.kind==="app"?"all":j.kind),a=ue(j=>j.by),',
+    already: 'function XD(){const e=Ce(),{session:s}=le(),n=ue(j=>j.kind==="app"?"all":j.kind),a=ue(j=>j.by),',
+  });
+
+  // v1.2.1 prune #4: Files sidebar — remove entire mine/joined/all scope strip & Outside links (`对外链接`)
+  s = patchUnique(s, f, {
+    label: 'v121 disable scope strip in uk (parts="scope" returns null and scope list empty)',
+    find: 'w=[["mine","docs.filter.mine"],["joined","docs.filter.joined"],["all","docs.filter.all"]],g=f.useMemo(()=>{const b=m.trim().toLowerCase();return(e?.sessions??[]).filter(v=>!b||(v.title??"").toLowerCase().includes(b)||v.key.includes(b)).slice(0,40)},[e,m]);if(n==="scope")return t.jsx("div",{className:"mx-docs-scope",role:"tablist","aria-label":o("l.filter"),children:w.map(([b,v])=>t.jsx("button",{type:"button",role:"tab","aria-selected":r.scope===b,className:pe("mx-docs-scope-tab",r.scope===b&&"is-on"),onClick:()=>y({scope:b}),"data-mx-docs-scope":b,children:a(v)},b))});',
+    replace:
+      'w=[],g=f.useMemo(()=>{const b=m.trim().toLowerCase();return(e?.sessions??[]).filter(v=>!b||(v.title??"").toLowerCase().includes(b)||v.key.includes(b)).slice(0,40)},[e,m]);if(n==="scope")return null;',
+    already:
+      'w=[],g=f.useMemo(()=>{const b=m.trim().toLowerCase();return(e?.sessions??[]).filter(v=>!b||(v.title??"").toLowerCase().includes(b)||v.key.includes(b)).slice(0,40)},[e,m]);if(n==="scope")return null;',
+  });
+  s = patchUnique(s, f, {
+    label: 'v121 remove scope strip, shared nav item, and linked RPC in Files .lib-nav',
+    find: 'const m=mt(n,Le({linked:!0})),h=gk(),p=mt(n,h),y=mt(n,f.useMemo(()=>({}),[])),w=l.facets?l.facets.delivered??0:void 0;return a?t.jsxs("div",{className:"lib-nav",children:[t.jsx(uk,{facets:l.facets,grouping:!1,parts:"scope"}),t.jsx(nn,{id:"recent",icon:t.jsx(Id,{size:15}),label:e("lib.recent")}),h&&t.jsx(nn,{id:"saved",icon:t.jsx(yd,{size:15}),label:e("lib.saved"),n:p.facets&&p.total>0?p.total:void 0}),t.jsx(nn,{id:"out",icon:t.jsx(wa,{size:15}),label:e("lib.out"),n:w}),t.jsx(nn,{id:"docs",icon:t.jsx(xs,{size:15}),label:e("lib.docs"),n:l.facets&&w!==void 0?Math.max(0,l.total-w):void 0}),t.jsx(nn,{id:"shared",icon:t.jsx(vd,{size:15}),label:e("lib.shared"),n:m.facets?m.total:void 0}),t.jsxs("div",{className:"lib-nav-head",',
+    replace:
+      'const m=mt(null,null),h=gk(),p=mt(n,h),y=mt(n,f.useMemo(()=>({}),[])),w=l.facets?l.facets.delivered??0:void 0;return a?t.jsxs("div",{className:"lib-nav",children:[t.jsx(nn,{id:"recent",icon:t.jsx(Id,{size:15}),label:e("lib.recent")}),h&&t.jsx(nn,{id:"saved",icon:t.jsx(yd,{size:15}),label:e("lib.saved"),n:p.facets&&p.total>0?p.total:void 0}),t.jsx(nn,{id:"out",icon:t.jsx(wa,{size:15}),label:e("lib.out"),n:w}),t.jsx(nn,{id:"docs",icon:t.jsx(xs,{size:15}),label:e("lib.docs"),n:l.facets&&w!==void 0?Math.max(0,l.total-w):void 0}),t.jsxs("div",{className:"lib-nav-head",',
+    already:
+      'const m=mt(null,null),h=gk(),p=mt(n,h),y=mt(n,f.useMemo(()=>({}),[])),w=l.facets?l.facets.delivered??0:void 0;return a?t.jsxs("div",{className:"lib-nav",children:[t.jsx(nn,{id:"recent",icon:t.jsx(Id,{size:15}),label:e("lib.recent")}),',
+  });
+  s = patchUnique(s, f, {
+    label: 'v121 route Files section="shared" safely to GD (Recent)',
+    find: ':s==="docs"?t.jsx(s$,{}):s==="shared"?t.jsx(n$,{}):t.jsx(a$,{name:s.slice(7)},s)',
+    replace: ':s==="docs"?t.jsx(s$,{}):s==="shared"?t.jsx(GD,{}):t.jsx(a$,{name:s.slice(7)},s)',
+    already: ':s==="docs"?t.jsx(s$,{}):s==="shared"?t.jsx(GD,{}):t.jsx(a$,{name:s.slice(7)},s)',
+  });
+  s = patchUnique(s, f, {
+    label: 'v121 scrub lib.recent.subOpen scope mention (zh)',
+    find: '"lib.recent.subOpen":"你最近打开、编辑和收到的文件，不分我创建的 · 我参与的 · 全部"',
+    replace: '"lib.recent.subOpen":"你最近打开、编辑和收到的文件"',
+    already: '"lib.recent.subOpen":"你最近打开、编辑和收到的文件"',
+  });
+  s = patchUnique(s, f, {
+    label: 'v121 scrub lib.recent.subOpen scope mention (en)',
+    find: '"lib.recent.subOpen":"What you opened, edited and were handed lately — whichever of Mine · Joined · All"',
+    replace: '"lib.recent.subOpen":"What you opened, edited and were handed lately"',
+    already: '"lib.recent.subOpen":"What you opened, edited and were handed lately"',
+  });
+  s = patchUnique(s, f, {
+    label: 'v121 scrub lib.guide.saved.3 scope mention (zh)',
+    find: '"lib.guide.saved.3":"收藏不分「我创建的 · 我参与的 · 全部」，别人写的也在这里"',
+    replace: '"lib.guide.saved.3":"收藏的文件会固定在这里，随时一键打开"',
+    already: '"lib.guide.saved.3":"收藏的文件会固定在这里，随时一键打开"',
+  });
+  s = patchUnique(s, f, {
+    label: 'v121 scrub lib.guide.saved.3 scope mention (en)',
+    find: '"lib.guide.saved.3":"Saved ignores “Created by me · Edited by me · All”: what others wrote stays here too"',
+    replace: '"lib.guide.saved.3":"Saved files stay pinned here for one-click access"',
+    already: '"lib.guide.saved.3":"Saved files stay pinned here for one-click access"',
+  });
+  s = patchUnique(s, f, {
+    label: 'v121 scrub lib.guide.recent.3 share/outside-link mention (zh)',
+    find: '"lib.guide.recent.3":"打开任何一份，点右上角「分享」发到聊天，或建对外链接给空间以外的人看"',
+    replace: '"lib.guide.recent.3":"打开任何一份文件即可预览、评论，或交给智能体继续修改"',
+    already: '"lib.guide.recent.3":"打开任何一份文件即可预览、评论，或交给智能体继续修改"',
+  });
+  s = patchUnique(s, f, {
+    label: 'v121 scrub lib.guide.recent.3 share/outside-link mention (en)',
+    find: '"lib.guide.recent.3":"Open any of them and use Share to post it to a chat, or make an outside link for people outside the space"',
+    replace: '"lib.guide.recent.3":"Open any file to preview, comment, or hand it to an agent for edits"',
+    already: '"lib.guide.recent.3":"Open any file to preview, comment, or hand it to an agent for edits"',
+  });
+
+  // v1.2.1 prune #5: `文件怎么用` help modal (d$) & `? 怎么用` trigger (Sk)
+  s = patchUnique(s, f, {
+    label: 'v121 stub Sk files help trigger button',
+    find: 'function Sk({from:e}){const s=Ce();return t.jsxs("button",{type:"button",className:`lib-how${e==="empty"?" is-quiet":""}`,onClick:()=>{ue.getState().setHelp(!0),L("docs.home.help",{section:Ri(ue.getState().section),from:e})},"data-lib-how":e,children:[t.jsx(Dp,{size:13}),s("lib.how")]})}',
+    replace: 'function Sk(){return null}',
+    already: 'function Sk(){return null}',
+  });
+  s = patchUnique(s, f, {
+    label: 'v121 stub d$ files help modal',
+    find: 'function d$(){const e=Ce(),s=He(),n=ue(l=>l.help),',
+    replace: 'function d$(){return null;const e=Ce(),s=He(),n=ue(l=>l.help),',
+    already: 'function d$(){return null;',
+  });
+
   return s;
 });
 
@@ -1013,6 +1197,62 @@ editFile('assets/triage-pending-lCQ0IVcJ.js', (s, f) => {
       'function xHs(e,t){const r=t&&(e.models??[]).some(a=>a.id===t)?t:e.defaultModel??null,i=!!r&&!!e.effortByModel&&Object.prototype.hasOwnProperty.call(e.effortByModel,r),',
   });
 
+  // v1.2.1 prune #3: Classic workbench right-rail Mini-Apps button & divider (mls, bis)
+  s = patchUnique(s, f, {
+    label: 'v121 stub mls classic right-rail mini-apps divider and launcher',
+    find: 'function mls(){return Pn(t=>t.state!==null)?o.jsxs(o.Fragment,{children:[o.jsx("span",{"aria-hidden":"true",className:"my-0.5 h-px w-5 shrink-0 bg-[var(--edge-subtle)]"}),o.jsx(bis,{vertical:!0,max:5})]}):null}',
+    replace: 'function mls(){return null}',
+    already: 'function mls(){return null}',
+  });
+  s = patchUnique(s, f, {
+    label: 'v121 stub bis space-apps launcher component',
+    find: 'function bis({max:e=5,vertical:t=!0}){const n=fa(),s=Pn(C=>C.state!==null),',
+    replace: 'function bis({max:e=5,vertical:t=!0}){return null;const n=fa(),s=Pn(C=>C.state!==null),',
+    already: 'function bis({max:e=5,vertical:t=!0}){return null;',
+  });
+
+  // v1.2.1 prune #4: Default Files scope to "all" (show all files including agent-created docs)
+  s = patchUnique(s, f, {
+    label: 'v121 default b6 docs filter scope to all',
+    find: 'const m8s=["any","today","7d","30d","90d"],b6={scope:"mine",people:[],kinds:[],formats:[],sessions:[],agents:[],workspaces:[],final:!1,checks:!1,range:"any"};',
+    replace:
+      'const m8s=["any","today","7d","30d","90d"],b6={scope:"all",people:[],kinds:[],formats:[],sessions:[],agents:[],workspaces:[],final:!1,checks:!1,range:"any"};',
+    already:
+      'const m8s=["any","today","7d","30d","90d"],b6={scope:"all",people:[],kinds:[],formats:[],sessions:[],agents:[],workspaces:[],final:!1,checks:!1,range:"any"};',
+  });
+  s = patchUnique(s, f, {
+    label: 'v121 default enterDocs scope reset to all',
+    find: 'enterDocs:()=>e(t=>t.reveal?{}:t.landing&&Date.now()<t.landing.until?{filters:{...b6,...t.landing.filters},picked:[]}:{filters:{...t.filters,scope:"mine"},picked:[],landing:null}),',
+    replace:
+      'enterDocs:()=>e(t=>t.reveal?{}:t.landing&&Date.now()<t.landing.until?{filters:{...b6,...t.landing.filters},picked:[]}:{filters:{...t.filters,scope:"all"},picked:[],landing:null}),',
+    already:
+      'enterDocs:()=>e(t=>t.reveal?{}:t.landing&&Date.now()<t.landing.until?{filters:{...b6,...t.landing.filters},picked:[]}:{filters:{...t.filters,scope:"all"},picked:[],landing:null}),',
+  });
+
+  // v1.2.1 prune #6: Document Share popover (cms) & global share popover host (kms)
+  s = patchUnique(s, f, {
+    label: 'v121 stub cms document share popover',
+    find: 'function cms({meta:e,open:t,onClose:n,mayLock:s,anchor:a,phone:r=!1,from:i="doc",added:l=!1,tab:c}){const d=ha(),',
+    replace:
+      'function cms({meta:e,open:t,onClose:n,mayLock:s,anchor:a,phone:r=!1,from:i="doc",added:l=!1,tab:c}){return null;const d=ha(),',
+    already:
+      'function cms({meta:e,open:t,onClose:n,mayLock:s,anchor:a,phone:r=!1,from:i="doc",added:l=!1,tab:c}){return null;',
+  });
+  s = patchUnique(s, f, {
+    label: 'v121 stub kms global share popover host',
+    find: 'function kms(){const e=pd(n=>n.ask),t=qt()?.session??null;return ',
+    replace: 'function kms(){return null;const e=pd(n=>n.ask),t=qt()?.session??null;return ',
+    already: 'function kms(){return null;',
+  });
+
+  // v1.2.1 prune #7: Disable Turn Island tip eligibility (xzt)
+  s = patchUnique(s, f, {
+    label: 'v121 stub xzt turn island tip check',
+    find: 'function xzt(){const e=globalThis.jay;return e?.setTurnIslandEnabled?e:null}',
+    replace: 'function xzt(){return null}',
+    already: 'function xzt(){return null}',
+  });
+
   return s;
 });
 
@@ -1266,6 +1506,50 @@ editFile('assets/settings-modal-CejBoFnQ.js', (s, f) => {
     replace: () => target,
     already: target,
   });
+});
+
+// ---------------------------------------------------------------------------
+// 11b. doc-stage-0qgziWt0.js & starter-CO6ywkCF.js
+//      (v1.2.1 prune #1 & #6: doc detail share button & share/link/chat menus)
+// ---------------------------------------------------------------------------
+editFile('assets/doc-stage-0qgziWt0.js', (s, f) => {
+  s = patchUnique(s, f, {
+    label: 'v121 remove share, link, chat from doc-stage we menu',
+    find: 'we=[[...n?[{id:"share",icon:s.jsx(L,{name:"share",size:k}),label:d("docs.row.share"),run:l}]:[],...ve?[{id:"save",icon:s.jsx(Je,{size:k,fill:oe?"currentColor":"none","aria-hidden":!0}),label:d(oe?"docs.saved.remove":"docs.saved.add"),run:()=>void Ze(x,e.id,!oe,{from:n?"phone-menu":"menu",kind:e.kind})}]:[],{id:"link",icon:s.jsx(L,{name:"copyLink",size:k}),label:d("docs.row.copyLink"),run:()=>void It(e.id)},...ne?[{id:"chat",icon:s.jsx(L,{name:"toChat",size:k}),label:d("docs.row.sendChat"),run:p}]:[],...M&&e.kind!=="collection"?',
+    replace:
+      'we=[[...ve?[{id:"save",icon:s.jsx(Je,{size:k,fill:oe?"currentColor":"none","aria-hidden":!0}),label:d(oe?"docs.saved.remove":"docs.saved.add"),run:()=>void Ze(x,e.id,!oe,{from:n?"phone-menu":"menu",kind:e.kind})}]:[],...M&&e.kind!=="collection"?',
+    already:
+      'we=[[...ve?[{id:"save",icon:s.jsx(Je,{size:k,fill:oe?"currentColor":"none","aria-hidden":!0}),label:d(oe?"docs.saved.remove":"docs.saved.add"),run:()=>void Ze(x,e.id,!oe,{from:n?"phone-menu":"menu",kind:e.kind})}]:[],...M&&e.kind!=="collection"?',
+  });
+  s = patchUnique(s, f, {
+    label: 'v121 remove link, chat from doc-stage Oe app menu',
+    find: '...e.app?.url?[{id:"web",icon:s.jsx(Ao,{size:k,"aria-hidden":!0}),label:Z("app.web"),run:()=>void Zt(e,n?"phone":"menu")}]:[],...X.copy?[{id:"link",icon:s.jsx(L,{name:"copyLink",size:k}),label:Z("app.copy"),run:X.copy}]:[],...ne?[{id:"chat",icon:s.jsx(L,{name:"toChat",size:k}),label:d("docs.row.sendChat"),run:p}]:[],...X.hand?',
+    replace:
+      '...e.app?.url?[{id:"web",icon:s.jsx(Ao,{size:k,"aria-hidden":!0}),label:Z("app.web"),run:()=>void Zt(e,n?"phone":"menu")}]:[],...X.hand?',
+    already:
+      '...e.app?.url?[{id:"web",icon:s.jsx(Ao,{size:k,"aria-hidden":!0}),label:Z("app.web"),run:()=>void Zt(e,n?"phone":"menu")}]:[],...X.hand?',
+  });
+  s = patchUnique(s, f, {
+    label: 'v121 remove top-right share button [data-sd-share] from doc-stage hs toolbar',
+    find: '"data-sd-save":xe?"on":"off",children:s.jsx(Je,{fill:xe?"currentColor":"none",style:xe?{color:"var(--brand-cta)"}:void 0})}),!e.sharedToYou&&e.kind!=="app"&&(r?s.jsx(Re,{ref:X,size:"md",label:o("docs.row.share"),onClick:()=>c(g=>!g),"aria-haspopup":"dialog","aria-expanded":j,"data-sd-share":"",children:s.jsx(L,{name:"share"})}):s.jsx(be,{ref:X,size:"sm",tone:"primary",leading:s.jsx(L,{name:"share",size:14}),className:"sd-bar-share",title:f("head.shareHint"),onClick:()=>c(g=>!g),"aria-expanded":j,"data-sd-share":"",children:o("docs.row.share")})),s.jsx(Re,{ref:ve,size:"md",label:o("docs.head.more"),',
+    replace:
+      '"data-sd-save":xe?"on":"off",children:s.jsx(Je,{fill:xe?"currentColor":"none",style:xe?{color:"var(--brand-cta)"}:void 0})}),s.jsx(Re,{ref:ve,size:"md",label:o("docs.head.more"),',
+    already:
+      '"data-sd-save":xe?"on":"off",children:s.jsx(Je,{fill:xe?"currentColor":"none",style:xe?{color:"var(--brand-cta)"}:void 0})}),s.jsx(Re,{ref:ve,size:"md",label:o("docs.head.more"),',
+  });
+  return s;
+});
+
+editFile('assets/starter-CO6ywkCF.js', (s, f) => {
+  s = patchUnique(s, f, {
+    label: 'v121 remove art-chat, art-share, art-link, art-link-ver from starter artifact menu',
+    find: 'return v.push({id:"art-chat",label:t("b.sendToChat"),icon:a.jsx(z,{name:"toChat",size:12}),onClick:()=>void Ds(d,{kind:"docs",docs:[{id:c.id,rev:m?p:null}]}),group:n}),u&&v.push({id:"art-share",label:s("docs.row.share"),icon:a.jsx(z,{name:"share",size:12}),onClick:()=>void _s(d,c.id,"viewer")}),v.push({id:"art-link",label:t("b.copyLink"),icon:a.jsx(z,{name:"copyLink",size:12}),onClick:()=>void pe(c.id,null)}),m&&v.push({id:"art-link-ver",label:t("b.copyVerLink"),icon:a.jsx(z,{name:"copyLink",size:12}),onClick:()=>void pe(c.id,p)}),v.push({id:"art-download",label:t("b.downloadVer"),icon:a.jsx(z,{name:"download",size:12}),onClick:()=>void Je(d,c.id,x,l)}),',
+    replace:
+      'return v.push({id:"art-download",label:t("b.downloadVer"),icon:a.jsx(z,{name:"download",size:12}),onClick:()=>void Je(d,c.id,x,l),group:n}),',
+    already:
+      'return v.push({id:"art-download",label:t("b.downloadVer"),icon:a.jsx(z,{name:"download",size:12}),onClick:()=>void Je(d,c.id,x,l),group:n}),',
+  });
+  return s;
 });
 
 // ---------------------------------------------------------------------------

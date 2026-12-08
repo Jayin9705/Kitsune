@@ -597,6 +597,35 @@ function purifyServerMain() {
   src = r.src;
   report.worklogDispose = r.status;
 
+  // 6q) Cache per-turn & per-session ttfbMs on turn.finish and expose it on listTrafficCalls ($dt) rows.
+  const ttfbRecordOld =
+    '"ttfbMs":x5["firstByteAt"]===null?null:Math["max"](0,x5["firstByteAt"]-x5["startedAt"]),';
+  const ttfbRecordPatched =
+    '"ttfbMs":(()=>{let _tf=x5["firstByteAt"]===null?null:Math["max"](0,x5["firstByteAt"]-x5["startedAt"]);if(_tf!=null&&Number["isFinite"](_tf)){let _m=globalThis["__kitsuneTtfb"]||(globalThis["__kitsuneTtfb"]={"byTurn":new Map,"bySess":new Map}),_sid=ew(b10);if(x5["taskId"]){_m["byTurn"]["delete"](x5["taskId"]);_m["byTurn"]["set"](x5["taskId"],_tf);if(_m["byTurn"]["size"]>512)_m["byTurn"]["delete"](_m["byTurn"]["keys"]()["next"]()["value"])}if(_sid){_m["bySess"]["delete"](_sid);_m["bySess"]["set"](_sid,_tf);if(_m["bySess"]["size"]>256)_m["bySess"]["delete"](_m["bySess"]["keys"]()["next"]()["value"])}}return _tf})(),';
+  r = replaceAnchor(
+    src,
+    'turn.finish ttfbMs cache',
+    ttfbRecordOld,
+    ttfbRecordPatched,
+    (s) => s.includes(ttfbRecordPatched),
+  );
+  src = r.src;
+  report.ttfbRecord = r.status;
+
+  const ttfbExposeOld =
+    'q5=p10["map"](x5=>{let y4=bHr(x5);return{"id":x5["id"],"ts":Date["parse"](x5["ts"]),"sessionId":x5["sessionId"],';
+  const ttfbExposePatched =
+    'q5=p10["map"]((x5,_ti)=>{let y4=bHr(x5),_tm=globalThis["__kitsuneTtfb"],_tf=typeof x5["ttfbMs"]=="number"&&Number["isFinite"](x5["ttfbMs"])?x5["ttfbMs"]:x5["turnId"]&&_tm?.["byTurn"]?.["has"](x5["turnId"])?_tm["byTurn"]["get"](x5["turnId"]):_ti===0&&k5===0&&x5["sessionId"]&&_tm?.["bySess"]?.["has"](x5["sessionId"])?_tm["bySess"]["get"](x5["sessionId"]):null;return{..._tf!=null?{"ttfbMs":_tf}:{},"id":x5["id"],"ts":Date["parse"](x5["ts"]),"sessionId":x5["sessionId"],';
+  r = replaceAnchor(
+    src,
+    'listTrafficCalls $dt ttfbMs field',
+    ttfbExposeOld,
+    ttfbExposePatched,
+    (s) => s.includes(ttfbExposePatched),
+  );
+  src = r.src;
+  report.ttfbExpose = r.status;
+
   // 7) Strip email URI scheme from app linkifiers and safeHref (prefiltered single pass)
   const mailScheme = ['mail', 'to:'].join('');
   let mailStripped = 0;

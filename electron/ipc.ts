@@ -19,6 +19,7 @@ import type {
   AppInfo,
   BackendLogDelta,
   CloseActionState,
+  PortalSettings,
   RenderModeState,
   ServerInfo,
   ShortcutState,
@@ -45,6 +46,22 @@ interface Deps {
 }
 
 const DEFAULT_WINDOW_SHORTCUT = 'Alt+Shift+K';
+
+export const WIN_TITLE_BAR_OVERLAY_HEIGHT = 36;
+
+export function buildTitleBarOverlay(
+  theme: PortalSettings['theme'],
+  ui: PortalSettings['ui'],
+): Electron.TitleBarOverlay {
+  if (ui === 'rebuilt') {
+    return theme === 'light'
+      ? { color: '#f1f1f4', symbolColor: '#1b1b21', height: WIN_TITLE_BAR_OVERLAY_HEIGHT }
+      : { color: '#1a1b20', symbolColor: '#e7e7ea', height: WIN_TITLE_BAR_OVERLAY_HEIGHT };
+  }
+  return theme === 'light'
+    ? { color: '#f7f7f8', symbolColor: '#18181b', height: WIN_TITLE_BAR_OVERLAY_HEIGHT }
+    : { color: '#212121', symbolColor: '#ecebe7', height: WIN_TITLE_BAR_OVERLAY_HEIGHT };
+}
 
 let cleanupWindowShortcut: (() => void) | null = null;
 const activeNotifications = new Set<Notification>();
@@ -449,15 +466,21 @@ export function registerIpc({
     ((e: Electron.IpcMainEvent, opts: { color?: string; symbolColor?: string; height?: number }) => {
       const win = senderWin(e.sender);
       if (!win || !opts || typeof opts !== 'object') return;
+      const color = typeof opts.color === 'string' ? opts.color.trim() : '';
+      const symbolColor = typeof opts.symbolColor === 'string' ? opts.symbolColor.trim() : '';
+      const height =
+        typeof opts.height === 'number' && Number.isFinite(opts.height) && opts.height >= 16 && opts.height <= 128
+          ? Math.round(opts.height)
+          : undefined;
+      const nextOverlay: Electron.TitleBarOverlayOptions = {
+        ...(color ? { color } : {}),
+        ...(symbolColor ? { symbolColor } : {}),
+        ...(height !== undefined ? { height } : {}),
+      };
+      if (Object.keys(nextOverlay).length === 0) return;
       try {
         if (typeof win.setTitleBarOverlay === 'function') {
-          win.setTitleBarOverlay({
-            ...(typeof opts.color === 'string' ? { color: opts.color } : {}),
-            ...(typeof opts.symbolColor === 'string' ? { symbolColor: opts.symbolColor } : {}),
-            ...(typeof opts.height === 'number' && Number.isFinite(opts.height)
-              ? { height: Math.round(opts.height) }
-              : {}),
-          });
+          win.setTitleBarOverlay(nextOverlay);
         }
       } catch {
         /* ignore when window uses standard native chrome */
@@ -759,13 +782,23 @@ export function registerIpc({
   handle(CH.agentsList, () => readAgents());
   handle(CH.vendorInfo, () => vendorInfo());
   handle(CH.settingsGet, () => readSettings());
-  handle(CH.settingsSet, (_e, patch: unknown) => {
+  handle(CH.settingsSet, (e, patch: unknown) => {
     if (typeof patch !== 'object' || patch === null || Array.isArray(patch)) {
       throw new Error('invalid settings patch');
     }
     const next = writeSettings(patch);
     if (next.theme === 'dark' || next.theme === 'light') {
       nativeTheme.themeSource = next.theme;
+      if (process.platform === 'win32' && 'theme' in (patch as Record<string, unknown>)) {
+        const win = senderWin(e.sender);
+        if (win && typeof win.setTitleBarOverlay === 'function') {
+          try {
+            win.setTitleBarOverlay(buildTitleBarOverlay(next.theme, ui));
+          } catch {
+            /* ignore when window uses standard native chrome */
+          }
+        }
+      }
     }
     return next;
   });

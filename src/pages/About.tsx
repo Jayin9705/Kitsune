@@ -44,7 +44,7 @@ export function About() {
           rows={[
             { k: '作者', v: <span className="mono">jay</span> },
             { k: '开源协议', v: <span className="mono">MIT License</span> },
-            { k: '版本', v: <span className="mono">1.2.0</span> },
+            { k: '版本', v: <span className="mono">1.2.1</span> },
             { k: '默认本地端口', v: <span className="mono">4970（127.0.0.1）</span> },
             {
               k: 'window.jay',

@@ -1,0 +1,339 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const patchUiPath = path.join(root, 'scripts', 'patch-ui.mjs');
+const purifyServerPath = path.join(root, 'scripts', 'purify-server.mjs');
+const rendererAssetsDir = path.join(root, 'vendor', 'renderer', 'assets');
+const serverMainPath = path.join(root, 'vendor', 'server-main.cjs');
+
+interface FooterHelpers {
+  kitsuneFmtDuration: (secs: number) => string;
+  kitsuneFmtExactClock: (ms: number, nowMs: number, zh: boolean, ja: boolean) => string;
+  kitsuneNormPlan: (raw: unknown) => { label: string; tier: string } | null;
+  kitsuneShortWinLabel: (label: unknown, idx: number, secs: number | null) => string;
+  kitsuneWinTitle: (label: unknown, tFn: ((k: string) => string) | null, zh: boolean, ja: boolean) => string;
+  kitsuneFmtSec: (ms: unknown) => string | null;
+  kitsuneFmtDurationMs: (ms: unknown) => { val: string; unit: string } | null;
+  kitsuneTtfbTier: (ms: unknown, zh: boolean, ja: boolean) => { cls: string; label: string } | null;
+  kitsuneCacheSavingsPct: (hitPercent: unknown) => number;
+  kitsuneFmtCost: (usd: unknown) => string | null;
+  kitsuneCtxTier: (pct: number) => string;
+  kitsuneRecordTtfb: (key: string, ms: number) => void;
+  kitsuneTtfbMap: Map<string, number>;
+  kitsuneSummarizeTraffic: (
+    rows: Array<Record<string, unknown>>,
+    total: number,
+  ) => Record<string, unknown>;
+}
+
+function loadPureFooterHelpers(): FooterHelpers {
+  const scriptSrc = fs.readFileSync(patchUiPath, 'utf8');
+  const start = scriptSrc.indexOf('const INJECTED_HELPERS = [');
+  const end = scriptSrc.indexOf("].join('');", start);
+  if (start === -1 || end === -1) {
+    throw new Error('Could not locate INJECTED_HELPERS array in scripts/patch-ui.mjs');
+  }
+  const arrayExpr = scriptSrc.slice(start + 'const INJECTED_HELPERS = '.length, end + "].join('')".length);
+  const injectedCode = vm.runInNewContext(arrayExpr) as string;
+
+  // Slice only the pure utility declarations before React memo components
+  const cut = injectedCode.indexOf('function kitsuneBoltIcon(');
+  if (cut === -1) {
+    throw new Error('Could not locate kitsuneBoltIcon boundary in INJECTED_HELPERS');
+  }
+  const pureCode = injectedCode.slice(0, cut);
+
+  const sandbox: Record<string, unknown> = {
+    tJ: (s: string) => `fallback:${s}`,
+    Ts: (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n)),
+    Aj: (out: number, dur: number) =>
+      Number.isFinite(out) && Number.isFinite(dur) && out > 0 && dur > 0 ? out / (dur / 1e3) : null,
+  };
+  const exportsList = [
+    'kitsuneFmtDuration',
+    'kitsuneFmtExactClock',
+    'kitsuneNormPlan',
+    'kitsuneShortWinLabel',
+    'kitsuneWinTitle',
+    'kitsuneFmtSec',
+    'kitsuneFmtDurationMs',
+    'kitsuneTtfbTier',
+    'kitsuneCacheSavingsPct',
+    'kitsuneFmtCost',
+    'kitsuneCtxTier',
+    'kitsuneRecordTtfb',
+    'kitsuneTtfbMap',
+    'kitsuneSummarizeTraffic',
+  ];
+  vm.runInNewContext(`${pureCode};__exports={${exportsList.join(',')}};`, sandbox);
+  return sandbox.__exports as FooterHelpers;
+}
+
+describe('v1.2.1 Option A+ composer footer helpers', () => {
+  const h = loadPureFooterHelpers();
+
+  it('normalizes account plan tier badges cleanly and hides empty values', () => {
+    expect(h.kitsuneNormPlan('Google AI Ultra')).toEqual({ label: 'ULTRA', tier: 'ultra' });
+    expect(h.kitsuneNormPlan('Claude Pro')).toEqual({ label: 'PRO', tier: 'pro' });
+    expect(h.kitsuneNormPlan('prolite')).toEqual({ label: 'PRO LITE', tier: 'pro' });
+    expect(h.kitsuneNormPlan('claude_max')).toEqual({ label: 'MAX', tier: 'max' });
+    expect(h.kitsuneNormPlan('ChatGPT Plus')).toEqual({ label: 'PLUS', tier: 'max' });
+    expect(h.kitsuneNormPlan('enterprise_seat')).toEqual({ label: 'ENTERPRISE', tier: 'max' });
+    expect(h.kitsuneNormPlan('free')).toEqual({ label: 'FREE', tier: 'free' });
+    expect(h.kitsuneNormPlan('self_serve_pro')).toEqual({ label: 'PRO', tier: 'pro' });
+    expect(h.kitsuneNormPlan('   ')).toBeNull();
+    expect(h.kitsuneNormPlan(null)).toBeNull();
+    expect(h.kitsuneNormPlan(undefined)).toBeNull();
+  });
+
+  it('formats short quota window tags and localized window titles (zh/en/ja)', () => {
+    expect(h.kitsuneShortWinLabel('5h', 0, null)).toBe('5h');
+    expect(h.kitsuneShortWinLabel('7d', 1, null)).toBe('7d');
+    expect(h.kitsuneShortWinLabel('session', 0, null)).toBe('5h');
+    expect(h.kitsuneShortWinLabel('weekly', 1, null)).toBe('7d');
+    expect(h.kitsuneShortWinLabel('', 0, 3600)).toBe('5h');
+    expect(h.kitsuneShortWinLabel('', 1, 86400 * 5)).toBe('7d');
+
+    expect(h.kitsuneWinTitle('5h', null, true, false)).toBe('5 小时窗口');
+    expect(h.kitsuneWinTitle('7d', null, true, false)).toBe('7 天窗口');
+    expect(h.kitsuneWinTitle('5h', null, false, false)).toBe('5-hour window');
+    expect(h.kitsuneWinTitle('7d', null, false, false)).toBe('7-day window');
+    expect(h.kitsuneWinTitle('5h', null, false, true)).toBe('5時間ウィンドウ');
+    expect(h.kitsuneWinTitle('7d', null, false, true)).toBe('7日間ウィンドウ');
+  });
+
+  it('formats relative reset durations and exact clock labels (today vs future date)', () => {
+    expect(h.kitsuneFmtDuration(51 * 60)).toBe('51m');
+    expect(h.kitsuneFmtDuration(2 * 3600 + 15 * 60)).toBe('2h 15m');
+    expect(h.kitsuneFmtDuration(5 * 86400 + 15 * 3600)).toBe('5d 15h');
+    expect(h.kitsuneFmtDuration(0)).toBe('');
+
+    const now = new Date(2026, 11, 8, 17, 34, 0).getTime();
+    const laterToday = new Date(2026, 11, 8, 18, 25, 0).getTime();
+    const futureDay = new Date(2026, 11, 13, 8, 0, 0).getTime();
+
+    expect(h.kitsuneFmtExactClock(laterToday, now, true, false)).toBe('今日 18:25');
+    expect(h.kitsuneFmtExactClock(laterToday, now, false, false)).toBe('Today 18:25');
+    expect(h.kitsuneFmtExactClock(laterToday, now, false, true)).toBe('今日 18:25');
+    expect(h.kitsuneFmtExactClock(futureDay, now, true, false)).toBe('12/13 08:00');
+  });
+
+  it('computes TTFT formatting, semantic latency tiers, cache savings, cost, and 4-tier context levels', () => {
+    expect(h.kitsuneFmtSec(680)).toBe('0.68');
+    expect(h.kitsuneFmtSec(12400)).toBe('12.4');
+    expect(h.kitsuneFmtSec(-1)).toBeNull();
+    expect(h.kitsuneFmtSec(null)).toBeNull();
+
+    expect(h.kitsuneTtfbTier(680, true, false)).toEqual({ cls: 'ok', label: '极快' });
+    expect(h.kitsuneTtfbTier(680, false, false)).toEqual({ cls: 'ok', label: 'Fast' });
+    expect(h.kitsuneTtfbTier(1850, true, false)).toEqual({ cls: 'warn', label: '正常' });
+    expect(h.kitsuneTtfbTier(4200, true, false)).toEqual({ cls: 'err', label: '偏慢' });
+    expect(h.kitsuneTtfbTier(4200, false, true)).toEqual({ cls: 'err', label: '低速' });
+
+    expect(h.kitsuneFmtDurationMs(4200)).toEqual({ val: '4.2', unit: 's' });
+    expect(h.kitsuneFmtDurationMs(75000)).toEqual({ val: '1m 15', unit: 's' });
+    expect(h.kitsuneFmtDurationMs(0)).toBeNull();
+
+    expect(h.kitsuneCacheSavingsPct(98.2)).toBe(88);
+    expect(h.kitsuneCacheSavingsPct(50)).toBe(45);
+    expect(h.kitsuneCacheSavingsPct(0)).toBe(0);
+    expect(h.kitsuneCacheSavingsPct(Number.NaN)).toBe(0);
+
+    expect(h.kitsuneFmtCost(0.42)).toBe('$0.42');
+    expect(h.kitsuneFmtCost(0.0042)).toBe('$0.0042');
+    expect(h.kitsuneFmtCost(14.56)).toBe('$14.6');
+    expect(h.kitsuneFmtCost(0)).toBeNull();
+    expect(h.kitsuneFmtCost(null)).toBeNull();
+
+    expect(h.kitsuneCtxTier(16)).toBe('ok');
+    expect(h.kitsuneCtxTier(50)).toBe('warn');
+    expect(h.kitsuneCtxTier(75)).toBe('warn');
+    expect(h.kitsuneCtxTier(75.1)).toBe('orange');
+    expect(h.kitsuneCtxTier(85)).toBe('orange');
+    expect(h.kitsuneCtxTier(85.1)).toBe('err');
+    expect(h.kitsuneCtxTier(Number.NaN)).toBe('ok');
+  });
+
+  it('summarizes full traffic rows into latest/average/peak tok/s, ttfbMs, reasoning, and cumulative totals', () => {
+    const rows = [
+      // newest first
+      {
+        usage: 'metered',
+        durationMs: 4200,
+        ttfbMs: 680,
+        model: 'gemini-4-neon',
+        effort: 'xhigh',
+        input: 8400,
+        output: 362,
+        reasoning: 1200,
+        cacheRead: 469400,
+        cacheWrite: 19200,
+        costUsd: 0.25,
+      },
+      {
+        usage: 'metered',
+        durationMs: 2000,
+        ttfbMs: 900,
+        model: 'gemini-4-neon',
+        effort: 'high',
+        input: 10000,
+        output: 208,
+        reasoning: 500,
+        cacheRead: 300000,
+        cacheWrite: 0,
+        costUsd: 0.17,
+      },
+      {
+        // failed call should be excluded from speed & cumulative totals
+        usage: 'failed',
+        durationMs: 500,
+        input: 999999,
+        output: 999999,
+        costUsd: 99,
+      },
+    ];
+
+    const sum = h.kitsuneSummarizeTraffic(rows, 12);
+    expect(sum.state).toBe('known');
+    expect(sum.calls).toBe(2);
+    expect(sum.of).toBe(12);
+    expect(Number(sum.latest)).toBeCloseTo(362 / 4.2, 4);
+    expect(Number(sum.peak)).toBeCloseTo(208 / 2.0, 4);
+    expect(Number(sum.average)).toBeCloseTo((362 + 208) / 6.2, 4);
+    expect(sum.latestDurationMs).toBe(4200);
+    expect(sum.latestTtfbMs).toBe(680);
+    expect(sum.latestModel).toBe('gemini-4-neon');
+    expect(sum.latestEffort).toBe('xhigh');
+    expect(sum.latestOutput).toBe(362);
+    expect(sum.latestReasoning).toBe(1200);
+    expect(sum.latestCacheRead).toBe(469400);
+    expect(sum.latestCacheWrite).toBe(19200);
+    expect(sum.latestInput).toBe(8400);
+    expect(sum.totalInput).toBe(18400);
+    expect(sum.totalOutput).toBe(570);
+    expect(sum.totalReasoning).toBe(1700);
+    expect(sum.totalCacheRead).toBe(769400);
+    expect(sum.totalCacheWrite).toBe(19200);
+    expect(Number(sum.totalCostUsd)).toBeCloseTo(0.42, 6);
+    expect(sum.totalRows).toBe(12);
+
+    expect(h.kitsuneSummarizeTraffic([], 0).state).toBe('none');
+    expect(h.kitsuneSummarizeTraffic([{ usage: 'pending', durationMs: 0, output: 0 }], 1).state).toBe('pending');
+    expect(h.kitsuneSummarizeTraffic([{ usage: 'unknown', durationMs: 0, output: 0, input: 100 }], 1)).toMatchObject({
+      state: 'untimed',
+      totalInput: 100,
+    });
+  });
+
+  it('bounds client-side TTFT cache cleanly per sessionKey', () => {
+    h.kitsuneTtfbMap.clear();
+    h.kitsuneRecordTtfb('antigravity:s1', 640);
+    expect(h.kitsuneTtfbMap.get('antigravity:s1')).toBe(640);
+    h.kitsuneRecordTtfb('antigravity:s1', -5);
+    expect(h.kitsuneTtfbMap.get('antigravity:s1')).toBe(640);
+    for (let i = 0; i < 150; i += 1) {
+      h.kitsuneRecordTtfb(`s:${i}`, 100 + i);
+    }
+    expect(h.kitsuneTtfbMap.size).toBeLessThanOrEqual(128);
+  });
+});
+
+describe('v1.2.1 patch-ui.mjs & purify-server.mjs anchors and CSS invariants', () => {
+  it('defines Option A+ v5 composer footer markers, responsive breakpoints, and keeps Work Log patches intact', () => {
+    const patchUi = fs.readFileSync(patchUiPath, 'utf8');
+
+    // v5 footer markers
+    expect(patchUi).toContain('/*kitsune-ui-v5*/');
+    expect(patchUi).toContain('/* === Kitsune Composer Footer UI (patch-ui v5) === */');
+    expect(patchUi).toContain('kitsuneLeftQuota');
+    expect(patchUi).toContain('kitsuneRightHud');
+    expect(patchUi).toContain('kitsuneSummarizeTraffic');
+    expect(patchUi).toContain('"data-composer-hud":""');
+    expect(patchUi).toContain('"data-composer-context-gauge":!0');
+    expect(patchUi).toContain('"data-quota-plan":plan.tier');
+    expect(patchUi).toContain('"data-quota-blocked":"7d"');
+    expect(patchUi).toContain('align:"end"');
+    expect(patchUi).toContain('n.align==="end"&&e.right!=null?e.right-n.width:e.left,');
+
+    // Responsive @container session-pane breakpoints
+    expect(patchUi).toContain('@container session-pane (max-width:1039px)');
+    expect(patchUi).toContain('@container session-pane (max-width:759px)');
+    expect(patchUi).toContain('@container session-pane (max-width:539px)');
+
+    // Upgrade compatibility with existing v4/v3 patched vendor files
+    expect(patchUi).toContain("'/*kitsune-ui-v4*/'");
+    expect(patchUi).toContain("'/* === Kitsune Composer Footer UI (patch-ui v3) === */'");
+
+    // All existing Work Log patches preserved
+    expect(patchUi).toContain('/*kitsune-worklog-stage-v1*/');
+    expect(patchUi).toContain('/*kitsune-worklog-sidebar-v1*/');
+    expect(patchUi).toContain('/*kitsune-worklog-ml-v1*/');
+    expect(patchUi).toContain('buildWorklogUi');
+    expect(patchUi).toContain('spliceWorklogCss');
+
+    // Zero hardcoded theme background/text hexes in CSS_BLOCK (only semantic #f97316 orange tier)
+    const cssStart = patchUi.indexOf('const CSS_BLOCK = `');
+    const cssEnd = patchUi.indexOf('`;', cssStart);
+    const cssBlock = patchUi.slice(cssStart, cssEnd);
+    const hexMatches = cssBlock.match(/#[0-9a-fA-F]{3,8}\b/g) ?? [];
+    for (const hex of hexMatches) {
+      expect(hex.toLowerCase()).toBe('#f97316');
+    }
+  });
+
+  it('wires ttfbMs caching & listTrafficCalls exposure in purify-server.mjs while preserving Work Log hooks', () => {
+    const purifyServer = fs.readFileSync(purifyServerPath, 'utf8');
+    expect(purifyServer).toContain('report.worklogMount = r.status;');
+    expect(purifyServer).toContain('report.worklogDispose = r.status;');
+    expect(purifyServer).toContain('report.ttfbRecord = r.status;');
+    expect(purifyServer).toContain('report.ttfbExpose = r.status;');
+    expect(purifyServer).toContain('__kitsuneTtfb');
+  });
+
+  it('matches vendor bundles cleanly (ready for v4->v5 upgrade or already at v5)', () => {
+    const backLink = fs.readFileSync(path.join(rendererAssetsDir, 'back-link-CjrrYOzb.js'), 'utf8');
+    const triagePending = fs.readFileSync(path.join(rendererAssetsDir, 'triage-pending-lCQ0IVcJ.js'), 'utf8');
+    const css = fs.readFileSync(path.join(rendererAssetsDir, 'index-Y0VoBNNF.css'), 'utf8');
+    const serverMain = fs.readFileSync(serverMainPath, 'utf8');
+
+    const isV5 = backLink.includes('/*kitsune-ui-v5*/');
+    if (isV5) {
+      expect(backLink).not.toContain('/*kitsune-ui-v4*/');
+      expect(backLink).toContain('kitsuneRightHud');
+      expect(backLink).toContain('function Bce(e,n){return kitsuneSummarizeTraffic(e,n)}');
+      expect(backLink).toContain('turns:_kt,liveStartedAt:_kl,liveHasOutput:_ko');
+      expect(triagePending).toContain('n.align==="end"&&e.right!=null?e.right-n.width:e.left,');
+      expect(css).toContain('/* === Kitsune Composer Footer UI (patch-ui v5) === */');
+      expect(css).toContain('.kitsune-hud-capsule');
+      expect(css).toContain('.kitsune-plan-badge.is-ultra');
+      expect(css).toContain('@container session-pane (max-width:1039px)');
+      expect(css).toContain('/*kitsune-worklog-css-start*/');
+    } else {
+      // Pre-apply state: verify every upgrade anchor exists uniquely
+      expect(backLink.split('const Vce=232,Yce=248;function oS(').length - 1).toBe(1);
+      expect(
+        triagePending.split('const s=n.align==="center"&&e.right!=null?(e.left+e.right)/2-n.width/2:e.left,').length - 1,
+      ).toBe(1);
+      expect(css).toContain('/*kitsune-worklog-css-start*/');
+    }
+
+    const serverHasTtfb = serverMain.includes('__kitsuneTtfb');
+    if (serverHasTtfb) {
+      expect(serverMain).toContain('..._tf!=null?{"ttfbMs":_tf}:{}');
+    } else {
+      expect(
+        serverMain.split('"ttfbMs":x5["firstByteAt"]===null?null:Math["max"](0,x5["firstByteAt"]-x5["startedAt"]),')
+          .length - 1,
+      ).toBe(1);
+      expect(
+        serverMain.split(
+          'q5=p10["map"](x5=>{let y4=bHr(x5);return{"id":x5["id"],"ts":Date["parse"](x5["ts"]),"sessionId":x5["sessionId"],',
+        ).length - 1,
+      ).toBe(1);
+    }
+  });
+});

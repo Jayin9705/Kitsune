@@ -16,7 +16,7 @@ const triagePendingPath = path.join(vendorRendererAssetsDir, 'triage-pending-lCQ
 const backLinkPath = path.join(vendorRendererAssetsDir, 'back-link-CjrrYOzb.js');
 const settingsModalPath = path.join(vendorRendererAssetsDir, 'settings-modal-CejBoFnQ.js');
 
-const EXPECTED_VERSION = '1.2.0';
+const EXPECTED_VERSION = '1.2.1';
 const STALE_UPSTREAM_VERSION = ['0', '0', '867'].join('.');
 
 function findBalancedEnd(src: string, openIdx: number, openCh: string, closeCh: string): number {
@@ -89,8 +89,8 @@ function readVendorServer(): string | null {
   return fs.existsSync(vendorServerPath) ? fs.readFileSync(vendorServerPath, 'utf8') : null;
 }
 
-describe('version consistency (1.2.0)', () => {
-  it('keeps tracked manifests, Electron main, and renderer UI synced to 1.2.0', () => {
+describe('version consistency (1.2.1)', () => {
+  it('keeps tracked manifests, Electron main, and renderer UI synced to 1.2.1', () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')) as { version?: string };
     expect(pkg.version).toBe(EXPECTED_VERSION);
 
@@ -114,7 +114,7 @@ describe('version consistency (1.2.0)', () => {
     expect(aboutSrc).toContain(`<span className="mono">${EXPECTED_VERSION}</span>`);
   });
 
-  it('keeps vendor package, backend bundle, and settings modal synced to 1.2.0 with zero stale upstream version', () => {
+  it('keeps vendor package, backend bundle, and settings modal synced to 1.2.1 with zero stale upstream version', () => {
     if (fs.existsSync(vendorPkgPath)) {
       const vendorPkg = JSON.parse(fs.readFileSync(vendorPkgPath, 'utf8')) as { version?: string };
       expect(vendorPkg.version).toBe(EXPECTED_VERSION);

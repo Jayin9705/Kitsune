@@ -9,7 +9,7 @@ import {
   isWebviewRequestAllowed,
 } from '../shared/network-guard';
 import { Backend, isValidPort } from './backend';
-import { broadcastServerStatus, registerIpc } from './ipc';
+import { broadcastServerStatus, buildTitleBarOverlay, registerIpc } from './ipc';
 import {
   appRoot,
   defaultPort,
@@ -29,7 +29,7 @@ import type { PortalSettings, ServerInfo } from '../shared/types';
 
 const SMOKE = process.env.KITSUNE_SMOKE === '1';
 const DEV_URL = process.env.VITE_DEV_SERVER_URL ?? '';
-const PRODUCT_VERSION = '1.2.0';
+const PRODUCT_VERSION = '1.2.1';
 const WEBVIEW_PARTITION = 'persist:jay-browser';
 
 let uiVariant: 'rebuilt' | 'original' = 'original';
@@ -283,6 +283,12 @@ function createWindow(settings: PortalSettings): BrowserWindow {
     title: 'Kitsune',
     ...(windowIcon ? { icon: windowIcon } : {}),
     autoHideMenuBar: process.platform !== 'darwin',
+    ...(process.platform === 'win32'
+      ? {
+          titleBarStyle: 'hidden' as const,
+          titleBarOverlay: buildTitleBarOverlay(settings.theme, uiVariant),
+        }
+      : {}),
     webPreferences: {
       preload: preloadPath(),
       contextIsolation: true,

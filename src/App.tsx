@@ -57,11 +57,12 @@ export default function App() {
   }, []);
 
   const ui = app.data?.ui ?? settings.data.ui ?? 'rebuilt';
-  const version = server?.version ?? app.data?.productVersion ?? '1.2.0';
+  const version = server?.version ?? app.data?.productVersion ?? '1.2.1';
   const notReady = !server || server.phase !== 'ready';
 
   return (
     <div className="app">
+      <div className="titlebar-drag" aria-hidden="true" />
       <StatusBar
         server={server}
         error={error}

@@ -156,7 +156,7 @@ describe('Renderer UI patches & legacy 事项 label removal', () => {
     expect(triageLiveBoard).toContain('"data-channels-items":0');
 
     const css = fs.readFileSync(path.join(assetsDir, 'index-Y0VoBNNF.css'), 'utf8');
-    expect(css).toContain('/* === Kitsune Composer Footer UI (patch-ui v3) === */');
+    expect(css).toContain('/* === Kitsune Composer Footer UI (patch-ui v5) === */');
     expect(css).toContain('/*kitsune-worklog-css-start*/');
     expect(css).toContain('/*kitsune-worklog-css-end*/');
     const startIdx = css.indexOf('/*kitsune-worklog-css-start*/');
