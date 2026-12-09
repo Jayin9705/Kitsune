@@ -19,9 +19,13 @@ interface FooterHelpers {
   kitsuneFmtSec: (ms: unknown) => string | null;
   kitsuneFmtDurationMs: (ms: unknown) => { val: string; unit: string } | null;
   kitsuneTtfbTier: (ms: unknown, zh: boolean, ja: boolean) => { cls: string; label: string } | null;
-  kitsuneCacheSavingsPct: (hitPercent: unknown) => number;
+  kitsuneCacheSavingsPct: (readOrHit: unknown, write?: unknown, fresh?: unknown) => number;
   kitsuneFmtCost: (usd: unknown) => string | null;
   kitsuneCtxTier: (pct: number) => string;
+  kitsuneFmtWinTok: (n: unknown) => string;
+  kitsuneTtfbKey: (sessionKey: string, taskId?: string | null, startedAt?: number | null) => string;
+  kitsuneIsSeparateThoughtAgent: (agent: unknown) => boolean;
+  kitsuneEffectiveOut: (row: Record<string, unknown> | null) => number;
   kitsuneRecordTtfb: (key: string, ms: number) => void;
   kitsuneTtfbMap: Map<string, number>;
   kitsuneSummarizeTraffic: (
@@ -50,6 +54,7 @@ function loadPureFooterHelpers(): FooterHelpers {
   const sandbox: Record<string, unknown> = {
     tJ: (s: string) => `fallback:${s}`,
     Ts: (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n)),
+    sS: (s: string) => s.replace(/\.0(?=[kM]$)/, ''),
     Aj: (out: number, dur: number) =>
       Number.isFinite(out) && Number.isFinite(dur) && out > 0 && dur > 0 ? out / (dur / 1e3) : null,
   };
@@ -65,6 +70,10 @@ function loadPureFooterHelpers(): FooterHelpers {
     'kitsuneCacheSavingsPct',
     'kitsuneFmtCost',
     'kitsuneCtxTier',
+    'kitsuneFmtWinTok',
+    'kitsuneTtfbKey',
+    'kitsuneIsSeparateThoughtAgent',
+    'kitsuneEffectiveOut',
     'kitsuneRecordTtfb',
     'kitsuneTtfbMap',
     'kitsuneSummarizeTraffic',
@@ -136,12 +145,42 @@ describe('v1.2.1 Option A+ composer footer helpers', () => {
 
     expect(h.kitsuneFmtDurationMs(4200)).toEqual({ val: '4.2', unit: 's' });
     expect(h.kitsuneFmtDurationMs(75000)).toEqual({ val: '1m 15', unit: 's' });
+    expect(h.kitsuneFmtDurationMs(97000)).toEqual({ val: '1m 37', unit: 's' });
+    // Fixes 1m 60s / 60s boundary rounding bug
+    expect(h.kitsuneFmtDurationMs(59600)).toEqual({ val: '1m', unit: '' });
+    expect(h.kitsuneFmtDurationMs(119600)).toEqual({ val: '2m', unit: '' });
     expect(h.kitsuneFmtDurationMs(0)).toBeNull();
 
+    // Context window formatting reconciles 2^20 (1,048,576) cleanly as 1.05M
+    expect(h.kitsuneFmtWinTok(1_048_576)).toBe('1.05M');
+    expect(h.kitsuneFmtWinTok(1_000_000)).toBe('1M');
+    expect(h.kitsuneFmtWinTok(1_500_000)).toBe('1.5M');
+    expect(h.kitsuneFmtWinTok(2_000_000)).toBe('2M');
+    expect(h.kitsuneFmtWinTok(200_000)).toBe('200k');
+    expect(h.kitsuneFmtWinTok(262_144)).toBe('262.1k');
+
+    // Weighted cache savings formula accounts for cache write surcharge (0.9*read - 0.25*write) / total
+    expect(h.kitsuneCacheSavingsPct(5_300_000, 0, 169_100)).toBe(87);
+    expect(h.kitsuneCacheSavingsPct(100_000, 200_000, 10_000)).toBe(13);
+    expect(h.kitsuneCacheSavingsPct(0, 100_000, 10_000)).toBe(0);
+    expect(h.kitsuneCacheSavingsPct(0, 0, 0)).toBe(0);
+    // Single-arg fallback preserved
     expect(h.kitsuneCacheSavingsPct(98.2)).toBe(88);
     expect(h.kitsuneCacheSavingsPct(50)).toBe(45);
     expect(h.kitsuneCacheSavingsPct(0)).toBe(0);
     expect(h.kitsuneCacheSavingsPct(Number.NaN)).toBe(0);
+
+    // Client live TTFT keys cleanly by (sessionKey, taskId)
+    expect(h.kitsuneTtfbKey('antigravity:s1', 'task-22', 1_700_000_000)).toBe('antigravity:s1#task-22');
+    expect(h.kitsuneTtfbKey('antigravity:s1', null, 1_700_000_000)).toBe('antigravity:s1@1700000000');
+    expect(h.kitsuneTtfbKey('antigravity:s1', null, null)).toBe('antigravity:s1');
+
+    // Separate-thought agent detection (antigravity/gemini only; NEVER Claude/Codex)
+    expect(h.kitsuneIsSeparateThoughtAgent('antigravity')).toBe(true);
+    expect(h.kitsuneIsSeparateThoughtAgent('gemini')).toBe(true);
+    expect(h.kitsuneIsSeparateThoughtAgent('claude')).toBe(false);
+    expect(h.kitsuneIsSeparateThoughtAgent('codex')).toBe(false);
+    expect(h.kitsuneIsSeparateThoughtAgent('vibe')).toBe(false);
 
     expect(h.kitsuneFmtCost(0.42)).toBe('$0.42');
     expect(h.kitsuneFmtCost(0.0042)).toBe('$0.0042');
@@ -201,6 +240,7 @@ describe('v1.2.1 Option A+ composer footer helpers', () => {
     expect(sum.state).toBe('known');
     expect(sum.calls).toBe(2);
     expect(sum.of).toBe(12);
+    expect(sum.latestIsMetered).toBe(true);
     expect(Number(sum.latest)).toBeCloseTo(362 / 4.2, 4);
     expect(Number(sum.peak)).toBeCloseTo(208 / 2.0, 4);
     expect(Number(sum.average)).toBeCloseTo((362 + 208) / 6.2, 4);
@@ -220,6 +260,77 @@ describe('v1.2.1 Option A+ composer footer helpers', () => {
     expect(sum.totalCacheWrite).toBe(19200);
     expect(Number(sum.totalCostUsd)).toBeCloseTo(0.42, 6);
     expect(sum.totalRows).toBe(12);
+
+    // Antigravity/Gemini separate-thought TPS includes reasoning without double-counting Claude/Codex
+    const agSum = h.kitsuneSummarizeTraffic(
+      [
+        {
+          agent: 'antigravity',
+          usage: 'metered',
+          durationMs: 97000,
+          output: 4300,
+          reasoning: 2500,
+        },
+      ],
+      1,
+    );
+    expect(Number(agSum.latest)).toBeCloseTo((4300 + 2500) / 97, 4);
+
+    const claudeSum = h.kitsuneSummarizeTraffic(
+      [
+        {
+          agent: 'claude',
+          usage: 'metered',
+          durationMs: 10000,
+          output: 1200,
+          reasoning: 800,
+        },
+      ],
+      1,
+    );
+    expect(Number(claudeSum.latest)).toBeCloseTo(1200 / 10, 4);
+
+    // Stale-turn separation: untimed latest turn keeps its own tokens/TTFT/null duration without grabbing older row
+    const mixedSum = h.kitsuneSummarizeTraffic(
+      [
+        {
+          agent: 'antigravity',
+          usage: 'unknown',
+          durationMs: -1,
+          model: 'gemini-4-neon',
+          effort: 'xhigh',
+          input: 169100,
+          output: 900,
+          reasoning: 400,
+          cacheRead: 5300000,
+          cacheWrite: 0,
+        },
+        {
+          agent: 'antigravity',
+          usage: 'metered',
+          durationMs: 97000,
+          ttfbMs: 850,
+          model: 'gemini-3-pro',
+          effort: 'high',
+          input: 10000,
+          output: 4300,
+          reasoning: 2500,
+          cacheRead: 200000,
+          cacheWrite: 1200,
+        },
+      ],
+      22,
+    );
+    expect(mixedSum.state).toBe('known');
+    expect(mixedSum.latestIsMetered).toBe(false);
+    expect(mixedSum.latestDurationMs).toBeNull();
+    expect(mixedSum.latestMeteredDurationMs).toBe(97000);
+    expect(mixedSum.latestTtfbMs).toBeNull();
+    expect(mixedSum.latestModel).toBe('gemini-4-neon');
+    expect(mixedSum.latestOutput).toBe(900);
+    expect(mixedSum.latestReasoning).toBe(400);
+    expect(mixedSum.latestCacheWrite).toBe(0);
+    expect(Number(mixedSum.latest)).toBeCloseTo((4300 + 2500) / 97, 4);
 
     expect(h.kitsuneSummarizeTraffic([], 0).state).toBe('none');
     expect(h.kitsuneSummarizeTraffic([{ usage: 'pending', durationMs: 0, output: 0 }], 1).state).toBe('pending');
@@ -243,15 +354,20 @@ describe('v1.2.1 Option A+ composer footer helpers', () => {
 });
 
 describe('v1.2.1 patch-ui.mjs & purify-server.mjs anchors and CSS invariants', () => {
-  it('defines Option A+ v5 composer footer markers, responsive breakpoints, and keeps Work Log patches intact', () => {
+  it('defines Option A+ v6 composer footer markers, accuracy fixes, responsive breakpoints, and keeps Work Log patches intact', () => {
     const patchUi = fs.readFileSync(patchUiPath, 'utf8');
 
-    // v5 footer markers
-    expect(patchUi).toContain('/*kitsune-ui-v5*/');
+    // v6 footer markers & accuracy fixes
+    expect(patchUi).toContain('/*kitsune-ui-v6*/');
     expect(patchUi).toContain('/* === Kitsune Composer Footer UI (patch-ui v5) === */');
     expect(patchUi).toContain('kitsuneLeftQuota');
     expect(patchUi).toContain('kitsuneRightHud');
     expect(patchUi).toContain('kitsuneSummarizeTraffic');
+    expect(patchUi).toContain('kitsuneFmtWinTok');
+    expect(patchUi).toContain('kitsuneIsSeparateThoughtAgent');
+    expect(patchUi).toContain('liveTaskId:_ki');
+    expect(patchUi).toContain('总入(含缓存)');
+    expect(patchUi).toContain('In (incl. cache)');
     expect(patchUi).toContain('"data-composer-hud":""');
     expect(patchUi).toContain('"data-composer-context-gauge":!0');
     expect(patchUi).toContain('"data-quota-plan":plan.tier');
@@ -264,7 +380,8 @@ describe('v1.2.1 patch-ui.mjs & purify-server.mjs anchors and CSS invariants', (
     expect(patchUi).toContain('@container session-pane (max-width:759px)');
     expect(patchUi).toContain('@container session-pane (max-width:539px)');
 
-    // Upgrade compatibility with existing v4/v3 patched vendor files
+    // Upgrade compatibility with existing v5/v4/v3 patched vendor files
+    expect(patchUi).toContain("'/*kitsune-ui-v5*/'");
     expect(patchUi).toContain("'/*kitsune-ui-v4*/'");
     expect(patchUi).toContain("'/* === Kitsune Composer Footer UI (patch-ui v3) === */'");
 
@@ -294,18 +411,24 @@ describe('v1.2.1 patch-ui.mjs & purify-server.mjs anchors and CSS invariants', (
     expect(purifyServer).toContain('__kitsuneTtfb');
   });
 
-  it('matches vendor bundles cleanly (ready for v4->v5 upgrade or already at v5)', () => {
+  it('matches vendor bundles cleanly (ready for v5->v6 upgrade or already at v6)', () => {
     const backLink = fs.readFileSync(path.join(rendererAssetsDir, 'back-link-CjrrYOzb.js'), 'utf8');
     const triagePending = fs.readFileSync(path.join(rendererAssetsDir, 'triage-pending-lCQ0IVcJ.js'), 'utf8');
     const css = fs.readFileSync(path.join(rendererAssetsDir, 'index-Y0VoBNNF.css'), 'utf8');
     const serverMain = fs.readFileSync(serverMainPath, 'utf8');
 
+    const isV6 = backLink.includes('/*kitsune-ui-v6*/');
     const isV5 = backLink.includes('/*kitsune-ui-v5*/');
-    if (isV5) {
+    if (isV6 || isV5) {
       expect(backLink).not.toContain('/*kitsune-ui-v4*/');
       expect(backLink).toContain('kitsuneRightHud');
       expect(backLink).toContain('function Bce(e,n){return kitsuneSummarizeTraffic(e,n)}');
-      expect(backLink).toContain('turns:_kt,liveStartedAt:_kl,liveHasOutput:_ko');
+      if (isV6) {
+        expect(backLink).not.toContain('/*kitsune-ui-v5*/');
+        expect(backLink).toContain('turns:_kt,liveStartedAt:_kl,liveHasOutput:_ko,liveTaskId:_ki');
+      } else {
+        expect(backLink).toContain('turns:_kt,liveStartedAt:_kl,liveHasOutput:_ko');
+      }
       expect(triagePending).toContain('n.align==="end"&&e.right!=null?e.right-n.width:e.left,');
       expect(css).toContain('/* === Kitsune Composer Footer UI (patch-ui v5) === */');
       expect(css).toContain('.kitsune-hud-capsule');

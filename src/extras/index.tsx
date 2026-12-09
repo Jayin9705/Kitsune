@@ -2,15 +2,17 @@
  * Public entry point for Kitsune UI extras (`vendor/renderer/assets/kitsune-extras-ui.js`).
  * Exports `RailUpdateBadge`, `SystemExtras`, `ModelShareCardAction`, `ModelShareHubAction`,
  * `ModelShareModal`, `ModelShareSection`, `AgentDispatchStage`, `AgentDispatchPickerBadge`,
- * and `AgentDispatchPickerBar` wrapped in safe React error boundaries.
+ * and `AgentDispatchToolbarControl` wrapped in safe React error boundaries.
  */
 
 import React from 'react';
 import {
   AgentDispatchPickerBadge as AgentDispatchPickerBadgeInner,
-  AgentDispatchPickerBar as AgentDispatchPickerBarInner,
+  AgentDispatchToolbarControl as AgentDispatchToolbarControlInner,
   type AgentDispatchPickerBadgeProps,
-  type AgentDispatchPickerBarProps,
+  type AgentDispatchToolbarControlProps,
+  type NativeBrandIconComponent,
+  type NativeBrandIconProps,
 } from './AgentDispatchPicker';
 import {
   AgentDispatchStage as AgentDispatchStageInner,
@@ -137,22 +139,24 @@ export function AgentDispatchPickerBadge(props: AgentDispatchPickerBadgeProps): 
   );
 }
 
-export function AgentDispatchPickerBar(props: AgentDispatchPickerBarProps): React.ReactElement {
+export function AgentDispatchToolbarControl(props: AgentDispatchToolbarControlProps): React.ReactElement {
   return (
     <ExtrasErrorBoundary silent>
-      <AgentDispatchPickerBarInner {...props} />
+      <AgentDispatchToolbarControlInner {...props} />
     </ExtrasErrorBoundary>
   );
 }
 
 export type {
   AgentDispatchPickerBadgeProps,
-  AgentDispatchPickerBarProps,
   AgentDispatchStageProps,
+  AgentDispatchToolbarControlProps,
   ModelShareCardActionProps,
   ModelShareHubActionProps,
   ModelShareModalProps,
   ModelShareSectionProps,
+  NativeBrandIconComponent,
+  NativeBrandIconProps,
   RailUpdateBadgeProps,
   SystemExtrasProps,
 };

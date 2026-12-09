@@ -23,7 +23,7 @@ export const PERMISSION_TIERS: readonly PermissionTier[] = [
   'full-access',
 ] as const;
 
-export type DispatchTriggerMode = 'on-demand';
+export type DispatchTriggerMode = 'active' | 'on-demand';
 
 export type DispatchWorkerStatus = 'idle' | 'running' | 'error';
 
@@ -45,6 +45,8 @@ export interface CliDispatchConfig {
   reuseSession: boolean;
   timeoutSec: number;
   targets: DispatchTargetConfig[];
+  /** Optional custom dispatch instructions appended to the active policy prompt (trimmed, max 2000 chars). */
+  customPrompt: string;
   /** Optional upper-bound permission ceiling for all workers spawned by this brain CLI. */
   permissionCap?: PermissionTier | null;
 }
@@ -134,22 +136,25 @@ export interface DispatchResetWorkerResponse {
 export const DEFAULT_DISPATCH_TIMEOUT_SEC = 180;
 export const MIN_DISPATCH_TIMEOUT_SEC = 15;
 export const MAX_DISPATCH_TIMEOUT_SEC = 1800;
+export const MAX_DISPATCH_CUSTOM_PROMPT_CHARS = 2000;
 
 export const DEFAULT_CLI_DISPATCH_CONFIG: Readonly<CliDispatchConfig> = Object.freeze({
   enabled: false,
-  triggerMode: 'on-demand',
+  triggerMode: 'active',
   reuseSession: true,
   timeoutSec: DEFAULT_DISPATCH_TIMEOUT_SEC,
   targets: [],
+  customPrompt: '',
 });
 
 export function createDefaultCliDispatchConfig(): CliDispatchConfig {
   return {
     enabled: false,
-    triggerMode: 'on-demand',
+    triggerMode: 'active',
     reuseSession: true,
     timeoutSec: DEFAULT_DISPATCH_TIMEOUT_SEC,
     targets: [],
+    customPrompt: '',
   };
 }
 

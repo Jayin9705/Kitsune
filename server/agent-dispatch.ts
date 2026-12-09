@@ -4,6 +4,7 @@ import path from 'node:path';
 import fallbackAgentsCatalog from '../shared/agents.json';
 import {
   DEFAULT_DISPATCH_TIMEOUT_SEC,
+  MAX_DISPATCH_CUSTOM_PROMPT_CHARS,
   MAX_DISPATCH_TIMEOUT_SEC,
   MIN_DISPATCH_TIMEOUT_SEC,
   PERMISSION_TIERS,
@@ -19,6 +20,7 @@ import {
   type DispatchResetWorkerResponse,
   type DispatchStateResponse,
   type DispatchTargetConfig,
+  type DispatchTriggerMode,
   type DispatchWorkerBinding,
   type DispatchWorkersResponse,
   type PermissionTier,
@@ -72,11 +74,22 @@ const CATALOG_HOST_TIMEOUT_MS = 22_000;
 const ATOM_CATALOG_LAZY_TIMEOUT_MS = 20_000;
 const ATOM_CATALOG_REFRESH_TIMEOUT_MS = 28_000;
 const MAX_PERSISTED_WORKERS = 200;
+const MAX_KNOWN_WORKER_KEYS = 2000;
+const MAX_RETIRED_WORKER_META = 512;
+const SESSION_POLICY_SIG_MAX = 512;
 const MAX_WORKER_IDLE_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_REPLY_CHARS = 32_000;
 
 export const DISPATCH_TOOL_NAME = 'dispatch_agent';
 export const RESET_WORKER_TOOL_NAME = 'reset_dispatched_worker';
+
+export const DISPATCH_DISABLED_NOTICE =
+  '<agent-dispatch mode="disabled">Agent dispatch is now OFF. Do not attempt to call dispatch_agent; handle tasks directly.</agent-dispatch>';
+
+export interface DispatchPolicyPromptResult {
+  system: string;
+  prefix: string;
+}
 
 const READ_ONLY_PROMPT_CONSTRAINT =
   '[Permission Policy: READ-ONLY] You are running under a strict read-only permission tier inherited from the coordinator. Inspect, analyze, and answer ONLY. Do NOT edit, create, delete, or modify any files, and do NOT run state-mutating commands.';
@@ -260,7 +273,12 @@ export interface AgentDispatchRuntimeBridge {
   getPermissionTier: (agent: string, sessionId: string | null | undefined) => PermissionTier | null;
   getDriverPolicy: (agent: string, sessionId: string | null | undefined) => DriverPermissionPolicy | null;
   getVibeMode: (sessionId: string | null | undefined) => string | null;
-  getPolicyPrompt: (agent: string, sessionKey: string | null | undefined, isFirstTurn: boolean) => string;
+  getPolicyPrompt: (
+    agent: string,
+    sessionKey: string | null | undefined,
+    isFirstTurn: boolean,
+  ) => DispatchPolicyPromptResult;
+  getMcpSignature: (agent: string, sessionKey: string | null | undefined) => string;
   getTools: (sessionKey: string | null | undefined) => DispatchMcpToolDefinition[];
   handlesTool: (toolName: string | null | undefined) => boolean;
   isLongTool: (toolName: string | null | undefined) => boolean;
@@ -773,6 +791,15 @@ export function sanitizeDispatchTarget(raw: unknown, index = 0): DispatchTargetC
   };
 }
 
+function sanitizeCustomPrompt(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .replace(/\r\n?/g, '\n')
+    .replace(/\0/g, '')
+    .trim()
+    .slice(0, MAX_DISPATCH_CUSTOM_PROMPT_CHARS);
+}
+
 export function sanitizeCliDispatchConfig(raw: unknown): CliDispatchConfig {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return createDefaultCliDispatchConfig();
@@ -793,13 +820,18 @@ export function sanitizeCliDispatchConfig(raw: unknown): CliDispatchConfig {
       targets.push(uniqueId === t.id ? t : { ...t, id: uniqueId });
     }
   }
+  // Backwards-compatible: accept legacy 'on-demand' in persisted JSON and upgrade to 'active'.
+  const triggerMode: DispatchTriggerMode =
+    rec.triggerMode === 'on-demand' || rec.triggerMode === 'active' ? 'active' : 'active';
+  const customPrompt = sanitizeCustomPrompt(rec.customPrompt);
   const permissionCap = isValidPermissionTier(rec.permissionCap) ? rec.permissionCap : undefined;
   return {
     enabled: rec.enabled === true,
-    triggerMode: 'on-demand',
+    triggerMode,
     reuseSession: rec.reuseSession !== false,
     timeoutSec: clampTimeoutSec(rec.timeoutSec),
     targets,
+    customPrompt,
     ...(permissionCap ? { permissionCap } : {}),
   };
 }
@@ -819,7 +851,10 @@ export function sanitizeAgentDispatchConfigFile(raw: unknown): AgentDispatchConf
   return { version: 1, byAgent };
 }
 
-export function buildDispatchPolicyPrompt(targets: DispatchTargetConfig[]): string {
+export function buildDispatchPolicyPrompt(
+  targets: DispatchTargetConfig[],
+  customPrompt?: string,
+): string {
   const active = targets
     .filter((t) => t.enabled)
     .slice()
@@ -827,8 +862,8 @@ export function buildDispatchPolicyPrompt(targets: DispatchTargetConfig[]): stri
   if (active.length === 0) return '';
 
   const lines = [
-    '<agent-dispatch mode="on-demand">',
-    'You have optional executor agent(s) available via the `dispatch_agent` MCP tool (and `reset_dispatched_worker` to clear a worker\'s cached context):',
+    '<agent-dispatch mode="active">',
+    'Agent dispatch is ACTIVE. You are the coordinator/brain with local executor agent(s) available via the `dispatch_agent` MCP tool (and `reset_dispatched_worker` to clear a worker\'s cached session):',
   ];
   for (const t of active) {
     const parts = [`alias="${t.alias}"`, `agent="${t.agent}"`, `model="${t.model || 'default'}"`];
@@ -838,12 +873,17 @@ export function buildDispatchPolicyPrompt(targets: DispatchTargetConfig[]): stri
   }
   lines.push(
     'Rules:',
-    '1. ON-DEMAND ONLY: Do NOT call `dispatch_agent` autonomously for ordinary requests. Call it ONLY when the user explicitly asks to delegate/dispatch implementation or execution to another agent/model (e.g. "让 X 来写/执行", "派给 X", "dispatch/delegate to X").',
-    '2. When delegating, pass a clear, self-contained `task` (goal, file paths, constraints, expected verification) and optional concise `context`.',
-    '3. Reuse the same worker session by default (`fresh: false`) to preserve KV prompt cache; pass `fresh: true` only when starting unrelated work.',
-    '4. Workers inherit your current permission tier and cannot escalate permissions or recursively dispatch further workers.',
-    '</agent-dispatch>',
+    '1. PROACTIVE AUTONOMOUS DISPATCH: Once you finish analyzing requirements and planning implementation, coding, refactoring, file modification, or testing tasks, PROACTIVELY call `dispatch_agent` to delegate execution to the configured executor instead of slowly performing bulk edits yourself. Then verify the returned result and deliver the final answer.',
+    '2. WHEN TO HANDLE DIRECTLY: Handle directly without calling `dispatch_agent` only for pure Q&A, explanations, quick read-only inspection, trivial 1-line edits, or if the user explicitly asks you not to delegate.',
+    '3. SELF-CONTAINED BRIEF: Pass a clear, self-contained `task` (goal, exact file paths, constraints, expected verification) and optional concise `context` so the worker avoids redundant exploration.',
+    '4. SESSION REUSE: Reuse the same worker session by default (`fresh: false`) to preserve KV prompt cache across follow-up turns; pass `fresh: true` only when starting unrelated work.',
+    '5. PERMISSIONS & NO RECURSION: Workers inherit your current permission tier and cannot escalate permissions or recursively dispatch further workers.',
   );
+  const cleanCustom = sanitizeCustomPrompt(customPrompt);
+  if (cleanCustom) {
+    lines.push('<custom-dispatch-rules>', cleanCustom, '</custom-dispatch-rules>');
+  }
+  lines.push('</agent-dispatch>');
   return lines.join('\n');
 }
 
@@ -1066,6 +1106,14 @@ function atomicWriteJson(filePath: string, data: unknown): void {
 interface PersistedWorkersFile {
   version: 1;
   workers: DispatchWorkerBinding[];
+  knownWorkerKeys?: string[];
+}
+
+interface RetiredWorkerMeta {
+  parentSessionKey: string;
+  parentAgent: string;
+  targetId: string;
+  inheritedTier: PermissionTier;
 }
 
 function splitSessionKey(sessionKey: string | null | undefined): { agent: string; sessionId: string } | null {
@@ -1095,10 +1143,16 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
   const catalogInflight = new Map<string, Promise<DispatchCatalogResponse>>();
   let atomCatalogChain: Promise<unknown> = Promise.resolve();
 
-  // Active & persisted delegated worker bindings.
+  // Active reusable (or currently running) delegated worker bindings.
   const workerByKey = new Map<string, DispatchWorkerBinding>();
-  // Reverse lookup: `${parentSessionKey}\0${slotKey}` -> workerSessionKey
+  // Reverse lookup: `${parentSessionKey}\0${slotKey}` -> workerSessionKey (active reusable slot only).
   const slotToWorkerKey = new Map<string, string>();
+  // Persisted set of ALL delegated worker sessionKeys ever created (strict anti-recursion even after eviction/reset).
+  const knownWorkerKeys = new Set<string>();
+  // Bounded in-memory permission lookup metadata for retired/evicted workers (never escalates).
+  const retiredWorkerMeta = new Map<string, RetiredWorkerMeta>();
+  // Bounded LRU tracking last delivered policy signature per brain sessionKey for zero-bust mid-session toggles.
+  const sessionPolicySig = new Map<string, string>();
   // Background watchers for timed-out workers adopted asynchronously.
   const backgroundUnsubs = new Set<() => void>();
 
@@ -1106,10 +1160,69 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     return `${parentSessionKey}\0${slotKey}`;
   }
 
+  function rememberKnownWorkerKey(key: string): void {
+    if (!key) return;
+    if (knownWorkerKeys.has(key)) {
+      knownWorkerKeys.delete(key);
+    }
+    knownWorkerKeys.add(key);
+    if (knownWorkerKeys.size > MAX_KNOWN_WORKER_KEYS) {
+      const oldest = knownWorkerKeys.values().next().value;
+      if (oldest !== undefined) knownWorkerKeys.delete(oldest);
+    }
+  }
+
+  function rememberRetiredMeta(binding: DispatchWorkerBinding): void {
+    retiredWorkerMeta.delete(binding.workerSessionKey);
+    retiredWorkerMeta.set(binding.workerSessionKey, {
+      parentSessionKey: binding.parentSessionKey,
+      parentAgent: binding.parentAgent,
+      targetId: binding.targetId,
+      inheritedTier: binding.inheritedTier,
+    });
+    if (retiredWorkerMeta.size > MAX_RETIRED_WORKER_META) {
+      const oldest = retiredWorkerMeta.keys().next().value;
+      if (oldest !== undefined) retiredWorkerMeta.delete(oldest);
+    }
+  }
+
+  function evictWorkerFromActiveList(workerKey: string): void {
+    const existing = workerByKey.get(workerKey);
+    if (existing) {
+      rememberKnownWorkerKey(existing.workerSessionKey);
+      rememberRetiredMeta(existing);
+      workerByKey.delete(workerKey);
+      const idxKey = slotIndexKey(existing.parentSessionKey, existing.slotKey);
+      if (slotToWorkerKey.get(idxKey) === workerKey) {
+        slotToWorkerKey.delete(idxKey);
+      }
+    }
+  }
+
+  function setSessionPolicySig(key: string, sig: string): void {
+    sessionPolicySig.delete(key);
+    if (sig === 'off') return;
+    sessionPolicySig.set(key, sig);
+    if (sessionPolicySig.size > SESSION_POLICY_SIG_MAX) {
+      const oldest = sessionPolicySig.keys().next().value;
+      if (oldest !== undefined) sessionPolicySig.delete(oldest);
+    }
+  }
+
   function loadWorkersFromDisk(): void {
     const parsed = safeReadJson<PersistedWorkersFile>(workersFile);
-    if (!parsed || !Array.isArray(parsed.workers)) return;
+    if (!parsed || typeof parsed !== 'object') return;
+    if (Array.isArray(parsed.knownWorkerKeys)) {
+      for (const k of parsed.knownWorkerKeys) {
+        if (typeof k === 'string' && k.includes(':')) {
+          rememberKnownWorkerKey(k.trim());
+        }
+      }
+    }
+    if (!Array.isArray(parsed.workers)) return;
     const cutoff = Date.now() - MAX_WORKER_IDLE_AGE_MS;
+    // Keep only the newest binding per (parentSessionKey, slotKey) to clean legacy ghost entries.
+    const latestBySlot = new Map<string, DispatchWorkerBinding>();
     for (const item of parsed.workers) {
       if (!item || typeof item !== 'object') continue;
       if (
@@ -1122,6 +1235,7 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
       ) {
         continue;
       }
+      rememberKnownWorkerKey(item.workerSessionKey);
       const lastUsedAt = typeof item.lastUsedAt === 'number' && Number.isFinite(item.lastUsedAt) ? item.lastUsedAt : 0;
       if (lastUsedAt > 0 && lastUsedAt < cutoff) continue;
       const binding: DispatchWorkerBinding = {
@@ -1140,29 +1254,46 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
         // Any previously running turn before a restart is no longer actively awaited here.
         status: item.status === 'error' ? 'error' : 'idle',
       };
+      const idxKey = slotIndexKey(binding.parentSessionKey, binding.slotKey);
+      const prev = latestBySlot.get(idxKey);
+      if (!prev || binding.lastUsedAt >= prev.lastUsedAt) {
+        if (prev) rememberRetiredMeta(prev);
+        latestBySlot.set(idxKey, binding);
+      } else {
+        rememberRetiredMeta(binding);
+      }
+    }
+    for (const [idxKey, binding] of latestBySlot) {
       workerByKey.set(binding.workerSessionKey, binding);
-      slotToWorkerKey.set(slotIndexKey(binding.parentSessionKey, binding.slotKey), binding.workerSessionKey);
+      slotToWorkerKey.set(idxKey, binding.workerSessionKey);
     }
   }
 
   function persistWorkersToDisk(): void {
     const now = Date.now();
     const cutoff = now - MAX_WORKER_IDLE_AGE_MS;
+    // Only persist currently bound reusable slots (plus running workers, excluding ephemeral ones once settled).
     const all = [...workerByKey.values()]
-      .filter((w) => w.status === 'running' || w.lastUsedAt >= cutoff)
+      .filter((w) => {
+        if (w.status === 'running') return true;
+        if (w.lastUsedAt < cutoff) return false;
+        const idxKey = slotIndexKey(w.parentSessionKey, w.slotKey);
+        return slotToWorkerKey.get(idxKey) === w.workerSessionKey;
+      })
       .sort((a, b) => b.lastUsedAt - a.lastUsedAt);
     if (all.length > MAX_PERSISTED_WORKERS) {
       const dropped = all.splice(MAX_PERSISTED_WORKERS);
       for (const d of dropped) {
-        workerByKey.delete(d.workerSessionKey);
-        const idxKey = slotIndexKey(d.parentSessionKey, d.slotKey);
-        if (slotToWorkerKey.get(idxKey) === d.workerSessionKey) {
-          slotToWorkerKey.delete(idxKey);
-        }
+        evictWorkerFromActiveList(d.workerSessionKey);
       }
     }
+    const persistedKnown = [...knownWorkerKeys].slice(-MAX_KNOWN_WORKER_KEYS);
     try {
-      atomicWriteJson(workersFile, { version: 1, workers: all } satisfies PersistedWorkersFile);
+      atomicWriteJson(workersFile, {
+        version: 1,
+        workers: all,
+        knownWorkerKeys: persistedKnown,
+      } satisfies PersistedWorkersFile);
     } catch (err) {
       log(`failed to write ${workersFile}: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -1263,13 +1394,37 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     return null;
   }
 
+  function findRetiredWorkerMeta(
+    agent: string,
+    sessionIdOrKey: string | null | undefined,
+  ): RetiredWorkerMeta | null {
+    const raw = typeof sessionIdOrKey === 'string' ? sessionIdOrKey.trim() : '';
+    if (!raw) return null;
+    const direct = retiredWorkerMeta.get(raw);
+    if (direct) return direct;
+    if (agent) {
+      const keyed = retiredWorkerMeta.get(`${agent}:${raw}`);
+      if (keyed) return keyed;
+    }
+    if (!raw.includes(':')) {
+      const suffix = `:${raw}`;
+      for (const [k, m] of retiredWorkerMeta) {
+        if (k.endsWith(suffix)) return m;
+      }
+    }
+    return null;
+  }
+
   function isDelegatedWorker(sessionKey: string | null | undefined): boolean {
     const raw = typeof sessionKey === 'string' ? sessionKey.trim() : '';
     if (!raw) return false;
-    if (workerByKey.has(raw)) return true;
+    if (workerByKey.has(raw) || knownWorkerKeys.has(raw)) return true;
     if (!raw.includes(':')) {
       const suffix = `:${raw}`;
       for (const k of workerByKey.keys()) {
+        if (k.endsWith(suffix)) return true;
+      }
+      for (const k of knownWorkerKeys) {
         if (k.endsWith(suffix)) return true;
       }
     }
@@ -1281,12 +1436,28 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     sessionIdOrKey: string | null | undefined,
   ): PermissionTier | null {
     const binding = findWorkerBinding(agent, sessionIdOrKey);
-    if (!binding) return null;
-    const cliCfg = getCliConfig(binding.parentAgent);
-    const targetCfg = cliCfg.targets.find((t) => t.id === binding.targetId);
-    const liveTier = computeLiveBrainTier(binding.parentSessionKey, targetCfg?.permissionCap);
-    binding.inheritedTier = liveTier;
-    return liveTier;
+    if (binding) {
+      const cliCfg = getCliConfig(binding.parentAgent);
+      const targetCfg = cliCfg.targets.find((t) => t.id === binding.targetId);
+      const liveTier = computeLiveBrainTier(binding.parentSessionKey, targetCfg?.permissionCap);
+      binding.inheritedTier = liveTier;
+      return liveTier;
+    }
+    const retired = findRetiredWorkerMeta(agent, sessionIdOrKey);
+    if (retired) {
+      const cliCfg = getCliConfig(retired.parentAgent);
+      const targetCfg = cliCfg.targets.find((t) => t.id === retired.targetId);
+      const liveTier = computeLiveBrainTier(retired.parentSessionKey, targetCfg?.permissionCap);
+      retired.inheritedTier = liveTier;
+      return liveTier;
+    }
+    // Persisted known worker key without live parent binding (e.g., after restart + reset):
+    // enforce conservative 'ask' ceiling rather than allowing full-access escalation.
+    const raw = typeof sessionIdOrKey === 'string' ? sessionIdOrKey.trim() : '';
+    if (raw && (isDelegatedWorker(raw) || (agent && isDelegatedWorker(`${agent}:${raw}`)))) {
+      return 'ask';
+    }
+    return null;
   }
 
   function getDriverPolicyForWorker(
@@ -1416,6 +1587,10 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     const filterKey = typeof parentSessionKey === 'string' && parentSessionKey.trim() ? parentSessionKey.trim() : null;
     const out: DispatchWorkerBinding[] = [];
     for (const b of workerByKey.values()) {
+      if (b.status !== 'running') {
+        const idxKey = slotIndexKey(b.parentSessionKey, b.slotKey);
+        if (slotToWorkerKey.get(idxKey) !== b.workerSessionKey) continue;
+      }
       if (filterKey && b.parentSessionKey !== filterKey) continue;
       out.push({ ...b });
     }
@@ -1481,6 +1656,18 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     }
 
     saveConfigFile({ version: 1, byAgent: nextByAgent });
+    // Prune idle workers whose target was deleted from its parent agent's config.
+    let evicted = 0;
+    for (const b of [...workerByKey.values()]) {
+      if (b.status === 'running') continue;
+      const parentCfg = nextByAgent[b.parentAgent];
+      const stillDefined = parentCfg?.targets.some((t) => t.id === b.targetId);
+      if (parentCfg && !stillDefined) {
+        evictWorkerFromActiveList(b.workerSessionKey);
+        evicted += 1;
+      }
+    }
+    if (evicted > 0) persistWorkersToDisk();
     return getState();
   }
 
@@ -1666,11 +1853,7 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
           // ignore
         }
       }
-      workerByKey.delete(b.workerSessionKey);
-      const idxKey = slotIndexKey(b.parentSessionKey, b.slotKey);
-      if (slotToWorkerKey.get(idxKey) === b.workerSessionKey) {
-        slotToWorkerKey.delete(idxKey);
-      }
+      evictWorkerFromActiveList(b.workerSessionKey);
     }
 
     if (toRemove.length > 0) {
@@ -1680,13 +1863,30 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     return {
       ok: true,
       removed: toRemove.length,
-      workers: listWorkers(parentSessionKey ?? undefined),
+      // Always return the global worker list (consistent with GET /api/agent-dispatch/state)
+      // so calling reset-worker with a parentSessionKey filter never wipes other parents' workers in UI store.
+      workers: listWorkers(),
     };
   }
 
   // --------------------------------------------------------------------------
   // Runtime Bridge: MCP Tools, Policy Prompt & Worker Execution
   // --------------------------------------------------------------------------
+
+  function getActiveTargetsForAgent(agentRaw: string): {
+    parentAgent: string;
+    cliCfg: CliDispatchConfig;
+    activeTargets: DispatchTargetConfig[];
+  } | null {
+    const parentAgent = sanitizeIdToken(agentRaw, 48).toLowerCase();
+    if (!parentAgent) return null;
+    const cliCfg = getCliConfig(parentAgent);
+    if (!cliCfg.enabled) return null;
+    const runnable = getRunnableAgentIds();
+    const activeTargets = cliCfg.targets.filter((t) => t.enabled && runnable.has(t.agent));
+    if (activeTargets.length === 0) return null;
+    return { parentAgent, cliCfg, activeTargets };
+  }
 
   function getActiveTargetsForBrain(sessionKey: string | null | undefined): {
     parentAgent: string;
@@ -1696,27 +1896,112 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     const parsed = splitSessionKey(sessionKey);
     if (!parsed) return null;
     if (isDelegatedWorker(sessionKey)) return null;
-    const cliCfg = getCliConfig(parsed.agent);
-    if (!cliCfg.enabled) return null;
-    const runnable = getRunnableAgentIds();
-    const activeTargets = cliCfg.targets.filter((t) => t.enabled && runnable.has(t.agent));
-    if (activeTargets.length === 0) return null;
-    return { parentAgent: parsed.agent, cliCfg, activeTargets };
+    return getActiveTargetsForAgent(parsed.agent);
+  }
+
+  function computePolicySig(
+    active: { cliCfg: CliDispatchConfig; activeTargets: DispatchTargetConfig[] } | null,
+  ): string {
+    if (!active) return 'off';
+    const sorted = active.activeTargets
+      .slice()
+      .sort((a, b) => a.id.localeCompare(b.id));
+    const hash = crypto
+      .createHash('sha1')
+      .update(
+        JSON.stringify({
+          t: sorted.map((t) => [t.id, t.alias, t.agent, t.model ?? '', t.effort ?? '', t.roleNote]),
+          p: active.cliCfg.customPrompt || '',
+        }),
+      )
+      .digest('hex')
+      .slice(0, 12);
+    return `on:${hash}`;
+  }
+
+  /**
+   * Pure, side-effect-free MCP toolset signature for Layer-2 warm-process invalidation.
+   * Returns `'0'` when disabled/worker/no runnable targets, or `'1-<sha1-8>'` when active.
+   */
+  function getMcpSignature(
+    agent: string,
+    sessionKey: string | null | undefined,
+  ): string {
+    const rawKey = typeof sessionKey === 'string' ? sessionKey.trim() : '';
+    const cleanAgent = sanitizeIdToken(agent, 48).toLowerCase();
+    if (rawKey) {
+      if (isDelegatedWorker(rawKey)) return '0';
+      if (!rawKey.includes(':') && cleanAgent && isDelegatedWorker(`${cleanAgent}:${rawKey}`)) {
+        return '0';
+      }
+    }
+    const parsed = rawKey ? splitSessionKey(rawKey) : null;
+    const effectiveAgent = parsed?.agent || cleanAgent;
+    if (!effectiveAgent) return '0';
+    const active = getActiveTargetsForAgent(effectiveAgent);
+    if (!active) return '0';
+    const sorted = active.activeTargets
+      .slice()
+      .sort((a, b) => a.id.localeCompare(b.id));
+    const hash = crypto
+      .createHash('sha1')
+      .update(
+        JSON.stringify(
+          sorted.map((t) => [t.id, t.alias, t.agent, t.model ?? '', t.effort ?? '', t.roleNote]),
+        ),
+      )
+      .digest('hex')
+      .slice(0, 8);
+    return `1-${hash}`;
   }
 
   function getPolicyPrompt(
     agent: string,
     sessionKey: string | null | undefined,
     isFirstTurn: boolean,
-  ): string {
-    if (!sessionKey || isDelegatedWorker(sessionKey)) return '';
-    // Claude keeps identical systemPrompt across turns for prompt-cache stability;
-    // Codex caches developerInstructions on thread/start; ACP & other drivers prepend
-    // into W.prompt ONLY on the first native turn so turns 2..N never bust KV cache.
-    if (agent !== 'claude' && !isFirstTurn) return '';
-    const active = getActiveTargetsForBrain(sessionKey);
-    if (!active) return '';
-    return buildDispatchPolicyPrompt(active.activeTargets);
+  ): DispatchPolicyPromptResult {
+    const empty: DispatchPolicyPromptResult = { system: '', prefix: '' };
+    const cleanKey = typeof sessionKey === 'string' ? sessionKey.trim() : '';
+    if (!cleanKey || isDelegatedWorker(cleanKey)) return empty;
+
+    const cleanAgent = sanitizeIdToken(agent, 48).toLowerCase();
+    const active = getActiveTargetsForBrain(cleanKey);
+    const currentSig = computePolicySig(active);
+    const prevSig = isFirstTurn ? 'off' : (sessionPolicySig.get(cleanKey) ?? 'off');
+    setSessionPolicySig(cleanKey, currentSig);
+
+    if (cleanAgent === 'claude') {
+      if (currentSig !== 'off' && active) {
+        const policy = buildDispatchPolicyPrompt(active.activeTargets, active.cliCfg.customPrompt);
+        // Steady-state & Turn-1 & off->on (Layer-2 respawns Claude with fresh --append-system-prompt):
+        // return byte-identical `system` with empty `prefix` for 100% Anthropic prompt cache hits.
+        // On mid-session config/customPrompt edit (on:A -> on:B while warm), also deliver `prefix` once
+        // in case the warm process was not respawned (e.g., customPrompt-only change).
+        const warmConfigChanged = !isFirstTurn && prevSig.startsWith('on:') && prevSig !== currentSig;
+        return { system: policy, prefix: warmConfigChanged ? policy : '' };
+      }
+      if (!isFirstTurn && prevSig.startsWith('on:') && currentSig === 'off') {
+        return { system: '', prefix: DISPATCH_DISABLED_NOTICE };
+      }
+      return empty;
+    }
+
+    // All non-Claude drivers (antigravity, vibe, codex, kimi, opencode, grok, zcode, qwen, codebuddy, pi, dsh):
+    // - Steady-state (!isFirstTurn && prevSig === currentSig): 0 bytes injected -> 100% KV prompt cache preserved!
+    // - Leaves Codex W.systemPrompt untouched so WGt never drifts between Turn 1 and Turn 2.
+    if (!isFirstTurn && prevSig === currentSig) {
+      return empty;
+    }
+    if (currentSig !== 'off' && active) {
+      return {
+        system: '',
+        prefix: buildDispatchPolicyPrompt(active.activeTargets, active.cliCfg.customPrompt),
+      };
+    }
+    if (prevSig.startsWith('on:') && currentSig === 'off') {
+      return { system: '', prefix: DISPATCH_DISABLED_NOTICE };
+    }
+    return empty;
   }
 
   function getTools(sessionKey: string | null | undefined): DispatchMcpToolDefinition[] {
@@ -1733,7 +2018,7 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     return [
       {
         name: DISPATCH_TOOL_NAME,
-        description: `Delegate a concrete task on-demand to a configured local worker agent, inheriting your current permission tier and reusing the worker's cached session by default. Configured targets: ${targetList}.`,
+        description: `Proactively delegate concrete implementation, coding, refactoring, file modification, or testing tasks after planning to a configured local worker agent, inheriting your current permission tier and reusing the worker's cached session by default. Configured targets: ${targetList}.`,
         inputSchema: {
           type: 'object',
           properties: {
@@ -1921,13 +2206,19 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     let binding: DispatchWorkerBinding;
     let presetSessionId: string | undefined;
     const now = Date.now();
+    const keepReusableSlot = active.cliCfg.reuseSession;
 
     if (canReuse && prevBinding) {
       binding = prevBinding;
       binding.inheritedTier = inheritedTier;
       binding.lastUsedAt = now;
       binding.status = 'running';
+      rememberKnownWorkerKey(binding.workerSessionKey);
     } else {
+      // Evict superseded idle binding so replaced workers never accumulate in listWorkers().
+      if (keepReusableSlot && prevBinding && prevBinding.status !== 'running') {
+        evictWorkerFromActiveList(prevBinding.workerSessionKey);
+      }
       const workerSessionId = crypto.randomUUID();
       const workerSessionKey = `${target.agent}:${workerSessionId}`;
       presetSessionId = workerSessionId;
@@ -1947,8 +2238,11 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
         status: 'running',
       };
       // Register BEFORE host.prompt so anti-recursion and permission hooks see it immediately!
+      rememberKnownWorkerKey(workerSessionKey);
       workerByKey.set(workerSessionKey, binding);
-      slotToWorkerKey.set(idxKey, workerSessionKey);
+      if (keepReusableSlot) {
+        slotToWorkerKey.set(idxKey, workerSessionKey);
+      }
       try {
         options.suppressTitle?.(workerSessionKey);
       } catch {
@@ -1958,6 +2252,16 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     persistWorkersToDisk();
 
     const workerSessionKey = binding.workerSessionKey;
+    const settleBinding = (nextStatus: 'idle' | 'error') => {
+      binding.status = nextStatus;
+      binding.lastUsedAt = Date.now();
+      const isCurrentReusable =
+        keepReusableSlot && slotToWorkerKey.get(idxKey) === workerSessionKey;
+      if (!isCurrentReusable) {
+        evictWorkerFromActiveList(workerSessionKey);
+      }
+      persistWorkersToDisk();
+    };
     const workdir = await resolveWorkdirForParent(parentSessionKey, explicitWorkdir);
 
     const promptSections: string[] = [];
@@ -2065,8 +2369,7 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
 
     try {
       if (aborted) {
-        binding.status = 'idle';
-        persistWorkersToDisk();
+        settleBinding('idle');
         return {
           ok: false,
           message: JSON.stringify({ status: 'aborted', workerSessionKey }),
@@ -2097,8 +2400,7 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
       );
 
       if (!receipt || receipt.busy) {
-        binding.status = 'idle';
-        persistWorkersToDisk();
+        settleBinding('idle');
         return {
           ok: false,
           message: JSON.stringify({
@@ -2136,9 +2438,7 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
       await waitPromise;
 
       if (aborted) {
-        binding.status = 'idle';
-        binding.lastUsedAt = Date.now();
-        persistWorkersToDisk();
+        settleBinding('idle');
         return {
           ok: false,
           message: JSON.stringify({
@@ -2170,9 +2470,7 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
         const bgUnsub = host.onTurnSettled?.((key, tid, failure) => {
           if (key === workerSessionKey && (!settledTaskId || !tid || tid === settledTaskId)) {
             binding.turns += 1;
-            binding.status = failure ? 'error' : 'idle';
-            binding.lastUsedAt = Date.now();
-            persistWorkersToDisk();
+            settleBinding(failure ? 'error' : 'idle');
             if (typeof bgUnsub === 'function') {
               backgroundUnsubs.delete(bgUnsub);
               try {
@@ -2232,9 +2530,7 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
       const usage = summarizeUsage(finalSnap?.usage);
 
       binding.turns += 1;
-      binding.lastUsedAt = Date.now();
-      binding.status = rawError ? 'error' : 'idle';
-      persistWorkersToDisk();
+      settleBinding(rawError ? 'error' : 'idle');
 
       return {
         ok: !rawError,
@@ -2255,9 +2551,7 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
         }),
       };
     } catch (err) {
-      binding.status = 'error';
-      binding.lastUsedAt = Date.now();
-      persistWorkersToDisk();
+      settleBinding('error');
       const msg = err instanceof Error ? err.message : String(err);
       return {
         ok: false,
@@ -2305,7 +2599,7 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
         message: JSON.stringify({
           status: 'reset',
           removed: res.removed,
-          remainingWorkers: res.workers.length,
+          remainingWorkers: listWorkers(cleanKey).length,
         }),
       };
     }
@@ -2326,6 +2620,7 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     getDriverPolicy: getDriverPolicyForWorker,
     getVibeMode: getVibeModeForWorker,
     getPolicyPrompt,
+    getMcpSignature,
     getTools,
     handlesTool,
     isLongTool,
@@ -2340,6 +2635,7 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     disposed = true;
     catalogCache.clear();
     catalogInflight.clear();
+    sessionPolicySig.clear();
     for (const unsub of backgroundUnsubs) {
       try {
         unsub();
@@ -2368,6 +2664,7 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     getDriverPolicy: getDriverPolicyForWorker,
     getVibeMode: getVibeModeForWorker,
     getPolicyPrompt,
+    getMcpSignature,
     getTools,
     handlesTool,
     isLongTool,

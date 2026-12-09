@@ -17,11 +17,13 @@ import {
   formatDispatchTargetTag,
   getAgentDispatchSummary,
   normalizeCliDispatchConfig,
+  normalizeCustomPrompt,
   normalizeDispatchCatalog,
   normalizeDispatchState,
   normalizePermissionTier,
   resolveTargetEfforts,
 } from '../src/extras/agentDispatchStore';
+import { formatToolbarShortAlias } from '../src/extras/AgentDispatchPicker';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const liveVendorDir = path.join(root, 'vendor');
@@ -45,9 +47,10 @@ function makeSampleState(): DispatchStateResponse {
       byAgent: {
         antigravity: {
           enabled: true,
-          triggerMode: 'on-demand',
+          triggerMode: 'active',
           reuseSession: true,
           timeoutSec: 180,
+          customPrompt: '',
           targets: [
             {
               id: 'tgt-vibe-1',
@@ -71,9 +74,10 @@ function makeSampleState(): DispatchStateResponse {
         },
         claude: {
           enabled: false,
-          triggerMode: 'on-demand',
+          triggerMode: 'active',
           reuseSession: true,
           timeoutSec: 180,
+          customPrompt: '',
           targets: [
             {
               id: 'tgt-codex-1',
@@ -244,9 +248,10 @@ describe('v1.2.5 agentDispatchStore & simple-CORS HTTP client', () => {
     // Save config -> verify POST has ZERO custom headers and store notifies listeners immediately
     const updated = await agentDispatchStore.saveAgentConfig('claude', {
       enabled: true,
-      triggerMode: 'on-demand',
+      triggerMode: 'active',
       reuseSession: true,
       timeoutSec: 300,
+      customPrompt: 'Prefer Codex for large refactors.',
       targets: [
         {
           id: 'tgt-codex-1',
@@ -261,6 +266,18 @@ describe('v1.2.5 agentDispatchStore & simple-CORS HTTP client', () => {
     });
     expect(updated.enabledCount).toBe(2);
     expect(agentDispatchStore.getSnapshot().state?.config.byAgent.claude?.timeoutSec).toBe(300);
+    expect(agentDispatchStore.getSnapshot().state?.config.byAgent.claude?.customPrompt).toBe(
+      'Prefer Codex for large refactors.',
+    );
+
+    // 1-click toggleAgentEnabled flips ON -> OFF atomically with optimistic update
+    const toggledOff = await agentDispatchStore.toggleAgentEnabled('claude');
+    expect(toggledOff.config.byAgent.claude?.enabled).toBe(false);
+    expect(toggledOff.enabledCount).toBe(1);
+    const toggledOn = await agentDispatchStore.toggleAgentEnabled('claude', true);
+    expect(toggledOn.config.byAgent.claude?.enabled).toBe(true);
+    expect(toggledOn.config.byAgent.claude?.triggerMode).toBe('active');
+    expect(toggledOn.enabledCount).toBe(2);
 
     const configPost = fetchMock.mock.calls.find(
       ([u, init]) => String(u).includes('/api/agent-dispatch/config') && init?.method === 'POST',
@@ -284,10 +301,31 @@ describe('v1.2.5 agentDispatchStore & simple-CORS HTTP client', () => {
     expect(String(modelGets[0][0])).toContain('refresh=0');
     expect(String(modelGets[1][0])).toContain('refresh=1');
 
-    // Reset worker -> verify simple-CORS POST and immediate workers list update
+    // Reset worker -> verify simple-CORS POST and immediate global workers list replacement
+    liveState = {
+      ...liveState,
+      workers: [
+        ...liveState.workers,
+        {
+          parentSessionKey: 'claude:parent-2',
+          parentAgent: 'claude',
+          slotKey: 'tgt-codex-1',
+          targetId: 'tgt-codex-1',
+          targetAlias: 'Codex',
+          workerSessionKey: 'codex:worker-2',
+          workerAgent: 'codex',
+          workerModel: 'gpt-5-codex',
+          inheritedTier: 'ask',
+          turns: 1,
+          createdAt: 1_700_000_010_000,
+          lastUsedAt: 1_700_000_070_000,
+          status: 'idle',
+        },
+      ],
+    };
     const resetRes = await agentDispatchStore.resetWorker({ workerSessionKey: 'vibe:worker-1' });
     expect(resetRes.removed).toBe(1);
-    expect(agentDispatchStore.getSnapshot().state?.workers).toHaveLength(0);
+    expect(agentDispatchStore.getSnapshot().state?.workers.map((w) => w.workerSessionKey)).toEqual(['codex:worker-2']);
 
     const resetPost = fetchMock.mock.calls.find(
       ([u, init]) => String(u).includes('/api/agent-dispatch/reset-worker') && init?.method === 'POST',
@@ -296,6 +334,42 @@ describe('v1.2.5 agentDispatchStore & simple-CORS HTTP client', () => {
     expect(notifications.length).toBeGreaterThanOrEqual(3);
 
     unsubscribe();
+  });
+
+  it('rolls back optimistic toggleAgentEnabled state cleanly if POST fails', async () => {
+    const baseState = makeSampleState();
+    const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/api/agent-dispatch/state') && init?.method === 'GET') {
+        return new Response(JSON.stringify(baseState), { status: 200 });
+      }
+      if (url.includes('/api/agent-dispatch/config') && init?.method === 'POST') {
+        return new Response(JSON.stringify({ error: 'disk full' }), { status: 500 });
+      }
+      return new Response('not found', { status: 404 });
+    });
+
+    (globalThis as Record<string, unknown>).window = {
+      jay: {
+        getServerInfo: async () => ({ phase: 'ready', url: 'http://127.0.0.1:4899', token: 'tok-rollback' }),
+      },
+    };
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    await agentDispatchStore.load(true);
+    expect(agentDispatchStore.getSnapshot().state?.config.byAgent.claude?.enabled).toBe(false);
+
+    const seenEnabled: boolean[] = [];
+    const off = agentDispatchStore.subscribe(() => {
+      seenEnabled.push(Boolean(agentDispatchStore.getSnapshot().state?.config.byAgent.claude?.enabled));
+    });
+
+    await expect(agentDispatchStore.toggleAgentEnabled('claude')).rejects.toThrow('disk full');
+    // Optimistically flipped to true, then rolled back to false on failure
+    expect(seenEnabled).toEqual([true, false]);
+    expect(agentDispatchStore.getSnapshot().state?.config.byAgent.claude?.enabled).toBe(false);
+    expect(agentDispatchStore.getSnapshot().error).toBe('disk full');
+    off();
   });
 
   it('normalizes malformed payloads and computes accurate picker/stage summaries & target drafts', () => {
@@ -310,6 +384,7 @@ describe('v1.2.5 agentDispatchStore & simple-CORS HTTP client', () => {
       enabled: true,
       reuseSession: false,
       timeoutSec: 300,
+      customPrompt: `  ${'A'.repeat(2500)}  `,
       targets: [
         { id: 't1', alias: 'Fast', agent: 'vibe', model: 'deepseek-chat', effort: '', roleNote: 'code', enabled: true },
         { id: 't1', alias: 'Dup', agent: 'codex', enabled: true }, // duplicate id pruned
@@ -318,7 +393,10 @@ describe('v1.2.5 agentDispatchStore & simple-CORS HTTP client', () => {
     });
     expect(normCfg.targets).toHaveLength(1);
     expect(normCfg.targets[0].effort).toBeNull();
-    expect(normCfg.triggerMode).toBe('on-demand');
+    expect(normCfg.triggerMode).toBe('active');
+    expect(normCfg.customPrompt).toHaveLength(2000);
+    expect(normalizeCustomPrompt('  hello  ')).toBe('hello');
+    expect(normalizeCustomPrompt(null)).toBe('');
 
     const emptyNorm = normalizeDispatchState({});
     expect(emptyNorm).toEqual({
@@ -348,6 +426,10 @@ describe('v1.2.5 agentDispatchStore & simple-CORS HTTP client', () => {
     expect(formatDispatchTargetTag(agSummary.primaryTarget!, agSummary.agentLabels, '默认模型')).toBe(
       'Vibe 编码手 · deepseek-chat',
     );
+    expect(formatToolbarShortAlias(agSummary.primaryTarget!, agSummary.agentLabels)).toBe('Vibe 编码手');
+    expect(
+      formatToolbarShortAlias({ ...agSummary.primaryTarget!, alias: '' }, agSummary.agentLabels),
+    ).toBe('Mistral Vibe');
 
     const claudeSummary = getAgentDispatchSummary(state, 'claude');
     expect(claudeSummary.enabled).toBe(false);
@@ -368,15 +450,28 @@ describe('v1.2.5 agentDispatchStore & simple-CORS HTTP client', () => {
 });
 
 describe('v1.2.5 Agent Dispatch UI component & CSS structure', () => {
-  it('implements native stage, picker badge/bar, error boundaries, and theme-native ad- CSS', () => {
+  it('implements active-dispatch stage with custom prompt & BrandIcon, Composer toolbar toggle, non-colliding relay icon, and theme-native CSS', () => {
     const stageSrc = fs.readFileSync(path.join(root, 'src', 'extras', 'AgentDispatchStage.tsx'), 'utf8');
     expect(stageSrc).toContain('data-kitsune-dispatch-stage');
     expect(stageSrc).toContain('mx-lent-head drag-region');
     expect(stageSrc).toContain('no-drag');
     expect(stageSrc).toContain('__kitsuneDispatchFocus');
     expect(stageSrc).toContain('kitsune:dispatch-open');
-    expect(stageSrc).toContain('启用按需协同调度');
-    expect(stageSrc).toContain('按需触发');
+    expect(stageSrc).toContain('BrandIcon?: NativeBrandIconComponent');
+    expect(stageSrc).toContain('<BrandIcon brand={agent.id} size={18} />');
+    expect(stageSrc).toContain('<BrandIcon brand={selectedAgent.id} size={22} />');
+    expect(stageSrc).toContain('<BrandIcon brand={target.agent} size={15} />');
+    expect(stageSrc).toContain('<BrandIcon brand={worker.workerAgent} size={14} />');
+    // Active dispatch wording (Item #1)
+    expect(stageSrc).toContain('启用协同调度');
+    expect(stageSrc).toContain('开启后自动生效：大脑思考规划后将主动调用下方执行器干活，关闭时零注入零调用');
+    expect(stageSrc).not.toContain('绝不擅自触发');
+    expect(stageSrc).not.toContain('启用按需协同调度');
+    // Custom dispatch prompt editor (Item #1)
+    expect(stageSrc).toContain('自定义派遣提示词（可选）');
+    expect(stageSrc).toContain('恢复默认');
+    expect(stageSrc).toContain('data-dispatch-custom-prompt');
+    expect(stageSrc).toContain('MAX_DISPATCH_CUSTOM_PROMPT_CHARS');
     expect(stageSrc).toContain('权限继承');
     expect(stageSrc).toContain('同会话复用执行器');
     expect(stageSrc).toContain('添加执行器');
@@ -384,24 +479,36 @@ describe('v1.2.5 Agent Dispatch UI component & CSS structure', () => {
     expect(stageSrc).toContain('重置上下文');
 
     const pickerSrc = fs.readFileSync(path.join(root, 'src', 'extras', 'AgentDispatchPicker.tsx'), 'utf8');
+    // Non-colliding Lucide bidirectional relay icon (Item #3)
+    expect(pickerSrc).toContain('d="m16 3 4 4-4 4"');
+    expect(pickerSrc).toContain('d="M4 17h13a4 4 0 0 0 4-4v-1"');
+    expect(pickerSrc).not.toContain('cx="12" cy="5"');
+    // Picker badge kept; cramped picker bar replaced by Composer toolbar segmented control (Item #4)
     expect(pickerSrc).toContain('data-kitsune-dispatch-badge');
-    expect(pickerSrc).toContain('data-kitsune-dispatch-bar');
     expect(pickerSrc).toContain('if (!summary.isActive || !summary.primaryTarget) return null;');
-    expect(pickerSrc).not.toContain('ad-picker-dot');
-    expect(pickerSrc).toContain('协同调度 · 未开启');
-    expect(pickerSrc).toContain('协同调度 · 已开启');
-    expect(pickerSrc).toContain('去配置 →');
+    expect(pickerSrc).toContain('AgentDispatchToolbarControl');
+    expect(pickerSrc).toContain('data-kitsune-dispatch-toolbar');
+    expect(pickerSrc).toContain('data-kitsune-dispatch-toggle');
+    expect(pickerSrc).toContain('data-kitsune-dispatch-config');
+    expect(pickerSrc).toContain('toggleAgentEnabled(agentId)');
+    expect(pickerSrc).toContain('配置协同调度');
+    expect(pickerSrc).not.toContain('data-kitsune-dispatch-bar');
 
     const indexSrc = fs.readFileSync(path.join(root, 'src', 'extras', 'index.tsx'), 'utf8');
     expect(indexSrc).toContain('export function AgentDispatchStage');
     expect(indexSrc).toContain('export function AgentDispatchPickerBadge');
-    expect(indexSrc).toContain('export function AgentDispatchPickerBar');
+    expect(indexSrc).toContain('export function AgentDispatchToolbarControl');
+    expect(indexSrc).not.toContain('AgentDispatchPickerBar');
 
     const cssSrc = fs.readFileSync(path.join(root, 'src', 'extras', 'extras.css'), 'utf8');
-    expect(cssSrc).toContain(':where(.ad-stage, .ad-picker-bar, .ad-picker-badge)');
+    expect(cssSrc).toContain(':where(.ad-stage, .ad-tb-pill, .ad-picker-badge)');
     expect(cssSrc).toContain('.ad-shell');
+    expect(cssSrc).toContain('.ad-brand-box');
+    expect(cssSrc).toContain('.ad-textarea');
     expect(cssSrc).toContain('.ad-picker-badge');
-    expect(cssSrc).toContain('.ad-picker-bar');
+    expect(cssSrc).toContain('.ad-tb-pill');
+    expect(cssSrc).toContain('.ad-tb-cfg');
+    expect(cssSrc).not.toContain('.ad-picker-bar');
     expect(cssSrc).toContain('var(--mx-panel');
     expect(cssSrc).toContain('var(--surface-2)');
     expect(cssSrc).toContain('var(--th-badge-ok-bg');
@@ -466,16 +573,18 @@ describe('v1.2.5 sandboxed patch-ui.mjs integration (rail tab, stage mount, pick
       );
       expect(exportedNames.has('AgentDispatchStage')).toBe(true);
       expect(exportedNames.has('AgentDispatchPickerBadge')).toBe(true);
-      expect(exportedNames.has('AgentDispatchPickerBar')).toBe(true);
+      expect(exportedNames.has('AgentDispatchToolbarControl')).toBe(true);
+      expect(exportedNames.has('AgentDispatchPickerBar')).toBe(false);
 
-      // 2) reading-zoom-qwdZ1T5c.js: 6th rail tab `dispatch` right after `extensions`, portable.v4 bump, fold middle sidebar
+      // 2) reading-zoom-qwdZ1T5c.js: 6th rail tab `dispatch` with non-colliding relay icon v3, portable.v4 bump, fold middle sidebar
       const rzSrc = fs.readFileSync(path.join(sandboxAssets, 'reading-zoom-qwdZ1T5c.js'), 'utf8');
       expect(rzSrc).toContain('B1=["tasks","items","docs","workspaces","extensions","dispatch"]');
       expect(rzSrc).toContain('AT=["items","docs","workspaces","extensions","dispatch"]');
       expect(rzSrc).toContain('tu="jay.messenger.rail.portable.v4",vg="jay.messenger.railPins.portable.v4"');
       expect(rzSrc).not.toContain('jay.messenger.rail.portable.v3');
-      expect(rzSrc).toContain('/*kitsune-dispatch-rail-icon-v2*/');
-      expect(rzSrc).toContain('function kitsuneDispatchRailIcon({size:e=20}){return t.jsxs("svg",{width:e,height:e,viewBox:"0 0 24 24",fill:"none",stroke:"currentColor",strokeWidth:2,');
+      expect(rzSrc).toContain('/*kitsune-dispatch-rail-icon-v3*/');
+      expect(rzSrc).toContain('d:"m16 3 4 4-4 4"');
+      expect(rzSrc).not.toContain('/*kitsune-dispatch-rail-icon-v2*/');
       expect(rzSrc).toContain(
         '...p.extensions?[{id:"extensions",label:n("m.tab.extensions"),icon:t.jsx(FS,{size:20})}]:[],{id:"dispatch",label:n("m.tab.dispatch"),icon:t.jsx(kitsuneDispatchRailIcon,{size:20})}]',
       );
@@ -489,10 +598,13 @@ describe('v1.2.5 sandboxed patch-ui.mjs integration (rail tab, stage mount, pick
       const jaSrc = fs.readFileSync(path.join(sandboxAssets, 'i18n-ja-D3POLEzl.js'), 'utf8');
       expect(jaSrc).toContain('"m.tab.dispatch":"エージェント連携"');
 
-      // 4) desktop-app-CxaLn7oG.js: dispatch.open command + AgentDispatchStage mount + rP/IP/QR
+      // 4) desktop-app-CxaLn7oG.js: dispatch.open command + AgentDispatchStage mount (BrandIcon:Yn) + rP relay icon + IP/QR
       const daSrc = fs.readFileSync(path.join(sandboxAssets, 'desktop-app-CxaLn7oG.js'), 'utf8');
-      expect(daSrc).toContain('/*kitsune-dispatch-stage-v1*/');
+      expect(daSrc).toContain('/*kitsune-dispatch-stage-v2*/');
+      expect(daSrc).not.toContain('/*kitsune-dispatch-stage-v1*/');
       expect(daSrc).toContain('import("./kitsune-extras-ui.js").then(m=>({default:m.AgentDispatchStage}))');
+      expect(daSrc).toContain('BrandIcon:Yn,onOpenSettings:o,onOpenSession:r');
+      expect(daSrc).toContain('extensions:t.jsx(pA,{size:12}),dispatch:t.jsxs("svg",{width:12,height:12,viewBox:"0 0 24 24",fill:"none",stroke:"currentColor",strokeWidth:2,strokeLinecap:"round",strokeLinejoin:"round","aria-hidden":!0,children:[t.jsx("path",{d:"m16 3 4 4-4 4"})');
       expect(daSrc).toContain('Fe("dispatch.open",');
       expect(daSrc).toContain('window.__kitsuneDispatchFocus');
       expect(daSrc).toContain('kitsune:dispatch-open');
@@ -500,22 +612,25 @@ describe('v1.2.5 sandboxed patch-ui.mjs integration (rail tab, stage mount, pick
       expect(daSrc).toContain('workspaces:null,network:null,extensions:null,dispatch:null};');
       expect(daSrc).toContain('e.tab==="dispatch"?n("m.tab.dispatch"):');
 
-      // 5) back-link-CjrrYOzb.js: Composer Picker left badge + right pane footer bar + mobile sheet
+      // 5) back-link-CjrrYOzb.js: left badge kept, cramped PickerBar stripped from Dde & Ide, ToolbarControl mounted after Une, HUD v6 + liveTaskId
       const blSrc = fs.readFileSync(path.join(sandboxAssets, 'back-link-CjrrYOzb.js'), 'utf8');
-      expect(blSrc).toContain('/*kitsune-dispatch-picker-v1*/');
+      expect(blSrc).toContain('/*kitsune-ui-v6*/');
+      expect(blSrc).not.toContain('/*kitsune-ui-v5*/');
+      expect(blSrc).toContain('turns:_kt,liveStartedAt:_kl,liveHasOutput:_ko,liveTaskId:_ki');
+      expect(blSrc).toContain('/*kitsune-dispatch-picker-v2*/');
+      expect(blSrc).not.toContain('/*kitsune-dispatch-picker-v1*/');
       expect(blSrc).toContain('import("./kitsune-extras-ui.js").then(m=>({default:m.AgentDispatchPickerBadge}))');
-      expect(blSrc).toContain('import("./kitsune-extras-ui.js").then(m=>({default:m.AgentDispatchPickerBar}))');
+      expect(blSrc).toContain('import("./kitsune-extras-ui.js").then(m=>({default:m.AgentDispatchToolbarControl}))');
+      expect(blSrc).not.toContain('kitsuneDispatchBarLazy');
+      expect(blSrc).not.toContain('AgentDispatchPickerBar');
       expect(blSrc).toContain(
         'className:"ml-auto flex shrink-0 items-center gap-1",children:[t.jsx(d.Suspense,{fallback:null,children:t.jsx(kitsuneDispatchBadgeLazy,{agentId:$.id,selected:$.id===a,locale:oe.getState().locale})})',
       );
       expect(blSrc).toContain(
-        '!f&&t.jsx(d.Suspense,{fallback:null,children:t.jsx(kitsuneDispatchBarLazy,{agentId:e.agent,locale:oe.getState().locale,onConfigure:()=>{e.setCascadeStep("closed"),St("dispatch.open",e.agent)}})})',
-      );
-      expect(blSrc).toContain(
-        't.jsx(kitsuneDispatchBarLazy,{agentId:r,locale:oe.getState().locale,onConfigure:()=>{s("closed"),St("dispatch.open",r)}})',
+        't.jsx(Une,{current:g,options:v,onSelect:k,label:n("hub.selectEffort"),t:n,speed:Ji}),p&&t.jsx(d.Suspense,{fallback:null,children:t.jsx(kitsuneDispatchToolbarLazy,{agentId:p,locale:li,BrandIcon:qt,onOpenDispatch:()=>{St("dispatch.open",p)}})}),/*kitsune-dispatch-toolbar-v1*/',
       );
 
-      // 6) index-Y0VoBNNF.css: ad-* styles spliced inside extras block
+      // 6) index-Y0VoBNNF.css: ad-* styles spliced inside extras block (with toolbar pill & custom prompt, without obsolete picker bar)
       const cssSrc = fs.readFileSync(path.join(sandboxAssets, 'index-Y0VoBNNF.css'), 'utf8');
       const extStart = cssSrc.indexOf('/*kitsune-extras-css-start*/');
       const extEnd = cssSrc.indexOf('/*kitsune-extras-css-end*/');
@@ -523,7 +638,9 @@ describe('v1.2.5 sandboxed patch-ui.mjs integration (rail tab, stage mount, pick
       const extBlock = cssSrc.slice(extStart, extEnd);
       expect(extBlock).toContain('.ad-stage');
       expect(extBlock).toContain('.ad-picker-badge');
-      expect(extBlock).toContain('.ad-picker-bar');
+      expect(extBlock).toContain('.ad-tb-pill');
+      expect(extBlock).toContain('.ad-textarea');
+      expect(extBlock).not.toContain('.ad-picker-bar');
 
       // 7) Syntax check every modified bundle with esbuild
       expect(() => transformSync(extrasUiSrc, { loader: 'js', format: 'esm' })).not.toThrow();

@@ -2339,33 +2339,33 @@
 }
 
 /* ============================================================================
- * 6. Agent Dispatch (智能体协同调度) — Stage & Composer Picker (`ad-*`)
+ * 6. Agent Dispatch (智能体协同调度) — Stage, Picker Badge & Composer Toolbar (`ad-*`)
  *    100% theme-native via Kitsune CSS variables (Light, Dark, named themes).
  * ========================================================================== */
 
-:where(.ad-stage, .ad-picker-bar, .ad-picker-badge),
-:where(.ad-stage, .ad-picker-bar, .ad-picker-badge) :where(*, *::before, *::after) {
+:where(.ad-stage, .ad-tb-pill, .ad-picker-badge),
+:where(.ad-stage, .ad-tb-pill, .ad-picker-badge) :where(*, *::before, *::after) {
   box-sizing: border-box;
 }
 
-:where(.ad-stage, .ad-picker-bar, .ad-picker-badge) {
+:where(.ad-stage, .ad-tb-pill, .ad-picker-badge) {
   font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif);
   color: var(--th-fg);
 }
 
-:where(.ad-stage, .ad-picker-bar) :where(button, input, select) {
+:where(.ad-stage, .ad-tb-pill) :where(button, input, select, textarea) {
   font-family: inherit;
   color: inherit;
 }
 
-:where(.ad-stage, .ad-picker-bar) :where(button) {
+:where(.ad-stage, .ad-tb-pill) :where(button) {
   background: transparent;
   border: 0;
   padding: 0;
   cursor: pointer;
 }
 
-:where(.ad-stage, .ad-picker-bar) :where(button:disabled) {
+:where(.ad-stage, .ad-tb-pill) :where(button:disabled) {
   cursor: not-allowed;
   opacity: 0.48;
 }
@@ -2576,6 +2576,33 @@
 .ad-cli-item:focus-visible {
   outline: none;
   box-shadow: 0 0 0 2px var(--focus-ring);
+}
+
+.ad-brand-box {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border: 1px solid var(--edge-subtle);
+  background: var(--surface-1);
+  line-height: 0;
+}
+
+.ad-brand-box.is-lg {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+}
+
+.ad-brand-inline {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  line-height: 0;
 }
 
 .ad-monogram {
@@ -2898,6 +2925,55 @@
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.1);
 }
 
+/* Optional Custom Dispatch Prompt Editor */
+.ad-prompt-block {
+  gap: 8px;
+}
+
+.ad-prompt-hd {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.ad-prompt-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.ad-prompt-count {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--th-fg-5);
+}
+
+.ad-prompt-reset {
+  height: 22px;
+  padding: 0 7px;
+  font-size: 11px;
+}
+
+.ad-textarea {
+  width: 100%;
+  min-height: 76px;
+  max-height: 200px;
+  padding: 8px 10px;
+  resize: vertical;
+  height: auto;
+  line-height: 1.5;
+  font-size: 12px;
+  background: var(--th-control-bg, var(--surface-1));
+}
+
+.ad-textarea::placeholder {
+  color: var(--th-fg-5);
+}
+
 /* Targets Section */
 .ad-sec-title-line {
   display: flex;
@@ -3206,7 +3282,7 @@
 }
 
 /* ============================================================================
- * Composer Agent/Model Picker Popover (`#cascade-portal`) — Badge & Footer Bar
+ * Composer Agent Picker Badge (`#cascade-portal`) & Composer Toolbar Control
  * ========================================================================== */
 
 .ad-picker-badge {
@@ -3234,128 +3310,157 @@
   line-height: 1;
 }
 
-.ad-picker-bar {
-  flex-shrink: 0;
-  display: flex;
+/* Composer Toolbar Segmented Pill (right next to Thinking Effort `Une`) */
+.ad-tb-pill {
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-height: 32px;
-  padding: 5px 9px;
-  border-top: 1px solid var(--edge-subtle);
-  background: color-mix(in srgb, var(--surface-1) 70%, transparent);
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--composer-ink-effort, var(--th-fg-3));
   font-size: 11px;
-  line-height: 1.2;
-}
-
-.ad-picker-bar.is-active {
-  background: color-mix(in srgb, var(--th-ok, #22c55e) 6%, var(--surface-1));
-}
-
-.ad-picker-bar-l {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  flex: 1 1 auto;
-}
-
-.ad-picker-bar-ico {
+  font-weight: 500;
+  line-height: 1;
   flex-shrink: 0;
-  color: var(--th-fg-5);
+  user-select: none;
+  overflow: hidden;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 
-.ad-picker-bar-dot {
+.ad-tb-pill:hover {
+  background: var(--layer-hover, color-mix(in srgb, var(--th-fg) 7%, transparent));
+  color: var(--th-fg-2);
+}
+
+.ad-tb-pill.is-on {
+  border-color: var(--th-badge-ok-border, color-mix(in oklab, var(--th-ok, #10b981) 32%, transparent));
+  background: var(--th-badge-ok-bg, color-mix(in oklab, var(--th-ok, #10b981) 13%, transparent));
+  color: var(--th-badge-ok-text, var(--th-ok, #10b981));
+}
+
+.ad-tb-pill.is-on:hover {
+  border-color: color-mix(in oklab, var(--th-ok, #10b981) 46%, transparent);
+  background: color-mix(in oklab, var(--th-ok, #10b981) 18%, transparent);
+}
+
+.ad-tb-pill.is-warn {
+  border-color: var(--th-badge-warn-border, color-mix(in oklab, var(--th-warn, #f59e0b) 32%, transparent));
+  background: var(--th-badge-warn-bg, color-mix(in oklab, var(--th-warn, #f59e0b) 12%, transparent));
+  color: var(--th-badge-warn-text, var(--th-warn, #d97706));
+}
+
+.ad-tb-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 100%;
+  padding: 0 8px;
+  min-width: 0;
+  white-space: nowrap;
+  transition: background-color 0.13s ease, color 0.13s ease;
+}
+
+.ad-tb-pill.has-cfg .ad-tb-main {
+  padding: 0 7px 0 8px;
+}
+
+.ad-tb-pill:not(.is-on) .ad-tb-main:hover,
+.ad-tb-pill:not(.is-on) .ad-tb-cfg:hover {
+  color: var(--th-fg);
+}
+
+.ad-tb-pill.is-on .ad-tb-main:hover,
+.ad-tb-pill.is-on .ad-tb-cfg:hover {
+  background: color-mix(in oklab, var(--th-ok, #10b981) 12%, transparent);
+}
+
+.ad-tb-main:focus-visible,
+.ad-tb-cfg:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--focus-ring);
+}
+
+.ad-tb-dot {
   width: 6px;
   height: 6px;
   border-radius: 999px;
   flex-shrink: 0;
 }
 
-.ad-picker-bar-dot.is-on {
-  background: var(--th-ok, #22c55e);
+.ad-tb-dot.is-on {
+  background: var(--th-ok, #10b981);
+  box-shadow: 0 0 0 2px color-mix(in oklab, var(--th-ok, #10b981) 24%, transparent);
 }
 
-.ad-picker-bar-dot.is-warn {
+.ad-tb-dot.is-warn {
   background: var(--th-warn, #f59e0b);
 }
 
-.ad-picker-bar-status {
-  font-weight: 600;
-  color: var(--th-fg-3);
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.ad-picker-bar.is-active .ad-picker-bar-status {
-  color: var(--th-badge-ok-text, var(--th-ok, #38945f));
-}
-
-.ad-picker-bar-target {
+.ad-tb-brand {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  min-width: 0;
-  padding: 1px 6px;
-  border-radius: 5px;
-  border: 1px solid var(--edge-subtle);
-  background: var(--surface-2);
-  color: var(--th-fg-2);
-  font-size: 10.5px;
+  justify-content: center;
+  flex-shrink: 0;
+  line-height: 0;
 }
 
-.ad-picker-bar-arrow {
-  color: var(--th-fg-5);
+.ad-tb-ico {
+  flex-shrink: 0;
+  opacity: 0.85;
+}
+
+.ad-tb-lbl {
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.ad-tb-pill.is-on .ad-tb-lbl {
+  font-weight: 600;
+}
+
+.ad-tb-sep {
+  opacity: 0.55;
   flex-shrink: 0;
 }
 
-.ad-picker-bar-target-txt {
+.ad-tb-target {
+  max-width: 96px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-weight: 600;
 }
 
-.ad-picker-bar-more {
+.ad-tb-more {
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
   font-size: 10px;
   font-weight: 600;
-  color: var(--th-fg-4);
+  opacity: 0.82;
   flex-shrink: 0;
 }
 
-.ad-picker-bar-empty {
-  font-size: 10.5px;
-  color: var(--th-fg-5);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.ad-tb-div {
+  width: 1px;
+  height: 13px;
+  background: currentColor;
+  opacity: 0.18;
+  flex-shrink: 0;
 }
 
-.ad-picker-bar-btn {
-  flex-shrink: 0;
+.ad-tb-cfg {
   display: inline-flex;
   align-items: center;
-  height: 22px;
-  padding: 0 7px;
-  border-radius: 5px;
-  border: 1px solid var(--edge-default);
-  background: var(--surface-2);
-  color: var(--th-fg-2);
-  font-size: 10.5px;
-  font-weight: 600;
-  white-space: nowrap;
-  transition: background-color 0.13s ease, border-color 0.13s ease, color 0.13s ease;
+  justify-content: center;
+  width: 24px;
+  height: 100%;
+  flex-shrink: 0;
+  opacity: 0.76;
+  transition: opacity 0.13s ease, background-color 0.13s ease, color 0.13s ease;
 }
 
-.ad-picker-bar-btn:hover {
-  border-color: var(--edge-strong);
-  background: var(--layer-hover, var(--surface-3));
-  color: var(--th-fg);
-}
-
-.ad-picker-bar-btn:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 2px var(--focus-ring);
+.ad-tb-cfg:hover {
+  opacity: 1;
 }
 
 @media (max-width: 820px) {

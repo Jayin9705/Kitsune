@@ -5,12 +5,13 @@
  * - Uses `resolveServerInfo()` + `?token=` query auth.
  * - CRITICAL CORS RULE: ALL POST requests omit custom headers (default `text/plain;charset=UTF-8`)
  *   so `file://` (`Origin: null`) NEVER triggers a CORS OPTIONS preflight.
- * - Keeps `AgentDispatchStage`, `AgentDispatchPickerBadge`, and `AgentDispatchPickerBar`
+ * - Keeps `AgentDispatchStage`, `AgentDispatchPickerBadge`, and `AgentDispatchToolbarControl`
  *   in real-time sync with zero redundant fetches.
  */
 
 import {
   DEFAULT_DISPATCH_TIMEOUT_SEC,
+  MAX_DISPATCH_CUSTOM_PROMPT_CHARS,
   MAX_DISPATCH_TIMEOUT_SEC,
   MIN_DISPATCH_TIMEOUT_SEC,
   PERMISSION_TIERS,
@@ -26,6 +27,7 @@ import {
   type DispatchResetWorkerResponse,
   type DispatchStateResponse,
   type DispatchTargetConfig,
+  type DispatchTriggerMode,
   type DispatchWorkerBinding,
   type DispatchWorkerStatus,
   type DispatchWorkersResponse,
@@ -175,6 +177,11 @@ export function normalizeDispatchTarget(raw: unknown, fallbackIdx = 0): Dispatch
   };
 }
 
+export function normalizeCustomPrompt(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw.trim().slice(0, MAX_DISPATCH_CUSTOM_PROMPT_CHARS);
+}
+
 export function normalizeCliDispatchConfig(raw: unknown): CliDispatchConfig {
   if (!raw || typeof raw !== 'object') return createDefaultCliDispatchConfig();
   const obj = raw as Record<string, unknown>;
@@ -195,13 +202,16 @@ export function normalizeCliDispatchConfig(raw: unknown): CliDispatchConfig {
       : VALID_TIERS.has(String(obj.permissionCap).trim())
         ? (String(obj.permissionCap).trim() as PermissionTier)
         : undefined;
+  const triggerMode: DispatchTriggerMode = obj.triggerMode === 'on-demand' ? 'on-demand' : 'active';
+  const customPrompt = normalizeCustomPrompt(obj.customPrompt);
 
   return {
     enabled: Boolean(obj.enabled),
-    triggerMode: 'on-demand',
+    triggerMode,
     reuseSession: typeof obj.reuseSession === 'boolean' ? obj.reuseSession : true,
     timeoutSec: clampTimeoutSec(obj.timeoutSec ?? DEFAULT_DISPATCH_TIMEOUT_SEC),
     targets,
+    customPrompt,
     ...(permissionCap ? { permissionCap } : {}),
   };
 }
@@ -440,7 +450,7 @@ export const agentDispatchApi = {
 };
 
 // ---------------------------------------------------------------------------
-// Shared Pub-Sub Store (keeps Stage, Picker badges & Picker bar 100% synced)
+// Shared Pub-Sub Store (keeps Stage, Picker badge & Composer toolbar 100% synced)
 // ---------------------------------------------------------------------------
 
 export interface AgentDispatchStoreSnapshot {
@@ -462,6 +472,7 @@ let storeSnap: AgentDispatchStoreSnapshot = {
   loadedAt: 0,
 };
 let storeInflight: Promise<DispatchStateResponse> | null = null;
+let storeMutationSeq = 0;
 const storeListeners = new Set<() => void>();
 const catalogCache = new Map<string, CatalogCacheEntry>();
 const catalogInflight = new Map<string, Promise<DispatchCatalogResponse>>();
@@ -532,9 +543,77 @@ export const agentDispatchStore = {
   },
 
   async saveAgentConfig(agent: string, config: CliDispatchConfig): Promise<DispatchStateResponse> {
-    const next = await agentDispatchApi.saveAgentConfig(agent, config);
-    agentDispatchStore.setState(next);
+    const seq = ++storeMutationSeq;
+    const normalized = normalizeCliDispatchConfig({
+      ...config,
+      triggerMode: 'active',
+    });
+    const next = await agentDispatchApi.saveAgentConfig(agent, normalized);
+    if (seq === storeMutationSeq) {
+      agentDispatchStore.setState(next);
+    }
     return next;
+  },
+
+  async toggleAgentEnabled(agentId: string, nextEnabled?: boolean): Promise<DispatchStateResponse> {
+    const cleanAgent = agentId.trim();
+    if (!cleanAgent) {
+      throw new Error('Agent ID is required');
+    }
+    const baseState = storeSnap.state ?? (await agentDispatchStore.load());
+    const currentCfg = getCliDispatchConfig(baseState, cleanAgent);
+    const enabled = typeof nextEnabled === 'boolean' ? nextEnabled : !currentCfg.enabled;
+    const nextCfg: CliDispatchConfig = {
+      ...currentCfg,
+      enabled,
+      triggerMode: 'active',
+    };
+
+    const seq = ++storeMutationSeq;
+    const prevSnap = storeSnap;
+    const nextByAgent: Record<string, CliDispatchConfig> = {
+      ...baseState.config.byAgent,
+      [cleanAgent]: nextCfg,
+    };
+    const nextEnabledCount =
+      baseState.agents.length > 0
+        ? baseState.agents.reduce((acc, a) => acc + (nextByAgent[a.id]?.enabled ? 1 : 0), 0)
+        : Object.values(nextByAgent).filter((c) => c.enabled).length;
+
+    storeSnap = {
+      ...storeSnap,
+      state: {
+        ...baseState,
+        config: {
+          ...baseState.config,
+          byAgent: nextByAgent,
+        },
+        enabledCount: nextEnabledCount,
+      },
+      loading: false,
+      error: null,
+      loadedAt: Date.now(),
+    };
+    emitStore();
+
+    try {
+      const saved = await agentDispatchApi.saveAgentConfig(cleanAgent, nextCfg);
+      if (seq === storeMutationSeq) {
+        agentDispatchStore.setState(saved);
+      }
+      return saved;
+    } catch (err) {
+      if (seq === storeMutationSeq) {
+        const msg = err instanceof Error ? err.message : String(err);
+        storeSnap = {
+          ...prevSnap,
+          loading: false,
+          error: msg,
+        };
+        emitStore();
+      }
+      throw err;
+    }
   },
 
   async resetWorker(req: DispatchResetWorkerRequest): Promise<DispatchResetWorkerResponse> {
@@ -544,8 +623,10 @@ export const agentDispatchStore = {
         ...storeSnap,
         state: {
           ...storeSnap.state,
-          workers: res.workers,
+          // Replace cleanly with the full global worker list returned by backend.
+          workers: [...res.workers],
         },
+        error: null,
         loadedAt: Date.now(),
       };
       emitStore();
@@ -588,6 +669,7 @@ export const agentDispatchStore = {
 
   reset(): void {
     storeInflight = null;
+    storeMutationSeq += 1;
     catalogCache.clear();
     catalogInflight.clear();
     storeSnap = { state: null, loading: false, error: null, loadedAt: 0 };

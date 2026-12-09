@@ -638,12 +638,14 @@ export function purifyServerMainContent(original, targetVersion = rootPkgVersion
 
   const ttfbExposeOld =
     'q5=p10["map"](x5=>{let y4=bHr(x5);return{"id":x5["id"],"ts":Date["parse"](x5["ts"]),"sessionId":x5["sessionId"],';
-  const ttfbExposePatched =
+  const ttfbExposeV125 =
     'q5=p10["map"]((x5,_ti)=>{let y4=bHr(x5),_tm=globalThis["__kitsuneTtfb"],_tf=typeof x5["ttfbMs"]=="number"&&Number["isFinite"](x5["ttfbMs"])?x5["ttfbMs"]:x5["turnId"]&&_tm?.["byTurn"]?.["has"](x5["turnId"])?_tm["byTurn"]["get"](x5["turnId"]):_ti===0&&k5===0&&x5["sessionId"]&&_tm?.["bySess"]?.["has"](x5["sessionId"])?_tm["bySess"]["get"](x5["sessionId"]):null;return{..._tf!=null?{"ttfbMs":_tf}:{},"id":x5["id"],"ts":Date["parse"](x5["ts"]),"sessionId":x5["sessionId"],';
-  r = replaceAnchor(
+  const ttfbExposePatched =
+    'q5=p10["map"]((x5,_ti)=>{let y4=bHr(x5),_tm=globalThis["__kitsuneTtfb"],_tf=typeof x5["ttfbMs"]=="number"&&Number["isFinite"](x5["ttfbMs"])?x5["ttfbMs"]:x5["turnId"]&&_tm?.["byTurn"]?.["has"](x5["turnId"])?_tm["byTurn"]["get"](x5["turnId"]):_ti===0&&k5===0&&x5["sessionId"]&&_tm?.["bySess"]?.["has"](x5["sessionId"])?_tm["bySess"]["get"](x5["sessionId"]):null;return{..._tf!=null?{"ttfbMs":_tf}:{},...x5["turnId"]?{"turnId":x5["turnId"]}:{},"id":x5["id"],"ts":Date["parse"](x5["ts"]),"sessionId":x5["sessionId"],';
+  r = replaceAnyAnchor(
     src,
-    'listTrafficCalls $dt ttfbMs field',
-    ttfbExposeOld,
+    'listTrafficCalls $dt ttfbMs & turnId fields',
+    [ttfbExposeV125, ttfbExposeOld],
     ttfbExposePatched,
     (s) => s.includes(ttfbExposePatched),
   );
@@ -1502,12 +1504,30 @@ export function purifyServerMainContent(original, targetVersion = rootPkgVersion
     '  }();',
     '}',
   ].join('\n');
-  r = replaceAnchor(
+  const vibeDriverV125R2 = [
+    'function liteVibeWarmMax(){if(process["env"]["JAY_VIBE_WARM"]==="0")return 0;let a10=Number(process["env"]["JAY_VIBE_WARM_MAX"]);return process["env"]["JAY_VIBE_WARM_MAX"]!==void 0&&Number["isFinite"](a10)&&a10>=0?Math["floor"](a10):S8()}',
+    'function liteVibeConfigMtime(vibeHomeRaw){try{const rawDir=typeof vibeHomeRaw==="string"?vibeHomeRaw:"";const dir=typeof liteStripWinLongPath==="function"?liteStripWinLongPath(rawDir):rawDir;if(!dir)return null;const _fs=require("node:fs"),_p=require("node:path");const st=_fs.statSync(_p.join(dir,"config.toml"));return st.mtimeMs+":"+st.size;}catch{return null;}}',
+    'const liteVibeOpenSelection=new WeakMap();',
+    'let liteVibeLastNativeIds=null;',
+    'function makeMistralVibeDriver(command,log){',
+    '  return new class extends Ww {',
+    '    constructor(){super({id:"vibe",displayName:"Mistral Vibe",command,args:[],fsAccess:false,elicitation:true,resumeWithoutReplay:true,warmMax:liteVibeWarmMax,reapChildGroups:true,cancelSettleMs:5e3,log,capabilities:{tui:false,interact:true,resume:true}});this._vibeTotals=new Map();}',
+    '    _vibeEnv(input){const _ev={...(Cf("https://api.mistral.ai")?.env||{}),...liteVibeActiveEnv(),...(input?.env||{})};if(input?.model&&typeof liteVibeEnsureModelInConfig==="function")liteVibeEnsureModelInConfig(_ev.VIBE_HOME,input.model);return _ev;}',
+    '    handshakeFacts(input){const _h=input?.env?.VIBE_HOME||liteVibeActiveEnv()?.VIBE_HOME||"";const _mt=liteVibeConfigMtime(_h);return _mt?{vibeConfigMtime:_mt}:null;}',
+    '    run(input,context){return super.run({...input,env:this._vibeEnv(input)},context);}',
+    '    prewarm(input){return super.prewarm({...input,env:this._vibeEnv(input)});}',
+    '    async applySelection(client,sessionId,input,session,state){if(state&&typeof state==="object"){const _k=input?.kernelSessionId||sessionId||null;state._vibeSessionKey=_k;state._vibeTurnStartAt=Date.now();const _prev=_k?this._vibeTotals.get(_k):null;state._vibeTurnStartTotals=_prev?{..._prev}:null;}return liteVibeApplySelection(client,sessionId,input,session);}',
+    '    onNotification(method,params,state,tools,context){if(method==="session/update"&&state&&typeof state==="object"){const _u=params?.update??params,_su=_u?.sessionUpdate;if(_su==="agent_message_chunk"||_su==="agent_thought_chunk"||_su==="tool_call"){const _now=Date.now();if(state._vibeFirstStreamAt==null)state._vibeFirstStreamAt=_now;state._vibeLastStreamAt=_now;}}super.onNotification(method,params,state,tools,context);if(method==="session/update")liteVibeUsageUpdate(params?.update??params,state,context.emit);}',
+    '    turnUsage(state,promptUsage){const _base=z8(state,promptUsage);const _last=state?._vibeLastTotals||null;const _prev=state?._vibeTurnStartTotals||null;const _endAt=Date.now();const _streamMs=state?._vibeFirstStreamAt!=null&&_endAt>=state._vibeFirstStreamAt?_endAt-state._vibeFirstStreamAt:null;const _wallMs=state?._vibeTurnStartAt!=null&&_endAt>=state._vibeTurnStartAt?_endAt-state._vibeTurnStartAt:null;const _modelMs=_streamMs!=null&&_streamMs>=100?_streamMs:(_wallMs!=null&&_wallMs>0?_wallMs:(_streamMs!=null&&_streamMs>0?_streamMs:null));if(_last){if(state?._vibeSessionKey){this._vibeTotals.delete(state._vibeSessionKey);this._vibeTotals.set(state._vibeSessionKey,{input:_last.input,output:_last.output,cachedInput:_last.cachedInput});if(this._vibeTotals.size>256)this._vibeTotals.delete(this._vibeTotals.keys().next().value);}const _mono=!!(_prev&&_last.input>=_prev.input&&_last.output>=_prev.output);const _dInRaw=_mono?_last.input-_prev.input:_last.input;const _dOut=_mono?_last.output-_prev.output:_last.output;const _dCache=_mono?Math.max(0,_last.cachedInput-_prev.cachedInput):_last.cachedInput;const _dInUncached=Math.max(0,_dInRaw-_dCache);const _sessTotals={input:_last.input,output:_last.output,cachedInput:_last.cachedInput,cachedIncluded:true,...(_mono&&_prev?{turnStart:{input:_prev.input,output:_prev.output,cachedInput:_prev.cachedInput}}:{})};const _outTok=_base.outputTokens??_dOut;return{..._base,inputTokens:_base.inputTokens??_dInUncached,outputTokens:_outTok,cachedInputTokens:_base.cachedInputTokens??_dCache,cachedInputIncluded:false,turnOutputTokens:_base.turnOutputTokens??_outTok,turnTotals:{input:_dInUncached,output:_dOut,cachedInput:_dCache},sessionTotals:_sessTotals,...(state._vibeSessionTokenTotal!=null?{sessionTokenTotal:state._vibeSessionTokenTotal}:{}),...(state._vibeSessionSteps!=null?{sessionSteps:state._vibeSessionSteps}:{}),...(_modelMs!=null&&_outTok>0?{modelMs:_modelMs}:{})};}return{..._base,...(_modelMs!=null&&typeof _base.outputTokens==="number"&&_base.outputTokens>0?{modelMs:_modelMs}:{})};}',
+    '  }();',
+    '}',
+  ].join('\n');
+  r = replaceAnyAnchor(
     src,
-    'makeMistralVibeDriver warm pool & handshakeFacts',
-    vibeDriverV122,
-    vibeDriverV125,
-    (s) => s.includes(vibeDriverV125),
+    'makeMistralVibeDriver warm pool, handshakeFacts & per-turn delta turnUsage',
+    [vibeDriverV125, vibeDriverV122],
+    vibeDriverV125R2,
+    (s) => s.includes(vibeDriverV125R2),
   );
   src = r.src;
   report.vibeWarmDriver = r.status;
@@ -1711,15 +1731,17 @@ export function purifyServerMainContent(original, targetVersion = rootPkgVersion
   src = r.src;
   report.vibeApplySelectionHardened = r.status;
 
-  // 6w-5) Fix liteVibeUsageUpdate missing cachedTokens drop
+  // 6w-5) Fix liteVibeUsageUpdate missing cachedTokens drop & capture lastTotals on turn state
   const vibeUsageOld =
     'if (input !== null && output !== null && cached !== null) usage.sessionTotals = { input, output, cachedInput: cached, cachedIncluded: true };';
-  const vibeUsagePatched =
+  const vibeUsageV125 =
     'if (input !== null && output !== null) usage.sessionTotals = { input, output, cachedInput: cached ?? 0, cachedIncluded: true };';
-  r = replaceAnchor(
+  const vibeUsagePatched =
+    'if (input !== null && output !== null) { const _cur = { input, output, cachedInput: cached ?? 0, cachedIncluded: true, ...(state?._vibeTurnStartTotals ? { turnStart: state._vibeTurnStartTotals } : {}) }; if (state && typeof state === "object") { state._vibeLastTotals = _cur; if (total !== null) state._vibeSessionTokenTotal = total; if (steps !== null) state._vibeSessionSteps = steps; } usage.sessionTotals = _cur; }';
+  r = replaceAnyAnchor(
     src,
-    'liteVibeUsageUpdate preserve totals without cachedTokens',
-    vibeUsageOld,
+    'liteVibeUsageUpdate preserve totals without cachedTokens & track turn state',
+    [vibeUsageV125, vibeUsageOld],
     vibeUsagePatched,
     (s) => s.includes(vibeUsagePatched),
   );
@@ -1967,15 +1989,17 @@ export function purifyServerMainContent(original, targetVersion = rootPkgVersion
   src = r.src;
   report.dispatchPermCodebuddy = r.status;
 
-  // 6x-8) On-demand <agent-dispatch> policy prompt injection in Hub.runNow
+  // 6x-8) Active/mid-session <agent-dispatch> policy prompt injection in Hub.runNow ({ system, prefix })
   const dispatchPromptOld =
     'T5=await Bvn(this["deps"],q5,B2,!F10||S5["freshNative"],v10),U=L5?.["label"]??null,V=L5?.["model"]?L5["providerName"]??null:null,W={"prompt":S5["seed"]?S5["seed"]+"\\n\\n"+k5["prompt"]:k5["prompt"],';
-  const dispatchPromptPatched =
+  const dispatchPromptV125 =
     '_dp=globalThis["__kitsuneAgentDispatch"]?.["getPolicyPrompt"]?.(q5,z6,!F10||S5["freshNative"])||"",_t5=await Bvn(this["deps"],q5,B2,!F10||S5["freshNative"],v10),T5=_dp&&(q5==="claude"||q5==="codex")?(_t5?_t5+"\\n\\n"+_dp:_dp):_t5,U=L5?.["label"]??null,V=L5?.["model"]?L5["providerName"]??null:null,W={"prompt":[_dp&&q5!=="claude"&&q5!=="codex"?_dp:"",S5["seed"]||"",k5["prompt"]]["filter"](Boolean)["join"]("\\n\\n"),';
-  r = replaceAnchor(
+  const dispatchPromptPatched =
+    '_dp=globalThis["__kitsuneAgentDispatch"]?.["getPolicyPrompt"]?.(q5,z6,!F10||S5["freshNative"]),_dps=typeof _dp=="string"?(q5==="claude"?_dp:""):(_dp?.["system"]||""),_dpp=typeof _dp=="string"?(q5!=="claude"?_dp:""):(_dp?.["prefix"]||""),_t5=await Bvn(this["deps"],q5,B2,!F10||S5["freshNative"],v10),T5=_dps?(_t5?_t5+"\\n\\n"+_dps:_dps):_t5,U=L5?.["label"]??null,V=L5?.["model"]?L5["providerName"]??null:null,W={"prompt":[_dpp,S5["seed"]||"",k5["prompt"]]["filter"](Boolean)["join"]("\\n\\n"),';
+  r = replaceAnyAnchor(
     src,
-    'agent-dispatch on-demand policy prompt hook (Hub.runNow)',
-    dispatchPromptOld,
+    'agent-dispatch active/mid-session policy prompt hook (Hub.runNow)',
+    [dispatchPromptV125, dispatchPromptOld],
     dispatchPromptPatched,
     (s) => s.includes(dispatchPromptPatched),
   );
@@ -2038,6 +2062,246 @@ export function purifyServerMainContent(original, targetVersion = rootPkgVersion
   );
   src = r.src;
   report.dispatchMcpCancel = r.status;
+
+  // 6x-10) Layer-2 mid-session MCP toolset invalidation: append &dp=<sig> to built-in `jay` MCP URL in Bdr
+  const dispatchMcpBdrOld =
+    'D2=Hvi(A10,XCe(B2)),E5=nPe();return[{"name":"jay","type":"http","url":Uvi(D2,E5)}]';
+  const dispatchMcpBdrPatched =
+    'D2=Hvi(A10,XCe(B2)),E5=nPe(),_du=Uvi(D2,E5),_dsig=globalThis["__kitsuneAgentDispatch"]?.["getMcpSignature"]?.(g4,j10)??"0";return[{"name":"jay","type":"http","url":_du+(_du["includes"]("?")?"&":"?")+"dp="+encodeURIComponent(_dsig)}]';
+  r = replaceAnchor(
+    src,
+    'agent-dispatch Layer-2 MCP signature query param in Bdr',
+    dispatchMcpBdrOld,
+    dispatchMcpBdrPatched,
+    (s) => s.includes(dispatchMcpBdrPatched),
+  );
+  src = r.src;
+  report.dispatchMcpSigBdr = r.status;
+
+  // 6x-11) Layer-2 FAe.handshakeFacts so Antigravity shareWarmProcess & spares isolate by dispatch signature
+  const dispatchAgyHandshakeOld =
+    '["authenticateTimeoutMs"];["onPlan"];["onToolList"];async["prewarm"](a10){';
+  const dispatchAgyHandshakePatched =
+    '["authenticateTimeoutMs"];["onPlan"];["onToolList"];["handshakeFacts"](a10){let _sk=a10?.["kernelSessionId"]?"antigravity:"+a10["kernelSessionId"]:null,_ds=globalThis["__kitsuneAgentDispatch"]?.["getMcpSignature"]?.("antigravity",_sk)??"0";return{"dispatchSig":_ds}}async["prewarm"](a10){';
+  r = replaceAnchor(
+    src,
+    'agent-dispatch FAe.handshakeFacts warm process isolation',
+    dispatchAgyHandshakeOld,
+    dispatchAgyHandshakePatched,
+    (s) => s.includes(dispatchAgyHandshakePatched),
+  );
+  src = r.src;
+  report.dispatchAgyHandshakeFacts = r.status;
+
+  // 6x-12) Layer-2 KITSUNE_DISPATCH_SIG env in i6t.contributeSpawn for `pi` and `dsh`
+  const dispatchPiEnvOld =
+    'return k5?b10==="pi"?{"env":{"JAY_PI_MCP_CONFIG":k5}}:{"extraArgs":["--mcp-config",k5],"env":{...cPi},"volatile":[HRe()]}:null';
+  const dispatchPiEnvPatched =
+    'return k5?b10==="pi"?{"env":{"JAY_PI_MCP_CONFIG":k5,"KITSUNE_DISPATCH_SIG":globalThis["__kitsuneAgentDispatch"]?.["getMcpSignature"]?.("pi",d10??null)??"0"}}:{"extraArgs":["--mcp-config",k5],"env":{...cPi},"volatile":[HRe()]}:null';
+  r = replaceAnchor(
+    src,
+    'agent-dispatch KITSUNE_DISPATCH_SIG env for pi (i6t.contributeSpawn)',
+    dispatchPiEnvOld,
+    dispatchPiEnvPatched,
+    (s) => s.includes(dispatchPiEnvPatched),
+  );
+  src = r.src;
+  report.dispatchPiEnv = r.status;
+
+  const dispatchDshEnvOld =
+    'if(!g4)return this["clearAgentConfig"]("dsh",b10,d10),null;let h10=this["writeSpawnFile"]("dsh",b10,g4,d10);return h10?{"extraArgs":["--patch",h10]}:null';
+  const dispatchDshEnvPatched =
+    'if(!g4)return this["clearAgentConfig"]("dsh",b10,d10),null;let h10=this["writeSpawnFile"]("dsh",b10,g4,d10);return h10?{"extraArgs":["--patch",h10],"env":{"KITSUNE_DISPATCH_SIG":globalThis["__kitsuneAgentDispatch"]?.["getMcpSignature"]?.("dsh",d10??null)??"0"}}:null';
+  r = replaceAnchor(
+    src,
+    'agent-dispatch KITSUNE_DISPATCH_SIG env for dsh (i6t.contributeDshSpawn)',
+    dispatchDshEnvOld,
+    dispatchDshEnvPatched,
+    (s) => s.includes(dispatchDshEnvPatched),
+  );
+  src = r.src;
+  report.dispatchDshEnv = r.status;
+
+  // 6y) Backend Telemetry Accuracy Fixes:
+  //     1. Unconditional firstByteAt / ttfbMs capture on Runner (bB) independent of analyticsTracker,
+  //        persisted into usage-YYYY-MM.ndjson via uve() and LMi(), plus main-process listTrafficCalls fallback.
+  //     2. Antigravity bbt.lastStep + FAe single-step HUD cache vs whole-turn turnTotals + Sne.step thought_tokens.
+  //     3. AC() skip 2x long-context escalation on turnTotal: true rows.
+  //     4. Mistral Vibe turnUsage per-turn delta + sessionTotals preservation + modelMs (in 6w-1a/6w-5 above).
+
+  // 6y-1a) Runner (bB) firstByteAt field
+  const runnerTtfbFieldOld = '["snapshot"];["seq"]=0;["abort"]=new AbortController;';
+  const runnerTtfbFieldPatched =
+    '["snapshot"];["seq"]=0;["firstByteAt"]=null;["abort"]=new AbortController;';
+  r = replaceAnchor(
+    src,
+    'Runner bB firstByteAt field',
+    runnerTtfbFieldOld,
+    runnerTtfbFieldPatched,
+    (s) => s.includes(runnerTtfbFieldPatched),
+  );
+  src = r.src;
+  report.telemetryRunnerTtfbField = r.status;
+
+  // 6y-1b) Runner (bB.applyEvent) unconditional firstByteAt / ttfbMs on first text, reasoning, or tool event
+  const runnerTtfbCaptureOld =
+    '["applyEvent"](a10){if(!(this["finished"]&&a10["type"]!=="backgroundJobs"&&a10["type"]!=="promptSuggestion")){switch(a10["type"]){';
+  const runnerTtfbCapturePatched =
+    '["applyEvent"](a10){if(!(this["finished"]&&a10["type"]!=="backgroundJobs"&&a10["type"]!=="promptSuggestion")){if(this["firstByteAt"]===null&&this["snapshot"]["startedAt"]&&((a10["type"]==="text"&&a10["delta"])||(a10["type"]==="reasoning"&&a10["delta"])||a10["type"]==="tool")){let _now=Date["now"](),_tf=Math["max"](0,_now-this["snapshot"]["startedAt"]);this["firstByteAt"]=_now,this["snapshot"]["ttfbMs"]=_tf,this["touch"]("ttfbMs");let _m=globalThis["__kitsuneTtfb"]||(globalThis["__kitsuneTtfb"]={"byTurn":new Map,"bySess":new Map}),_ci=this["sessionKey"]["indexOf"](":"),_sid=_ci>0?this["sessionKey"]["slice"](_ci+1):this["sessionKey"];if(this["taskId"]){_m["byTurn"]["delete"](this["taskId"]);_m["byTurn"]["set"](this["taskId"],_tf);if(_m["byTurn"]["size"]>512)_m["byTurn"]["delete"](_m["byTurn"]["keys"]()["next"]()["value"])}if(_sid){_m["bySess"]["delete"](_sid);_m["bySess"]["set"](_sid,_tf);if(_m["bySess"]["size"]>256)_m["bySess"]["delete"](_m["bySess"]["keys"]()["next"]()["value"])}}switch(a10["type"]){';
+  r = replaceAnchor(
+    src,
+    'Runner bB.applyEvent unconditional TTFT capture',
+    runnerTtfbCaptureOld,
+    runnerTtfbCapturePatched,
+    (s) => s.includes(runnerTtfbCapturePatched),
+  );
+  src = r.src;
+  report.telemetryRunnerTtfbCapture = r.status;
+
+  // 6y-2) uve() persist ttfbMs into usage-YYYY-MM.ndjson AND preserve modelMs alongside turnTotals
+  const uveOld =
+    'function uve(b10){let d10=b10["usage"]?.["turnTotals"],f10=bGe(d10?d10["input"]:b10["usage"]?.["inputTokens"]),g4=!!d10||b10["usage"]?.["cachedInputIncluded"]===false,h10=g4?bGe(d10?d10["cachedInput"]:b10["usage"]?.["cachedInputTokens"]):Math["min"](bGe(b10["usage"]?.["cachedInputTokens"]),f10),j10=g4?f10:f10-h10,k5=bGe(d10?d10["output"]:b10["usage"]?.["outputTokens"]),m10=j10+h10+k5>0,p10=d10?null:b10["usage"]?.["modelMs"],q5=typeof p10=="number"&&Number["isFinite"](p10)&&p10>=0;return{"v":1,"id":b10["sessionId"]+":turn-"+b10["turnId"],"ts":new Date(b10["startedAt"])["toISOString"](),"sessionId":b10["sessionId"],"agent":b10["agent"],"provider":b10["usage"]?.["providerName"]?.["trim"]()||b10["agent"],"viaRelay":false,"leg":"direct","model":b10["model"]??"","status":200,"durationMs":q5?Math["round"](p10):q0t,"reqBytes":0,"resBytes":0,"input":j10,"output":k5,"cacheRead":h10,"cacheWrite":0,"reasoning":bGe(b10["usage"]?.["reasoningTokens"]),...m10?{"usageSource":"agent"}:{},"turnTotal":true,"userId":b10["userId"],"accountId":b10["accountId"],"turnId":b10["turnId"],...b10["by"]?{"by":b10["by"]}:{},"repo":null,"workspace":b10["workspace"]}}';
+  const uvePatched =
+    'function uve(b10){let d10=b10["usage"]?.["turnTotals"],f10=bGe(d10?d10["input"]:b10["usage"]?.["inputTokens"]),g4=!!d10||b10["usage"]?.["cachedInputIncluded"]===false,h10=g4?bGe(d10?d10["cachedInput"]:b10["usage"]?.["cachedInputTokens"]):Math["min"](bGe(b10["usage"]?.["cachedInputTokens"]),f10),j10=g4?f10:f10-h10,k5=bGe(d10?d10["output"]:b10["usage"]?.["outputTokens"]),m10=j10+h10+k5>0,p10=b10["usage"]?.["modelMs"],q5=typeof p10=="number"&&Number["isFinite"](p10)&&p10>=0,_tf=typeof b10["ttfbMs"]=="number"&&Number["isFinite"](b10["ttfbMs"])&&b10["ttfbMs"]>=0?Math["round"](b10["ttfbMs"]):typeof b10["usage"]?.["ttfbMs"]=="number"&&Number["isFinite"](b10["usage"]["ttfbMs"])&&b10["usage"]["ttfbMs"]>=0?Math["round"](b10["usage"]["ttfbMs"]):null;return{"v":1,"id":b10["sessionId"]+":turn-"+b10["turnId"],"ts":new Date(b10["startedAt"])["toISOString"](),"sessionId":b10["sessionId"],"agent":b10["agent"],"provider":b10["usage"]?.["providerName"]?.["trim"]()||b10["agent"],"viaRelay":false,"leg":"direct","model":b10["model"]??"","status":200,"durationMs":q5?Math["round"](p10):q0t,..._tf!=null?{"ttfbMs":_tf}:{},"reqBytes":0,"resBytes":0,"input":j10,"output":k5,"cacheRead":h10,"cacheWrite":0,"reasoning":bGe(b10["usage"]?.["reasoningTokens"]),...m10?{"usageSource":"agent"}:{},"turnTotal":true,"userId":b10["userId"],"accountId":b10["accountId"],"turnId":b10["turnId"],...b10["by"]?{"by":b10["by"]}:{},"repo":null,"workspace":b10["workspace"]}}';
+  r = replaceAnchor(
+    src,
+    'uve() persist ttfbMs & preserve modelMs with turnTotals',
+    uveOld,
+    uvePatched,
+    (s) => s.includes(uvePatched),
+  );
+  src = r.src;
+  report.telemetryUveTtfbAndModelMs = r.status;
+
+  // 6y-3) OMi/DMi/LMi persist ttfbMs for direct turns & first Claude/Codex call of turn
+  const omiLmiOld =
+    'function OMi(b10,c10,d10,f10){try{if(!d10||!Tkt()||!c10["startedAt"])return;let g4=b10["indexOf"](":");if(g4<0)return;let h10=b10["slice"](0,g4),j10=b10["slice"](g4+1);if(h10==="claude"||h10==="codex"){LMi(b10,c10["startedAt"],FMi(h10,j10,c10,d10,f10));return}ABn({"ledgerDir":ki(),"sessionId":j10,"agent":h10,"turnId":c10["taskId"]||String(c10["startedAt"]),"startedAt":c10["startedAt"],"model":c10["model"]??null,"usage":c10["usage"]??null,"workspace":d10["workdir"],"userId":ds(),"accountId":d10["accountId"],"by":f10["by"]})}finally{G7e["delete"](b10)}}function DMi(a10,b10,c10,d10){try{if(!c10||!Tkt()||!b10["startedAt"])return 0;let f10=a10["indexOf"](":"),g4=f10<0?"":a10["slice"](0,f10);return g4!=="claude"&&g4!=="codex"?0:LMi(a10,b10["startedAt"],FMi(g4,a10["slice"](f10+1),b10,c10,d10))}catch{return 0}}function NMi(a10){for(let b10 of G7e["keys"]())a10["has"](b10)||G7e["delete"](b10)}function LMi(b10,c10,d10){let f10=G7e["get"](b10);(!f10||f10["startedAt"]!==c10)&&(f10={"startedAt":c10,"said":new Map},G7e["set"](b10,f10));let g4=0;for(let h10 of d10){let j10=h10["model"]+"|"+h10["input"]+"|"+h10["output"]+"|"+h10["cacheRead"]+"|"+h10["cacheWrite"]+"|"+h10["durationMs"]+"|"+(h10["by"]??"");f10["said"]["get"](h10["id"])!==j10&&mGe(ki(),[h10])===1&&(f10["said"]["set"](h10["id"],j10),g4++)}return g4}';
+  const omiLmiPatched =
+    'function OMi(b10,c10,d10,f10){try{if(!d10||!Tkt()||!c10["startedAt"])return;let g4=b10["indexOf"](":");if(g4<0)return;let h10=b10["slice"](0,g4),j10=b10["slice"](g4+1);if(h10==="claude"||h10==="codex"){LMi(b10,c10["startedAt"],FMi(h10,j10,c10,d10,f10),c10["ttfbMs"]);return}ABn({"ledgerDir":ki(),"sessionId":j10,"agent":h10,"turnId":c10["taskId"]||String(c10["startedAt"]),"startedAt":c10["startedAt"],"model":c10["model"]??null,"usage":c10["usage"]??null,"ttfbMs":c10["ttfbMs"]??null,"workspace":d10["workdir"],"userId":ds(),"accountId":d10["accountId"],"by":f10["by"]})}finally{G7e["delete"](b10)}}function DMi(a10,b10,c10,d10){try{if(!c10||!Tkt()||!b10["startedAt"])return 0;let f10=a10["indexOf"](":"),g4=f10<0?"":a10["slice"](0,f10);return g4!=="claude"&&g4!=="codex"?0:LMi(a10,b10["startedAt"],FMi(g4,a10["slice"](f10+1),b10,c10,d10),b10["ttfbMs"])}catch{return 0}}function NMi(a10){for(let b10 of G7e["keys"]())a10["has"](b10)||G7e["delete"](b10)}function LMi(b10,c10,d10,_tf){let f10=G7e["get"](b10);(!f10||f10["startedAt"]!==c10)&&(f10={"startedAt":c10,"said":new Map},G7e["set"](b10,f10));let g4=0,_hasTf=typeof _tf=="number"&&Number["isFinite"](_tf)&&_tf>=0;for(let _idx=0;_idx<d10["length"];_idx++){let h10=d10[_idx],_row=_idx===0&&_hasTf&&typeof h10["ttfbMs"]!="number"?{...h10,"ttfbMs":Math["round"](_tf)}:h10,j10=_row["model"]+"|"+_row["input"]+"|"+_row["output"]+"|"+_row["cacheRead"]+"|"+_row["cacheWrite"]+"|"+_row["durationMs"]+"|"+(_row["by"]??"")+"|"+(_row["ttfbMs"]??"");f10["said"]["get"](_row["id"])!==j10&&mGe(ki(),[_row])===1&&(f10["said"]["set"](_row["id"],j10),g4++)}return g4}';
+  r = replaceAnchor(
+    src,
+    'OMi/DMi/LMi persist ttfbMs to usage ledger',
+    omiLmiOld,
+    omiLmiPatched,
+    (s) => s.includes(omiLmiPatched),
+  );
+  src = r.src;
+  report.telemetryOmiLmiTtfb = r.status;
+
+  // 6y-4) Main-process listTrafficCalls fallback enrichment from globalThis.__kitsuneTtfb across traffic-lane IPC
+  const listCallsTtfbOld =
+    'v10=await Iee()["calls"]({...u10,"cursor":q5,"limit":d10["limit"]});c10["client"]["send"]({"type":"trafficCalls","fromMs":d10["fromMs"],"toMs":d10["toMs"],"cursor":q5,"rows":v10["rows"],';
+  const listCallsTtfbPatched =
+    'v10=await Iee()["calls"]({...u10,"cursor":q5,"limit":d10["limit"]});{let _tm=globalThis["__kitsuneTtfb"];if(_tm&&Array["isArray"](v10?.["rows"]))v10={...v10,"rows":v10["rows"]["map"]((_r,_ri)=>{if(typeof _r?.["ttfbMs"]=="number"&&Number["isFinite"](_r["ttfbMs"]))return _r;let _tid=_r?.["turnId"]||(typeof _r?.["id"]=="string"&&_r["id"]["includes"](":turn-")?_r["id"]["slice"](_r["id"]["indexOf"](":turn-")+6):null),_tf=_tid&&_tm["byTurn"]?.["has"](_tid)?_tm["byTurn"]["get"](_tid):_ri===0&&q5===0&&_r?.["sessionId"]&&_tm["bySess"]?.["has"](_r["sessionId"])?_tm["bySess"]["get"](_r["sessionId"]):null;return _tf!=null?{..._r,"ttfbMs":_tf}:_r})}}c10["client"]["send"]({"type":"trafficCalls","fromMs":d10["fromMs"],"toMs":d10["toMs"],"cursor":q5,"rows":v10["rows"],';
+  r = replaceAnchor(
+    src,
+    'listTrafficCalls main-process __kitsuneTtfb fallback enrichment',
+    listCallsTtfbOld,
+    listCallsTtfbPatched,
+    (s) => s.includes(listCallsTtfbPatched),
+  );
+  src = r.src;
+  report.telemetryListCallsMainTtfb = r.status;
+
+  // 6y-5) bbt track lastStep single-step prompt usage from latest PLANNER_RESPONSE
+  const bbtOld =
+    'bbt=class{["tail"];["input"]=0;["output"]=0;["cached"]=0;["context"]=null;["checkpoints"]=[];["steps"]=[];constructor(a10,b10=null){this["tail"]=new Kw(a10),b10==null?this["tail"]["skipToEnd"]():this["tail"]["startAt"](b10)}["read"](){let a10=c10=>typeof c10=="number"&&Number["isFinite"](c10)&&c10>=0?c10:0,b10=false;for(let c10 of this["tail"]["read"]())c10["type"]==="CHECKPOINT"&&this["checkpoints"]["push"]({"atTokens":this["context"]}),c10["type"]==="PLANNER_RESPONSE"&&(this["input"]+=a10(c10["input_tokens"]),this["output"]+=a10(c10["output_tokens"]),this["cached"]+=a10(c10["cache_read_tokens"]),this["context"]=Nos(c10)??this["context"],this["steps"]["push"](typeof c10["step_index"]=="number"?c10["step_index"]:null),b10=true);return b10}';
+  const bbtPatched =
+    'bbt=class{["tail"];["input"]=0;["output"]=0;["cached"]=0;["lastStep"]=null;["context"]=null;["checkpoints"]=[];["steps"]=[];constructor(a10,b10=null){this["tail"]=new Kw(a10),b10==null?this["tail"]["skipToEnd"]():this["tail"]["startAt"](b10)}["read"](){let a10=c10=>typeof c10=="number"&&Number["isFinite"](c10)&&c10>=0?c10:0,b10=false;for(let c10 of this["tail"]["read"]())c10["type"]==="CHECKPOINT"&&this["checkpoints"]["push"]({"atTokens":this["context"]}),c10["type"]==="PLANNER_RESPONSE"&&((()=>{let _in=a10(c10["input_tokens"]),_out=a10(c10["output_tokens"]),_ca=a10(c10["cache_read_tokens"]);this["input"]+=_in,this["output"]+=_out,this["cached"]+=_ca,this["lastStep"]={"input":_in,"output":_out,"cached":_ca}})(),this["context"]=Nos(c10)??this["context"],this["steps"]["push"](typeof c10["step_index"]=="number"?c10["step_index"]:null),b10=true);return b10}';
+  r = replaceAnchor(
+    src,
+    'bbt record lastStep single-step PLANNER_RESPONSE tokens',
+    bbtOld,
+    bbtPatched,
+    (s) => s.includes(bbtPatched),
+  );
+  src = r.src;
+  report.telemetryBbtLastStep = r.status;
+
+  // 6y-6) Sne.step & Nbt.usage() accumulate swarm thought_tokens / thinking_tokens
+  const sneSpentOld = '["spent"]={"input":0,"output":0,"cached":0};["outputSum"]=0;';
+  const sneSpentPatched = '["spent"]={"input":0,"output":0,"cached":0,"thought":0};["outputSum"]=0;';
+  r = replaceAnchor(
+    src,
+    'Sne.spent add thought field',
+    sneSpentOld,
+    sneSpentPatched,
+    (s) => s.includes(sneSpentPatched),
+  );
+  src = r.src;
+  report.telemetrySneSpent = r.status;
+
+  const sneStepOld =
+    'this["spent"]["input"]+=f10(b10["input_tokens"]),this["spent"]["output"]+=f10(b10["output_tokens"]),this["spent"]["cached"]+=f10(b10["cache_read_tokens"]),this["outputSum"]+=f10(b10["output_tokens"]),';
+  const sneStepPatched =
+    'this["spent"]["input"]+=f10(b10["input_tokens"]),this["spent"]["output"]+=f10(b10["output_tokens"]),this["spent"]["cached"]+=f10(b10["cache_read_tokens"]),this["spent"]["thought"]+=f10(b10["thought_tokens"]??b10["thinking_tokens"]),this["outputSum"]+=f10(b10["output_tokens"]),';
+  r = replaceAnchor(
+    src,
+    'Sne.step sum thought_tokens / thinking_tokens',
+    sneStepOld,
+    sneStepPatched,
+    (s) => s.includes(sneStepPatched),
+  );
+  src = r.src;
+  report.telemetrySneStepThought = r.status;
+
+  const nbtUsageOld =
+    '["usage"](){let a10={"input":0,"output":0,"cached":0};for(let b10 of this["members"]["values"]())a10["input"]+=b10["fold"]["spent"]["input"],a10["output"]+=b10["fold"]["spent"]["output"],a10["cached"]+=b10["fold"]["spent"]["cached"];return a10}';
+  const nbtUsagePatched =
+    '["usage"](){let a10={"input":0,"output":0,"cached":0,"thought":0};for(let b10 of this["members"]["values"]())a10["input"]+=b10["fold"]["spent"]["input"],a10["output"]+=b10["fold"]["spent"]["output"],a10["cached"]+=b10["fold"]["spent"]["cached"],a10["thought"]+=b10["fold"]["spent"]["thought"]??0;return a10}';
+  r = replaceAnchor(
+    src,
+    'Nbt.usage() include swarm thought tokens',
+    nbtUsageOld,
+    nbtUsagePatched,
+    (s) => s.includes(nbtUsagePatched),
+  );
+  src = r.src;
+  report.telemetryNbtUsageThought = r.status;
+
+  // 6y-7) FAe.reportCalls + FAe.ownRoundUsage + FAe.turnUsage: single-step HUD cache vs turnTotals + clean modelMs
+  const faeReportCallsOld =
+    'let j10=d10["swarm"]["usage"]();e3["emit"]({"type":"usage","usage":{...z8(b10,{"inputTokens":g4["input"]+j10["input"],"outputTokens":g4["output"]+j10["output"],"cachedReadTokens":g4["cached"]+j10["cached"]}),"cachedInputIncluded":false,"usageDeltaTokens":g4["input"]+g4["output"]+g4["cached"]+j10["input"]+j10["output"]+j10["cached"]}})';
+  const faeReportCallsPatched =
+    'let j10=d10["swarm"]["usage"](),_ls=g4["lastStep"],_tIn=g4["input"]+j10["input"],_tOut=g4["output"]+j10["output"],_tCa=g4["cached"]+j10["cached"];e3["emit"]({"type":"usage","usage":{...z8(b10,{"inputTokens":_ls?_ls["input"]:_tIn,"outputTokens":_tOut,"cachedReadTokens":_ls?_ls["cached"]:_tCa}),"cachedInputIncluded":false,"turnTotals":{"input":_tIn,"output":_tOut,"cachedInput":_tCa},"usageDeltaTokens":_tIn+_tOut+_tCa,...(j10["thought"]??0)>0?{"reasoningTokens":j10["thought"]}:{}}})';
+  r = replaceAnchor(
+    src,
+    'FAe.reportCalls single-step HUD cache vs turnTotals',
+    faeReportCallsOld,
+    faeReportCallsPatched,
+    (s) => s.includes(faeReportCallsPatched),
+  );
+  src = r.src;
+  report.telemetryFaeReportCalls = r.status;
+
+  const faeTurnUsageOld =
+    '["ownRoundUsage"](b10){let d10=this["records"]["get"](b10);if(!d10)return super["ownRoundUsage"](b10);let{calls:e3}=d10,f10=d10["swarm"]["usage"](),[g4,h10,j10]=[e3["input"]+f10["input"],e3["output"]+f10["output"],e3["cached"]+f10["cached"]],k5=this["modelMs"](d10,h10);return{...z8(b10,{"inputTokens":g4,"outputTokens":h10,"cachedReadTokens":j10}),"cachedInputIncluded":false,"usageDeltaTokens":g4+h10+j10,...k5!=null?{"modelMs":k5}:{}}}["modelMs"](a10,b10){if(b10==null||b10!==a10["calls"]["output"])return null;try{return a10["calls"]["modelMs"](c10=>a10["callTimes"](a10["conversation"],c10))}catch{return null}}["turnUsage"](b10,e3){let j10=G10=>typeof G10=="number"?G10:null,k5=j10(e3?.["inputTokens"]),n10=j10(e3?.["outputTokens"]),q5=j10(e3?.["cachedReadTokens"]),v10=this["records"]["get"](b10),x5=v10?.["heldUsage"],y4=v10?.["swarm"]["usage"]()??{"input":0,"output":0,"cached":0},z6=y4["input"]+y4["output"]+y4["cached"],A10=k5!=null&&n10!=null?k5+n10+(q5??0)+(x5?x5["input"]+x5["output"]+x5["cached"]:0)+z6:null;z6&&e3&&typeof e3=="object"&&(e3={...e3,"inputTokens":(k5??0)+y4["input"],"outputTokens":(n10??0)+y4["output"],"cachedReadTokens":(q5??0)+y4["cached"]});let B2=v10&&!v10["agyUsed"]?Los(v10["brain"]+"/logs/transcript.jsonl"):null;v10?.["agyUsed"]||(B2!=null?b10["contextUsed"]=B2:A10!=null&&!b10["steered"]&&!b10["toolIdentity"]?.["size"]&&(b10["contextUsed"]=A10));let D2=j10(e3?.["thoughtTokens"]),E5=z8(b10,e3),F10=v10?this["modelMs"](v10,E5["outputTokens"]):null;return{...E5,"cachedInputIncluded":false,...A10!=null?{"usageDeltaTokens":A10}:{},...D2!=null?{"reasoningTokens":D2}:{},...F10!=null?{"modelMs":F10}:{}}}';
+  const faeTurnUsagePatched =
+    '["ownRoundUsage"](b10){let d10=this["records"]["get"](b10);if(!d10)return super["ownRoundUsage"](b10);let{calls:e3}=d10,f10=d10["swarm"]["usage"](),[g4,h10,j10]=[e3["input"]+f10["input"],e3["output"]+f10["output"],e3["cached"]+f10["cached"]],k5=f10["output"]?null:this["modelMs"](d10,e3["output"]),_ls=e3["lastStep"];return{...z8(b10,{"inputTokens":_ls?_ls["input"]:g4,"outputTokens":h10,"cachedReadTokens":_ls?_ls["cached"]:j10}),"cachedInputIncluded":false,"turnTotals":{"input":g4,"output":h10,"cachedInput":j10},"usageDeltaTokens":g4+h10+j10,...(f10["thought"]??0)>0?{"reasoningTokens":f10["thought"]}:{},...k5!=null?{"modelMs":k5}:{}}}["modelMs"](a10,b10){if(b10==null||b10!==a10["calls"]["output"])return null;try{return a10["calls"]["modelMs"](c10=>a10["callTimes"](a10["conversation"],c10))}catch{return null}}["turnUsage"](b10,e3){let j10=G10=>typeof G10=="number"?G10:null,v10=this["records"]["get"](b10);v10?.["calls"]?.["read"]?.();let _hasC=!!v10?.["calls"]?.["steps"]?.["length"],k5=j10(e3?.["inputTokens"])??(_hasC?v10["calls"]["input"]:null),n10=j10(e3?.["outputTokens"])??(_hasC?v10["calls"]["output"]:null),q5=j10(e3?.["cachedReadTokens"])??(_hasC?v10["calls"]["cached"]:null),x5=v10?.["heldUsage"],y4=v10?.["swarm"]["usage"]()??{"input":0,"output":0,"cached":0,"thought":0},z6=y4["input"]+y4["output"]+y4["cached"],A10=k5!=null&&n10!=null?k5+n10+(q5??0)+(x5?x5["input"]+x5["output"]+x5["cached"]:0)+z6:null,_totIn=k5!=null||z6?(k5??0)+y4["input"]:null,_totOut=n10!=null||z6?(n10??0)+y4["output"]:null,_totCa=q5!=null||z6?(q5??0)+y4["cached"]:null,_ls=v10?.["calls"]?.["lastStep"]??null,_stepU=_totIn!=null||_totOut!=null||_totCa!=null?{...(e3&&typeof e3=="object"?e3:{}),"inputTokens":_ls?_ls["input"]:_totIn,"outputTokens":_totOut,"cachedReadTokens":_ls?_ls["cached"]:_totCa}:e3;let B2=v10&&!v10["agyUsed"]?Los(v10["brain"]+"/logs/transcript.jsonl"):null;v10?.["agyUsed"]||(B2!=null?b10["contextUsed"]=B2:A10!=null&&!b10["steered"]&&!b10["toolIdentity"]?.["size"]&&(b10["contextUsed"]=A10));let _ct=j10(e3?.["thoughtTokens"]),_st=y4["thought"]??0,D2=_ct!=null||_st>0?(_ct??0)+_st:null,E5=z8(b10,_stepU),F10=v10&&!y4["output"]?this["modelMs"](v10,n10):null,_tt=_totIn!=null||_totOut!=null||_totCa!=null?{"input":_totIn??0,"output":_totOut??0,"cachedInput":_totCa??0}:null;return{...E5,"cachedInputIncluded":false,..._tt?{"turnTotals":_tt}:{},...A10!=null?{"usageDeltaTokens":A10}:{},...D2!=null?{"reasoningTokens":D2}:{},...F10!=null?{"modelMs":F10}:{}}}';
+  r = replaceAnchor(
+    src,
+    'FAe.ownRoundUsage/turnUsage single-step HUD cache vs turnTotals + clean modelMs + swarm thoughtTokens',
+    faeTurnUsageOld,
+    faeTurnUsagePatched,
+    (s) => s.includes(faeTurnUsagePatched),
+  );
+  src = r.src;
+  report.telemetryFaeTurnUsage = r.status;
+
+  // 6y-8) AC() skip 2x long-context tier escalation on multi-step turnTotal: true ledger rows
+  const acLongOld =
+    'let j10=f10["find"](z6=>z6["pattern"]["test"](b10["model"]));if(!j10)return null;let k5=yRc(j10["price"],g4,b10["ts"]),';
+  const acLongPatched =
+    'let j10=f10["find"](z6=>z6["pattern"]["test"](b10["model"]));if(!j10)return null;let k5=yRc(j10["price"],b10["turnTotal"]?0:g4,b10["ts"]),';
+  r = replaceAnchor(
+    src,
+    'AC() skip long-context escalation on turnTotal: true rows',
+    acLongOld,
+    acLongPatched,
+    (s) => s.includes(acLongPatched),
+  );
+  src = r.src;
+  report.telemetryAcLongTurnTotal = r.status;
 
   // 7) Strip email URI scheme from app linkifiers and safeHref (prefiltered single pass)
   const mailScheme = ['mail', 'to:'].join('');

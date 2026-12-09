@@ -338,8 +338,12 @@ function verifyInputs() {
       'const _dispatchMode = globalThis.__kitsuneAgentDispatch?.getVibeMode?.(input?.kernelSessionId) || null;',
     ],
     [
-      'Mistral Vibe usage totals without cachedTokens (liteVibeUsageUpdate)',
-      'if (input !== null && output !== null) usage.sessionTotals = { input, output, cachedInput: cached ?? 0, cachedIncluded: true };',
+      'Mistral Vibe usage totals & turn state capture (liteVibeUsageUpdate)',
+      'state._vibeLastTotals = _cur; if (total !== null) state._vibeSessionTokenTotal = total;',
+    ],
+    [
+      'Mistral Vibe per-turn delta turnUsage & modelMs (makeMistralVibeDriver)',
+      'turnUsage(state,promptUsage){const _base=z8(state,promptUsage);const _last=state?._vibeLastTotals||null;',
     ],
     [
       'Mistral Vibe proxy-aware models fetch (liteVibeFetchMistralApiModels)',
@@ -354,12 +358,44 @@ function verifyInputs() {
       'globalThis["__kitsuneAgentDispatch"]?.["getDriverPolicy"]?.("claude",f10)',
     ],
     [
-      'agent-dispatch on-demand policy prompt hook (Hub.runNow)',
-      'globalThis["__kitsuneAgentDispatch"]?.["getPolicyPrompt"]?.(q5,z6,!F10||S5["freshNative"])',
+      'agent-dispatch active/mid-session policy prompt hook (Hub.runNow)',
+      '_dp=globalThis["__kitsuneAgentDispatch"]?.["getPolicyPrompt"]?.(q5,z6,!F10||S5["freshNative"]),_dps=typeof _dp=="string"',
+    ],
+    [
+      'agent-dispatch Layer-2 MCP signature in Bdr & FAe.handshakeFacts & pi/dsh env',
+      '_dsig=globalThis["__kitsuneAgentDispatch"]?.["getMcpSignature"]?.(g4,j10)??"0"',
+    ],
+    [
+      'agent-dispatch Antigravity warm-process isolation (FAe.handshakeFacts)',
+      '["handshakeFacts"](a10){let _sk=a10?.["kernelSessionId"]?"antigravity:"+a10["kernelSessionId"]:null,_ds=globalThis["__kitsuneAgentDispatch"]?.["getMcpSignature"]?.("antigravity",_sk)??"0";return{"dispatchSig":_ds}}',
+    ],
+    [
+      'agent-dispatch Pi/DSH dispatch signature env (i6t)',
+      '"KITSUNE_DISPATCH_SIG":globalThis["__kitsuneAgentDispatch"]?.["getMcpSignature"]?.("pi",d10??null)??"0"',
     ],
     [
       'agent-dispatch dynamic MCP tools & SSE keepalive (vYc/kYc)',
       'globalThis["__kitsuneAgentDispatch"]?.["handlesTool"]?.(af)',
+    ],
+    [
+      'telemetry unconditional TTFT capture (Runner bB)',
+      'if(this["firstByteAt"]===null&&this["snapshot"]["startedAt"]&&((a10["type"]==="text"&&a10["delta"])||(a10["type"]==="reasoning"&&a10["delta"])||a10["type"]==="tool"))',
+    ],
+    [
+      'telemetry persisted ttfbMs & turnTotals modelMs (uve/LMi/listTrafficCalls)',
+      'p10=b10["usage"]?.["modelMs"],q5=typeof p10=="number"&&Number["isFinite"](p10)&&p10>=0,_tf=typeof b10["ttfbMs"]=="number"',
+    ],
+    [
+      'telemetry main-process listTrafficCalls TTFT fallback enrichment',
+      'let _tid=_r?.["turnId"]||(typeof _r?.["id"]=="string"&&_r["id"]["includes"](":turn-")',
+    ],
+    [
+      'telemetry Antigravity single-step lastStep & turnTotals & swarm thoughtTokens (bbt/Sne/FAe)',
+      'this["lastStep"]={"input":_in,"output":_out,"cached":_ca}',
+    ],
+    [
+      'telemetry AC() skip long-context 2x escalation on turnTotal rows',
+      'let k5=yRc(j10["price"],b10["turnTotal"]?0:g4,b10["ts"]),',
     ],
   ];
   for (const [label, needle] of requiredServerPatches) {
