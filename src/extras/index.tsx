@@ -1,10 +1,21 @@
 /**
- * Public entry point for Kitsune v1.2.2 UI extras (`vendor/renderer/assets/kitsune-extras-ui.js`).
+ * Public entry point for Kitsune UI extras (`vendor/renderer/assets/kitsune-extras-ui.js`).
  * Exports `RailUpdateBadge`, `SystemExtras`, `ModelShareCardAction`, `ModelShareHubAction`,
- * and `ModelShareModal` wrapped in safe React error boundaries.
+ * `ModelShareModal`, `ModelShareSection`, `AgentDispatchStage`, `AgentDispatchPickerBadge`,
+ * and `AgentDispatchPickerBar` wrapped in safe React error boundaries.
  */
 
 import React from 'react';
+import {
+  AgentDispatchPickerBadge as AgentDispatchPickerBadgeInner,
+  AgentDispatchPickerBar as AgentDispatchPickerBarInner,
+  type AgentDispatchPickerBadgeProps,
+  type AgentDispatchPickerBarProps,
+} from './AgentDispatchPicker';
+import {
+  AgentDispatchStage as AgentDispatchStageInner,
+  type AgentDispatchStageProps,
+} from './AgentDispatchStage';
 import {
   ModelShareCardAction as ModelShareCardActionInner,
   ModelShareHubAction as ModelShareHubActionInner,
@@ -110,7 +121,34 @@ export function ModelShareSection(props: ModelShareSectionProps): React.ReactEle
   );
 }
 
+export function AgentDispatchStage(props: AgentDispatchStageProps): React.ReactElement {
+  return (
+    <ExtrasErrorBoundary>
+      <AgentDispatchStageInner {...props} />
+    </ExtrasErrorBoundary>
+  );
+}
+
+export function AgentDispatchPickerBadge(props: AgentDispatchPickerBadgeProps): React.ReactElement {
+  return (
+    <ExtrasErrorBoundary silent>
+      <AgentDispatchPickerBadgeInner {...props} />
+    </ExtrasErrorBoundary>
+  );
+}
+
+export function AgentDispatchPickerBar(props: AgentDispatchPickerBarProps): React.ReactElement {
+  return (
+    <ExtrasErrorBoundary silent>
+      <AgentDispatchPickerBarInner {...props} />
+    </ExtrasErrorBoundary>
+  );
+}
+
 export type {
+  AgentDispatchPickerBadgeProps,
+  AgentDispatchPickerBarProps,
+  AgentDispatchStageProps,
   ModelShareCardActionProps,
   ModelShareHubActionProps,
   ModelShareModalProps,

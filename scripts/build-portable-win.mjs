@@ -313,6 +313,54 @@ function verifyInputs() {
       'stat-memoized account store cache (liteReadAccountsStore)',
       'if (_liteAcctCache && _liteAcctCache.file === file && _liteAcctCache.mtimeMs === st.mtimeMs && _liteAcctCache.size === st.size)',
     ],
+    [
+      'Mistral Vibe warm process pool & handshakeFacts (makeMistralVibeDriver)',
+      'warmMax:liteVibeWarmMax,reapChildGroups:true,cancelSettleMs:5e3',
+    ],
+    [
+      'Mistral Vibe MCP injection (BKc)',
+      'BKc=new Set(["grok","opencode","kimi","zcode","antigravity","codebuddy","vibe"])',
+    ],
+    [
+      'Mistral Vibe askUsers wrapper (hqi)',
+      'b10["askUsers"]["wrap"](a10["vibe"])',
+    ],
+    [
+      'Mistral Vibe warm release & host.vibeDriver (releaseIdleWarm)',
+      'a10==="vibe"&&await this["vibeDriver"]?.["releaseIdleWarm"]("agent update")',
+    ],
+    [
+      'Mistral Vibe config.toml CRLF/BOM/section guard (liteVibeEnsureModelInConfig)',
+      'if (/^\\[\\[\\s*models\\s*\\]\\]\\s*(?:#.*)?$/i.test(line)) { inModels = true; continue; }',
+    ],
+    [
+      'Mistral Vibe openSelection & non-thinking resilience (liteVibeApplySelection)',
+      'const _dispatchMode = globalThis.__kitsuneAgentDispatch?.getVibeMode?.(input?.kernelSessionId) || null;',
+    ],
+    [
+      'Mistral Vibe usage totals without cachedTokens (liteVibeUsageUpdate)',
+      'if (input !== null && output !== null) usage.sessionTotals = { input, output, cachedInput: cached ?? 0, cachedIncluded: true };',
+    ],
+    [
+      'Mistral Vibe proxy-aware models fetch (liteVibeFetchMistralApiModels)',
+      'const _fetch = typeof we === "function" ? we : (typeof fetch === "function" ? fetch : null);',
+    ],
+    [
+      'agent-dispatch permission context bridge (__kitsunePermissionContext)',
+      'globalThis["__kitsunePermissionContext"]=(_ag,_sid)=>({"approvalMode":typeof OS=="function"?OS(_ag):null',
+    ],
+    [
+      'agent-dispatch driver permission hooks (vai/WWt/bai/Scr/KHt/qAe/nbe)',
+      'globalThis["__kitsuneAgentDispatch"]?.["getDriverPolicy"]?.("claude",f10)',
+    ],
+    [
+      'agent-dispatch on-demand policy prompt hook (Hub.runNow)',
+      'globalThis["__kitsuneAgentDispatch"]?.["getPolicyPrompt"]?.(q5,z6,!F10||S5["freshNative"])',
+    ],
+    [
+      'agent-dispatch dynamic MCP tools & SSE keepalive (vYc/kYc)',
+      'globalThis["__kitsuneAgentDispatch"]?.["handlesTool"]?.(af)',
+    ],
   ];
   for (const [label, needle] of requiredServerPatches) {
     if (!vendorServerSrc.includes(needle)) {

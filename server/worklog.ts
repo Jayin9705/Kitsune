@@ -63,6 +63,11 @@ import {
   type SessionTurnLike,
 } from './worklog-markdown';
 import { mountModelShare, type ModelShareService } from './model-share';
+import {
+  mountAgentDispatch,
+  type AgentDispatchService,
+  type BrainPermissionContext,
+} from './agent-dispatch';
 
 // ============================================================================
 // Public Interfaces & Error Type
@@ -154,6 +159,7 @@ export interface WorklogServiceOptions {
   markSideQuestion?: (sessionKey: string) => void;
   unmarkSideQuestion?: (sessionKey: string) => void;
   atomRunner?: WorklogAtomRunnerLike | null;
+  getPermissionContext?: (agent: string, sessionId: string | null) => BrainPermissionContext | null;
   debounceMs?: number;
   aiTimeoutMs?: number;
   agentsCacheTtlMs?: number;
@@ -3045,6 +3051,7 @@ async function readJsonBody<T = Record<string, unknown>>(c: WorklogRouteContext)
 export function mountWorklog(ctx: WorklogMountContext): {
   service: WorklogService;
   modelShare: ModelShareService;
+  agentDispatch: AgentDispatchService;
   dispose: () => void;
 } {
   const service = createWorklogService(ctx);
@@ -3218,10 +3225,23 @@ export function mountWorklog(ctx: WorklogMountContext): {
     log: ctx.log,
   });
 
+  // 26-30. Agent Dispatch routes (/api/agent-dispatch/*) & runtime bridge
+  const agentDispatch = mountAgentDispatch({
+    app,
+    host: ctx.host as Parameters<typeof mountAgentDispatch>[0]['host'],
+    homeDir: ctx.homeDir,
+    log: ctx.log,
+    suppressTitle: ctx.suppressTitle,
+    atomRunner: ctx.atomRunner,
+    getPermissionContext: ctx.getPermissionContext,
+  });
+
   return {
     service,
     modelShare: modelShare.service,
+    agentDispatch: agentDispatch.service,
     dispose: () => {
+      agentDispatch.dispose();
       modelShare.dispose();
       service.dispose();
     },

@@ -29,6 +29,14 @@
 //         and persists live CLI install progress/logs in `yr(t)` across Settings modal close/reopen.
 //      5. Injects marker-bounded `src/extras/extras.css` into `index-Y0VoBNNF.css` and upserts
 //         `assets/kitsune-extras-ui.js` into `integrity.json` and `manifest.json`.
+//   D. Kitsune v1.2.5 Agent Dispatch (智能体协同调度):
+//      1. Adds 6th primary left-rail tab `dispatch` right below `extensions`, bumps rail
+//         localStorage keys `portable.v3 -> portable.v4`, folds middle `.mx-col` sidebar,
+//         and adds zh/en/ja i18n labels (`协同调度` / `Agent Dispatch` / `エージェント連携`).
+//      2. Registers `Fe("dispatch.open", agentId)` navigation command and lazy-mounts
+//         `AgentDispatchStage` in `desktop-app-CxaLn7oG.js` (`pD`).
+//      3. Lazy-mounts `AgentDispatchPickerBadge` (left agent row) and `AgentDispatchPickerBar`
+//         (right pane footer & mobile sheet) in `back-link-CjrrYOzb.js`.
 //
 // Safe to run repeatedly (`node scripts/patch-ui.mjs` or `--verify`).
 
@@ -723,6 +731,23 @@ const RAIL_UPDATE_IJ = [
   ']})}',
 ].join('');
 
+const DISPATCH_STAGE_UD = [
+  '/*kitsune-dispatch-stage-v1*/',
+  'const kitsuneDispatchStageLazy=u.lazy(()=>import("./kitsune-extras-ui.js").then(m=>({default:m.AgentDispatchStage})));',
+  'function kitsuneDispatchStage(){',
+  'const e=D(k=>k.locale),n=D(k=>k.theme),s=D(k=>k.toast),a=D(k=>k.host?.agents??[]),',
+  'o=u.useCallback(k=>{Te("settings.open",k||"agents")},[]),',
+  'r=u.useCallback(k=>{if(!k)return;V.getState().setTab("tasks"),ys(k)},[]);',
+  'return t.jsx("div",{className:"mx-lent-stage","data-mx-lent":"dispatch",children:',
+  't.jsx(u.Suspense,{fallback:null,children:',
+  't.jsx(kitsuneDispatchStageLazy,{locale:e,theme:n,toast:s,agents:a,onOpenSettings:o,onOpenSession:r})',
+  '})})}',
+  'function uD(){const e=jo();return Fe(cC,"Open an automation on 自动化 (value: its id)",n=>{const s=n?.trim();return s?(cl.getState().select(s),cl.getState().edit(null),e("automations"),{text:s}):{ok:!1,error:"value must be an automation id"}},"id"),Fe("dispatch.open","Open Agent Dispatch (optional agent id)",n=>{const s=typeof n=="string"?n.trim():"";return window.__kitsuneDispatchFocus=s||null,window.dispatchEvent(new CustomEvent("kitsune:dispatch-open",{detail:{agentId:s||null}})),e("dispatch","picker"),{text:s||"dispatch"}},"agentId"),t.jsx(uP,{go:e})}',
+].join('');
+
+const DISPATCH_ICON_12 =
+  't.jsxs("svg",{width:12,height:12,viewBox:"0 0 24 24",fill:"none",stroke:"currentColor",strokeWidth:2,strokeLinecap:"round",strokeLinejoin:"round","aria-hidden":!0,children:[t.jsx("circle",{cx:12,cy:5,r:2.75}),t.jsx("circle",{cx:5.5,cy:18.5,r:2.5}),t.jsx("circle",{cx:18.5,cy:18.5,r:2.5}),t.jsx("path",{d:"M12 7.75V12M5.5 16v-1.75A2.25 2.25 0 0 1 7.75 12h8.5a2.25 2.25 0 0 1 2.25 2.25V16"})]})';
+
 editRendererFile('assets/desktop-app-CxaLn7oG.js', (s, f) => {
   s = patchOnce(s, f, {
     label: 'disable UV right-rail quota component',
@@ -780,11 +805,42 @@ editRendererFile('assets/desktop-app-CxaLn7oG.js', (s, f) => {
       '"models.share":{title:"クロスエージェントモデル共有",desc:"アカウントのモデルを他のインストール済みエージェントへ共有します。",alias:["共有","クロスエージェント","share","vibe"]}',
     already: '"models.share":{title:',
   });
+  s = patchOnce(s, f, {
+    label: 'register dispatch.open command and lazy AgentDispatchStage wrapper (uD)',
+    find: 'function uD(){const e=jo();return Fe(cC,"Open an automation on 自动化 (value: its id)",n=>{const s=n?.trim();return s?(cl.getState().select(s),cl.getState().edit(null),e("automations"),{text:s}):{ok:!1,error:"value must be an automation id"}},"id"),t.jsx(uP,{go:e})}',
+    replace: DISPATCH_STAGE_UD,
+    already: '/*kitsune-dispatch-stage-v1*/',
+  });
+  s = patchOnce(s, f, {
+    label: 'mount kitsuneDispatchStage in pD stage switch',
+    find: 'f==="extensions"&&x?t.jsx(dD,{id:"extensions",children:x}):C?t.jsx(_w,{page:!0}):',
+    replace:
+      'f==="extensions"&&x?t.jsx(dD,{id:"extensions",children:x}):f==="dispatch"?t.jsx(kitsuneDispatchStage,{}):C?t.jsx(_w,{page:!0}):',
+    already: ':f==="dispatch"?t.jsx(kitsuneDispatchStage,{}):',
+  });
+  s = patchOnce(s, f, {
+    label: 'add dispatch icon to rP command palette place icons',
+    find: 'extensions:t.jsx(pA,{size:12}),apps:t.jsx(jO,{size:12})}',
+    replace: `extensions:t.jsx(pA,{size:12}),dispatch:${DISPATCH_ICON_12},apps:t.jsx(jO,{size:12})}`,
+    already: `extensions:t.jsx(pA,{size:12}),dispatch:`,
+  });
+  s = patchOnce(s, f, {
+    label: 'add dispatch entry to IP onboarding map',
+    find: 'workspaces:null,network:null,extensions:null};',
+    replace: 'workspaces:null,network:null,extensions:null,dispatch:null};',
+    already: 'workspaces:null,network:null,extensions:null,dispatch:null};',
+  });
+  s = patchOnce(s, f, {
+    label: 'add dispatch label to QR breadcrumb back button',
+    find: 'e.tab==="contacts"?n("m.tab.contacts"):n("m.tab.chats")',
+    replace: 'e.tab==="contacts"?n("m.tab.contacts"):e.tab==="dispatch"?n("m.tab.dispatch"):n("m.tab.chats")',
+    already: 'e.tab==="dispatch"?n("m.tab.dispatch"):',
+  });
   return s;
 });
 
 // ---------------------------------------------------------------------------
-// 2b. Patch reading-zoom-qwdZ1T5c.js (i18n, book-open rail icon, WorklogSidebar b$)
+// 2b. Patch reading-zoom-qwdZ1T5c.js (i18n, book-open rail icon, WorklogSidebar b$, dispatch 6th rail tab)
 // ---------------------------------------------------------------------------
 const WORKLOG_SIDEBAR_B = [
   '/*kitsune-worklog-sidebar-v1*/',
@@ -795,6 +851,16 @@ const WORKLOG_SIDEBAR_B = [
   't.jsx(f.Suspense,{fallback:null,children:',
   't.jsx(kitsuneWorklogSidebarLazy,{locale:s,theme:n,workspaces:a,activeWorkspace:o,sessions:r,pickFolder:i})',
   '})})}',
+].join('');
+
+const DISPATCH_RAIL_ICON_V1 = [
+  '/*kitsune-dispatch-rail-icon-v1*/',
+  'function kitsuneDispatchRailIcon({size:e=20}){return t.jsxs("svg",{width:e,height:e,viewBox:"0 0 24 24",fill:"none",stroke:"currentColor",strokeWidth:1.8,strokeLinecap:"round",strokeLinejoin:"round","aria-hidden":!0,children:[t.jsx("circle",{cx:12,cy:5,r:2.75}),t.jsx("circle",{cx:5.5,cy:18.5,r:2.5}),t.jsx("circle",{cx:18.5,cy:18.5,r:2.5}),t.jsx("path",{d:"M12 7.75V12M5.5 16v-1.75A2.25 2.25 0 0 1 7.75 12h8.5a2.25 2.25 0 0 1 2.25 2.25V16"})]})}',
+].join('');
+
+const DISPATCH_RAIL_ICON = [
+  '/*kitsune-dispatch-rail-icon-v2*/',
+  'function kitsuneDispatchRailIcon({size:e=20}){return t.jsxs("svg",{width:e,height:e,viewBox:"0 0 24 24",fill:"none",stroke:"currentColor",strokeWidth:2,strokeLinecap:"round",strokeLinejoin:"round","aria-hidden":!0,children:[t.jsx("circle",{cx:12,cy:5,r:2.75}),t.jsx("circle",{cx:5.5,cy:18.5,r:2.5}),t.jsx("circle",{cx:18.5,cy:18.5,r:2.5}),t.jsx("path",{d:"M12 7.75V12M5.5 16v-1.75A2.25 2.25 0 0 1 7.75 12h8.5a2.25 2.25 0 0 1 2.25 2.25V16"})]})}',
 ].join('');
 
 editRendererFile('assets/reading-zoom-qwdZ1T5c.js', (s, f) => {
@@ -811,10 +877,80 @@ editRendererFile('assets/reading-zoom-qwdZ1T5c.js', (s, f) => {
     already: '"m.tab.items":"Work Log","m.tab.itemsBar":"Work Log"',
   });
   s = patchOnce(s, f, {
+    label: 'add m.tab.dispatch label (zh)',
+    find: '"m.tab.extensions":"插件"',
+    replace: '"m.tab.extensions":"插件","m.tab.dispatch":"协同调度"',
+    already: '"m.tab.dispatch":"协同调度"',
+  });
+  s = patchOnce(s, f, {
+    label: 'add m.tab.dispatch label (en)',
+    find: '"m.tab.extensions":"Plugins"',
+    replace: '"m.tab.extensions":"Plugins","m.tab.dispatch":"Agent Dispatch"',
+    already: '"m.tab.dispatch":"Agent Dispatch"',
+  });
+  s = patchOnce(s, f, {
+    label: 'add dispatch to B1 persisted tab restore list',
+    find: 'B1=["tasks","items","docs","workspaces","extensions"]',
+    replace: 'B1=["tasks","items","docs","workspaces","extensions","dispatch"]',
+    already: 'B1=["tasks","items","docs","workspaces","extensions","dispatch"]',
+  });
+  s = patchOnce(s, f, {
+    label: 'add dispatch to rail order/pinnable sets and migrate portable.v3 -> portable.v4',
+    find: 'const eu=["items","docs","workspaces","extensions"],ZE=new Set(["items","docs","workspaces","extensions"]),Ws=["tasks"],QE=[...Ws,...eu],AT=["items","docs","workspaces","extensions"],ia=[...Ws,...AT],TT=["items","docs","workspaces","extensions"],yg=["tasks","items","docs","workspaces","extensions"],Jl=5,MT=["tasks","items","docs","workspaces","extensions"],tu="jay.messenger.rail.portable.v3",vg="jay.messenger.railPins.portable.v3",su="jay.messenger.bar.portable.v3",jg="jay.messenger.barPins.portable.v3"',
+    replace:
+      'const eu=["items","docs","workspaces","extensions","dispatch"],ZE=new Set(["items","docs","workspaces","extensions","dispatch"]),Ws=["tasks"],QE=[...Ws,...eu],AT=["items","docs","workspaces","extensions","dispatch"],ia=[...Ws,...AT],TT=["items","docs","workspaces","extensions","dispatch"],yg=["tasks","items","docs","workspaces","extensions","dispatch"],Jl=5,MT=["tasks","items","docs","workspaces","extensions","dispatch"],tu="jay.messenger.rail.portable.v4",vg="jay.messenger.railPins.portable.v4",su="jay.messenger.bar.portable.v4",jg="jay.messenger.barPins.portable.v4"',
+    already: 'tu="jay.messenger.rail.portable.v4",vg="jay.messenger.railPins.portable.v4"',
+  });
+  s = patchOnce(s, f, {
+    label: 'define kitsuneDispatchRailIcon helper before yF',
+    find: [`const eb={room:null};${DISPATCH_RAIL_ICON_V1}function yF(`, 'const eb={room:null};function yF('],
+    replace: `const eb={room:null};${DISPATCH_RAIL_ICON}function yF(`,
+    already: '/*kitsune-dispatch-rail-icon-v2*/',
+  });
+  s = patchOnce(s, f, {
     label: 'swap items rail icon to book-open (Vw) and clear legacy badges',
     find: '{id:"items",label:n("m.tab.items"),icon:t.jsx(Hc,{...b}),calls:m.calls,fresh:m.dot}',
     replace: '{id:"items",label:n("m.tab.items"),icon:t.jsx(Vw,{...b}),calls:0,fresh:!1}',
     already: '{id:"items",label:n("m.tab.items"),icon:t.jsx(Vw,{...b}),calls:0,fresh:!1}',
+  });
+  s = patchOnce(s, f, {
+    label: 'append 6th rail place item dispatch after extensions in yF',
+    find: '...p.extensions?[{id:"extensions",label:n("m.tab.extensions"),icon:t.jsx(FS,{size:20})}]:[]]}',
+    replace:
+      '...p.extensions?[{id:"extensions",label:n("m.tab.extensions"),icon:t.jsx(FS,{size:20})}]:[],{id:"dispatch",label:n("m.tab.dispatch"),icon:t.jsx(kitsuneDispatchRailIcon,{size:20})}]}',
+    already: '{id:"dispatch",label:n("m.tab.dispatch"),icon:t.jsx(kitsuneDispatchRailIcon,{size:20})}',
+  });
+  s = patchOnce(s, f, {
+    label: 'add dispatch to C$ tab title map',
+    find: 'extensions:"m.tab.extensions",apps:"m.tab.apps"};function A$(',
+    replace: 'extensions:"m.tab.extensions",apps:"m.tab.apps",dispatch:"m.tab.dispatch"};function A$(',
+    already: 'apps:"m.tab.apps",dispatch:"m.tab.dispatch"};function A$(',
+  });
+  s = patchOnce(s, f, {
+    label: 'add dispatch to T$ and M$ tab search maps',
+    find: 'extensions:"m.search.tasks",apps:"m.search.tasks"},M$={chats:"",tasks:"",items:"",docs:"",workspaces:"",network:"",contacts:"",automations:"",extensions:"",apps:""};',
+    replace:
+      'extensions:"m.search.tasks",apps:"m.search.tasks",dispatch:"m.search.tasks"},M$={chats:"",tasks:"",items:"",docs:"",workspaces:"",network:"",contacts:"",automations:"",extensions:"",apps:"",dispatch:""};',
+    already: 'apps:"m.search.tasks",dispatch:"m.search.tasks"},M$={',
+  });
+  s = patchOnce(s, f, {
+    label: 'skip middle sidebar header in j$ for dispatch tab',
+    find: 'if(e==="items"||e==="contacts"||e==="extensions"||e==="apps"||e==="workspaces"&&!d)return null;',
+    replace:
+      'if(e==="items"||e==="contacts"||e==="extensions"||e==="apps"||e==="dispatch"||e==="workspaces"&&!d)return null;',
+    already: 'e==="apps"||e==="dispatch"||e==="workspaces"&&!d)return null;',
+  });
+  s = patchOnce(s, f, {
+    label: 'fold middle .mx-col sidebar in UF for dispatch tab',
+    find: 'b=(r==="extensions"||r==="apps")&&!c||BA(g,y,w)',
+    replace: 'b=(r==="extensions"||r==="apps"||r==="dispatch")&&!c||BA(g,y,w)',
+    already: 'b=(r==="extensions"||r==="apps"||r==="dispatch")&&!c||BA(g,y,w)',
+  });
+  s = patchOnce(s, f, {
+    label: 'hide sidebar search bar in UF for dispatch tab',
+    find: 'E=r!=="items"&&r!=="docs"&&r!=="automations"&&r!=="extensions"&&r!=="apps"',
+    replace: 'E=r!=="items"&&r!=="docs"&&r!=="automations"&&r!=="extensions"&&r!=="apps"&&r!=="dispatch"',
+    already: 'r!=="extensions"&&r!=="apps"&&r!=="dispatch"',
   });
   s = patchOnce(s, f, {
     label: 'replace b$ items sidebar with lazy WorklogSidebar',
@@ -828,14 +964,21 @@ editRendererFile('assets/reading-zoom-qwdZ1T5c.js', (s, f) => {
 // ---------------------------------------------------------------------------
 // 2c. Patch Japanese i18n bundles & secondary channels items button (mL)
 // ---------------------------------------------------------------------------
-editRendererFile('assets/i18n-ja-D3POLEzl.js', (s, f) =>
-  patchOnce(s, f, {
+editRendererFile('assets/i18n-ja-D3POLEzl.js', (s, f) => {
+  s = patchOnce(s, f, {
     label: 'rename m.tab.items / m.tab.itemsBar to 作業ログ (ja)',
     find: '"m.tab.items":"課題","m.tab.itemsBar":"課題"',
     replace: '"m.tab.items":"作業ログ","m.tab.itemsBar":"作業ログ"',
     already: '"m.tab.items":"作業ログ","m.tab.itemsBar":"作業ログ"',
-  }),
-);
+  });
+  s = patchOnce(s, f, {
+    label: 'add m.tab.dispatch label (ja)',
+    find: '"m.tab.extensions":"プラグイン"',
+    replace: '"m.tab.extensions":"プラグイン","m.tab.dispatch":"エージェント連携"',
+    already: '"m.tab.dispatch":"エージェント連携"',
+  });
+  return s;
+});
 
 editRendererFile('assets/index-BcOibvcg.js', (s, f) => {
   s = patchOnce(s, f, {
@@ -1116,6 +1259,45 @@ editRendererFile('assets/back-link-CjrrYOzb.js', (s, f) => {
     replace:
       'const _kt=Array.isArray(r)?r.length+(o&&e&&(!e.taskId||!r.some(L=>L&&L.taskId===e.taskId))?1:0):0,_kl=typeof e?.startedAt=="number"&&e.startedAt>0?e.startedAt:null,_ko=!!(e&&(e.text||e.reasoning));return d.useMemo(()=>y?w?{percent:0,usedTokens:0,compacted:!0,turns:_kt,liveStartedAt:_kl,liveHasOutput:_ko,onDiscoverCommands:l,onBreakdown:b,speed:v}:{percent:j??0,usedTokens:R??0,windowTokens:N,turns:_kt,liveStartedAt:_kl,liveHasOutput:_ko,cache:E!=null&&T!=null&&$!=null?{read:E,write:I,fresh:T,hitPercent:$}:null,...A?{compacting:!0}:{},onCompact:S?()=>i("/compact",[]):void 0,onCompactShown:S&&a?()=>Nxe(a):void 0,onDiscoverCommands:l,onBreakdown:b,speed:v,...k?{switchCompact:k}:{}}:null,[k,v,y,w,j,R,N,S,A,E,I,T,$,i,l,b,a,_kt,_kl,_ko])',
     already: 'turns:_kt,liveStartedAt:_kl,liveHasOutput:_ko',
+  });
+
+  // 3h. Agent Dispatch Composer Picker Popover (`#cascade-portal`):
+  //     - Lazy declarations right before `Dde`
+  //     - Compact status pill (`AgentDispatchPickerBadge`) on left agent rows in `Eb`
+  //     - Compact footer status bar + 1-click config shortcut (`AgentDispatchPickerBar`) in `Dde` & mobile `Ide`
+  s = patchOnce(s, f, {
+    label: 'declare lazy AgentDispatchPicker components before Dde',
+    find: 'function Dde({rows:e,sourceRow:n,cascadePos:s,leaving:a=!1,t:r}){',
+    replace:
+      '/*kitsune-dispatch-picker-v1*/const kitsuneDispatchBadgeLazy=d.lazy(()=>import("./kitsune-extras-ui.js").then(m=>({default:m.AgentDispatchPickerBadge}))),kitsuneDispatchBarLazy=d.lazy(()=>import("./kitsune-extras-ui.js").then(m=>({default:m.AgentDispatchPickerBar})));function Dde({rows:e,sourceRow:n,cascadePos:s,leaving:a=!1,t:r}){',
+    already: '/*kitsune-dispatch-picker-v1*/',
+  });
+  s = patchOnce(s, f, {
+    label: 'mount AgentDispatchPickerBadge in Eb left agent row',
+    find: [
+      'return t.jsxs(yr,{selected:$.id===a,mark:!1,row:`agent:${$.id}`,onClick:()=>{$.id!==a&&r($.id)},children:[t.jsx(qt,{brand:$.id,size:k,surface:"composer-menu"}),t.jsx("span",{"data-sheet-choice":m?"":void 0,className:M("min-w-0 truncate",$.id===a?void 0:"text-fg"),children:Nt($.id).label}),t.jsxs("span",{className:"ml-auto flex shrink-0 items-center gap-1.5",children:[t.jsx(d.Suspense,{fallback:null,children:t.jsx(kitsuneDispatchBadgeLazy,{agentId:$.id,selected:$.id===a,locale:oe.getState().locale})}),L&&t.jsx("span",{className:M("shrink-0 whitespace-nowrap text-[10.5px]",$.id===a?"text-[var(--brand-cta-ink)] opacity-80":"text-fg-5"),children:L})]})]},$.id)',
+      'return t.jsxs(yr,{selected:$.id===a,mark:!1,row:`agent:${$.id}`,onClick:()=>{$.id!==a&&r($.id)},children:[t.jsx(qt,{brand:$.id,size:k,surface:"composer-menu"}),t.jsx("span",{"data-sheet-choice":m?"":void 0,className:M("min-w-0 truncate",$.id===a?void 0:"text-fg"),children:Nt($.id).label}),L&&t.jsx("span",{className:M("ml-auto shrink-0 whitespace-nowrap text-[10.5px]",$.id===a?"text-[var(--brand-cta-ink)] opacity-80":"text-fg-5"),children:L})]},$.id)',
+    ],
+    replace:
+      'return t.jsxs(yr,{selected:$.id===a,mark:!1,row:`agent:${$.id}`,onClick:()=>{$.id!==a&&r($.id)},children:[t.jsx(qt,{brand:$.id,size:k,surface:"composer-menu"}),t.jsx("span",{"data-sheet-choice":m?"":void 0,className:M("min-w-0 truncate",$.id===a?void 0:"text-fg"),children:Nt($.id).label}),t.jsxs("span",{className:"ml-auto flex shrink-0 items-center gap-1",children:[t.jsx(d.Suspense,{fallback:null,children:t.jsx(kitsuneDispatchBadgeLazy,{agentId:$.id,selected:$.id===a,locale:oe.getState().locale})}),L&&t.jsx("span",{className:M("shrink-0 whitespace-nowrap text-[10.5px]",$.id===a?"text-[var(--brand-cta-ink)] opacity-80":"text-fg-5"),children:L})]})]},$.id)',
+    already:
+      'className:"ml-auto flex shrink-0 items-center gap-1",children:[t.jsx(d.Suspense,{fallback:null,children:t.jsx(kitsuneDispatchBadgeLazy,{agentId:$.id,selected:$.id===a,locale:oe.getState().locale})})',
+  });
+  s = patchOnce(s, f, {
+    label: 'mount AgentDispatchPickerBar footer in Dde right pane (hidden when source sub-page open)',
+    find:
+      't.jsx("div",{ref:p,className:M("min-h-0 flex-1 overflow-y-auto pb-1",f&&"hidden"),children:t.jsx(Eb,{...e,cascadeStep:"model",query:i,activeModel:c,sheet:!1})})]})]})}',
+    replace:
+      't.jsx("div",{ref:p,className:M("min-h-0 flex-1 overflow-y-auto pb-1",f&&"hidden"),children:t.jsx(Eb,{...e,cascadeStep:"model",query:i,activeModel:c,sheet:!1})}),!f&&t.jsx(d.Suspense,{fallback:null,children:t.jsx(kitsuneDispatchBarLazy,{agentId:e.agent,locale:oe.getState().locale,onConfigure:()=>{e.setCascadeStep("closed"),St("dispatch.open",e.agent)}})})]})]})}',
+    already: 't.jsx(kitsuneDispatchBarLazy,{agentId:e.agent,locale:oe.getState().locale,onConfigure:()=>{e.setCascadeStep("closed"),St("dispatch.open",e.agent)}})',
+  });
+  s = patchOnce(s, f, {
+    label: 'mount AgentDispatchPickerBar in Ide mobile sheet',
+    find:
+      't.jsx("div",{"data-sheet-step":"forward",children:t.jsx(Eb,{...Q,cascadeStep:"model",sheet:!0})},r)]})}',
+    replace:
+      't.jsx("div",{"data-sheet-step":"forward",children:t.jsx(Eb,{...Q,cascadeStep:"model",sheet:!0})},r),t.jsx(d.Suspense,{fallback:null,children:t.jsx(kitsuneDispatchBarLazy,{agentId:r,locale:oe.getState().locale,onConfigure:()=>{s("closed"),St("dispatch.open",r)}})})]})}',
+    already: 't.jsx(kitsuneDispatchBarLazy,{agentId:r,locale:oe.getState().locale,onConfigure:()=>{s("closed"),St("dispatch.open",r)}})',
   });
 
   return s;

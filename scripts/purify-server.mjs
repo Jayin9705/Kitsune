@@ -42,6 +42,25 @@ function replaceAnchor(src, label, pattern, replacement, alreadyPatchedCheck) {
   return { src: next, changed: next !== src, status: 'patched' };
 }
 
+function replaceAnyAnchor(src, label, patterns, replacement, alreadyPatchedCheck) {
+  if (alreadyPatchedCheck && alreadyPatchedCheck(src)) {
+    return { src, changed: false, status: 'already-patched' };
+  }
+  for (const pattern of patterns) {
+    if (typeof pattern === 'string') {
+      const idx = src.indexOf(pattern);
+      if (idx !== -1) {
+        const next = src.slice(0, idx) + replacement + src.slice(idx + pattern.length);
+        return { src: next, changed: true, status: 'patched' };
+      }
+    } else if (pattern.test(src)) {
+      const next = src.replace(pattern, replacement);
+      return { src: next, changed: next !== src, status: 'patched' };
+    }
+  }
+  throw new Error(`Anchor not found for ${label}`);
+}
+
 function purifyVendorPackage() {
   if (!fs.existsSync(vendorPkgPath)) {
     throw new Error(`Missing ${vendorPkgPath}`);
@@ -430,15 +449,18 @@ export function purifyServerMainContent(original, targetVersion = rootPkgVersion
   report.agyPostImportRefreshModels = r.status;
 
   // 6m) Account lifecycle warm-process release, model refresh, and active-account initialization:
-  //     host.setAccount, host.addAccount, host.removeAccountById, liteClearAllAccounts.
+  //     host.setAccount, host.addAccount, host.removeAccountById, liteClearAllAccounts
+  //     (releases BOTH Antigravity and Mistral Vibe warm pools on account lifecycle events).
   const setAccountOld =
     '["setAccount"](a10,b10,c10=false){let d10=Re();c10?d10=A0t(d10,a10,true):(d10=b10?oH(d10,b10):_Mn(d10,a10),Pu(d10,a10)&&(d10=A0t(d10,a10,false))),cl(d10),a10==="vibe"&&typeof liteVibeInvalidateModels==="function"&&liteVibeInvalidateModels(),this["accountsEmitter"]["emit"](),this["refreshQuota"]()}';
-  const setAccountPatched =
+  const setAccountV122 =
     '["setAccount"](a10,b10,c10=false){let d10=Re();c10?d10=A0t(d10,a10,true):(d10=b10?oH(d10,b10):_Mn(d10,a10),Pu(d10,a10)&&(d10=A0t(d10,a10,false))),cl(d10);if(a10==="vibe"&&typeof liteVibeInvalidateModels==="function")liteVibeInvalidateModels();if(a10==="antigravity"){this["antigravityDriver"]?.["releaseIdleWarm"]?.("account switch")?.["catch"]?.(()=>{});if(typeof HVs<"u"&&typeof GVs=="function"&&typeof mIe=="function"){HVs["delete"](GVs());mIe(true)}}this["accountsEmitter"]["emit"](),this["refreshQuota"]()}';
-  r = replaceAnchor(
+  const setAccountPatched =
+    '["setAccount"](a10,b10,c10=false){let d10=Re();c10?d10=A0t(d10,a10,true):(d10=b10?oH(d10,b10):_Mn(d10,a10),Pu(d10,a10)&&(d10=A0t(d10,a10,false))),cl(d10);if(a10==="vibe"){if(typeof liteVibeInvalidateModels==="function")liteVibeInvalidateModels();this["vibeDriver"]?.["releaseIdleWarm"]?.("account switch")?.["catch"]?.(()=>{})}if(a10==="antigravity"){this["antigravityDriver"]?.["releaseIdleWarm"]?.("account switch")?.["catch"]?.(()=>{});if(typeof HVs<"u"&&typeof GVs=="function"&&typeof mIe=="function"){HVs["delete"](GVs());mIe(true)}}this["accountsEmitter"]["emit"](),this["refreshQuota"]()}';
+  r = replaceAnyAnchor(
     src,
     'host.setAccount Antigravity warm release and model refresh',
-    setAccountOld,
+    [setAccountV122, setAccountOld],
     setAccountPatched,
     (s) => s.includes(setAccountPatched),
   );
@@ -459,12 +481,14 @@ export function purifyServerMainContent(original, targetVersion = rootPkgVersion
 
   const removeAccountOld =
     'async["removeAccountById"](a10){let b10=js(Re(),a10);cl(iGe(Re(),a10)),this["accountScheduler"]["forgetAccount"](a10),this["personAccounts"]["forgetAccount"](a10),this["usage"]["forget"]("account:"+a10),b10?.["kind"]==="rental"&&oor(a10),this["accountsEmitter"]["emit"](),this["refreshQuota"](),b10?.["kind"]==="rental"&&b10["rental"]&&b10["token"]&&ior(b10["rental"]["api"],b10["token"]),b10&&((b10["kind"]??"token")==="home"||b10["kind"]==="rental")&&this["disposeAccountHome"](b10["agent"],a10,b10["kind"]==="home")}';
-  const removeAccountPatched =
+  const removeAccountV122 =
     'async["removeAccountById"](a10){let b10=js(Re(),a10);cl(iGe(Re(),a10)),this["accountScheduler"]["forgetAccount"](a10),this["personAccounts"]["forgetAccount"](a10),this["usage"]["forget"]("account:"+a10),b10?.["kind"]==="rental"&&oor(a10),this["accountsEmitter"]["emit"](),this["refreshQuota"](),b10?.["kind"]==="rental"&&b10["rental"]&&b10["token"]&&ior(b10["rental"]["api"],b10["token"]);if(b10?.["agent"]==="antigravity"){try{await this["antigravityDriver"]?.["releaseIdleWarm"]?.("account removed")}catch{}}b10&&((b10["kind"]??"token")==="home"||b10["kind"]==="rental")&&this["disposeAccountHome"](b10["agent"],a10,b10["kind"]==="home")}';
-  r = replaceAnchor(
+  const removeAccountPatched =
+    'async["removeAccountById"](a10){let b10=js(Re(),a10);cl(iGe(Re(),a10)),this["accountScheduler"]["forgetAccount"](a10),this["personAccounts"]["forgetAccount"](a10),this["usage"]["forget"]("account:"+a10),b10?.["kind"]==="rental"&&oor(a10),this["accountsEmitter"]["emit"](),this["refreshQuota"](),b10?.["kind"]==="rental"&&b10["rental"]&&b10["token"]&&ior(b10["rental"]["api"],b10["token"]);if(b10?.["agent"]==="antigravity"){try{await this["antigravityDriver"]?.["releaseIdleWarm"]?.("account removed")}catch{}}if(b10?.["agent"]==="vibe"){try{await this["vibeDriver"]?.["releaseIdleWarm"]?.("account removed")}catch{}}b10&&((b10["kind"]??"token")==="home"||b10["kind"]==="rental")&&this["disposeAccountHome"](b10["agent"],a10,b10["kind"]==="home")}';
+  r = replaceAnyAnchor(
     src,
     'host.removeAccountById Antigravity warm release',
-    removeAccountOld,
+    [removeAccountV122, removeAccountOld],
     removeAccountPatched,
     (s) => s.includes(removeAccountPatched),
   );
@@ -473,12 +497,14 @@ export function purifyServerMainContent(original, targetVersion = rootPkgVersion
 
   const clearAllAccountsOld =
     '  // 3. Dispose account homes & remove directories (with Windows EBUSY retry for transient CLI probe locks)\n  for (const acct of list) {\n    try { await host["disposeAccountHome"](acct["agent"], acct["id"], false); } catch {}\n  }';
-  const clearAllAccountsPatched =
+  const clearAllAccountsV122 =
     '  // 3. Dispose account homes & remove directories (with Windows EBUSY retry for transient CLI probe locks)\n  if (!onlyAgent || onlyAgent === "antigravity") {\n    try { await host["antigravityDriver"]?.["releaseIdleWarm"]?.("accounts cleared"); } catch {}\n  }\n  for (const acct of list) {\n    try { await host["disposeAccountHome"](acct["agent"], acct["id"], false); } catch {}\n  }';
-  r = replaceAnchor(
+  const clearAllAccountsPatched =
+    '  // 3. Dispose account homes & remove directories (with Windows EBUSY retry for transient CLI probe locks)\n  if (!onlyAgent || onlyAgent === "antigravity") {\n    try { await host["antigravityDriver"]?.["releaseIdleWarm"]?.("accounts cleared"); } catch {}\n  }\n  if (!onlyAgent || onlyAgent === "vibe") {\n    try { await host["vibeDriver"]?.["releaseIdleWarm"]?.("accounts cleared"); } catch {}\n  }\n  for (const acct of list) {\n    try { await host["disposeAccountHome"](acct["agent"], acct["id"], false); } catch {}\n  }';
+  r = replaceAnyAnchor(
     src,
     'liteClearAllAccounts Antigravity warm release',
-    clearAllAccountsOld,
+    [clearAllAccountsV122, clearAllAccountsOld],
     clearAllAccountsPatched,
     (s) => s.includes(clearAllAccountsPatched),
   );
@@ -569,14 +595,16 @@ export function purifyServerMainContent(original, targetVersion = rootPkgVersion
   // 6p) Mount Kitsune Work Log backend routes & session-end hook (worklog.cjs) and dispose on server close.
   const worklogMountOld =
     'bM=Xco(bK,bh,ay),bT=Kco(bK,ay,{"version":al,"schedules":bh["schedules"],"peerTunnelNonce":bv,"log":D2,"atoms":bM["runner"]}),';
+  const worklogMountWithPermArg =
+    'bM=Xco(bK,bh,ay),bT=Kco(bK,ay,{"version":al,"schedules":bh["schedules"],"peerTunnelNonce":bv,"log":D2,"atoms":bM["runner"]}),bW=(()=>{try{let _p=require("node:path")["join"](__dirname,"worklog.cjs");return require("node:fs")["existsSync"](_p)?require(_p)["mountWorklog"]({"app":bK,"host":ay,"router":bh,"homeDir":ie,"log":D2,"suppressTitle":Uv,"markSideQuestion":gai,"unmarkSideQuestion":yai,"atomRunner":bM?.["runner"],"getPermissionContext":(_ag,_sid)=>({"approvalMode":typeof OS=="function"?OS(_ag):null,"vibePermissionMode":typeof me=="function"?me()?.["vibePermissionMode"]??null:null,"sideQuestion":typeof BCe=="function"&&_sid?BCe(_ag,_sid):false,"judgement":typeof Bce=="function"&&_sid?Bce(_ag,_sid):false,"publicPermissions":typeof Q9=="function"&&_sid?Q9(_sid)?.["permissions"]??null:null})}):null}catch(_e){D2("worklog mount failed: "+(_e?.["message"]??String(_e)));return null}})(),';
   const worklogMountPatched =
     'bM=Xco(bK,bh,ay),bT=Kco(bK,ay,{"version":al,"schedules":bh["schedules"],"peerTunnelNonce":bv,"log":D2,"atoms":bM["runner"]}),bW=(()=>{try{let _p=require("node:path")["join"](__dirname,"worklog.cjs");return require("node:fs")["existsSync"](_p)?require(_p)["mountWorklog"]({"app":bK,"host":ay,"router":bh,"homeDir":ie,"log":D2,"suppressTitle":Uv,"markSideQuestion":gai,"unmarkSideQuestion":yai,"atomRunner":bM?.["runner"]}):null}catch(_e){D2("worklog mount failed: "+(_e?.["message"]??String(_e)));return null}})(),';
-  r = replaceAnchor(
+  r = replaceAnyAnchor(
     src,
     'worklog mountWorklog hook',
-    worklogMountOld,
+    [worklogMountWithPermArg, worklogMountOld],
     worklogMountPatched,
-    (s) => s.includes(worklogMountPatched),
+    (s) => s.includes(worklogMountPatched) || s.includes('globalThis["__kitsunePermissionContext"]=(_ag,_sid)=>('),
   );
   src = r.src;
   report.worklogMount = r.status;
@@ -1062,7 +1090,7 @@ export function purifyServerMainContent(original, targetVersion = rootPkgVersion
     'liteVibeQueryModels merge Mistral /v1/models',
     vibeQueryMergeOld,
     vibeQueryMergePatched,
-    (s) => s.includes(vibeQueryMergePatched),
+    (s) => s.includes(vibeQueryMergePatched) || s.includes('liteVibeLastNativeIds = _nativeIds;'),
   );
   src = r.src;
   report.vibeQueryMergeModels = r.status;
@@ -1076,7 +1104,7 @@ export function purifyServerMainContent(original, targetVersion = rootPkgVersion
     'makeMistralVibeDriver ensure selected model in config.toml',
     vibeDriverEnvOld,
     vibeDriverEnvPatched,
-    (s) => s.includes(vibeDriverEnvPatched),
+    (s) => s.includes(vibeDriverEnvPatched) || s.includes('warmMax:liteVibeWarmMax'),
   );
   src = r.src;
   report.vibeDriverEnsureConfig = r.status;
@@ -1090,7 +1118,7 @@ export function purifyServerMainContent(original, targetVersion = rootPkgVersion
     'liteVibeApplySelection allow merged Mistral model selection',
     vibeApplySelOld,
     vibeApplySelPatched,
-    (s) => s.includes(vibeApplySelPatched),
+    (s) => s.includes(vibeApplySelPatched) || s.includes('liteVibeOpenSelection'),
   );
   src = r.src;
   report.vibeApplySelectionRelaxModel = r.status;
@@ -1429,6 +1457,587 @@ export function purifyServerMainContent(original, targetVersion = rootPkgVersion
   );
   src = r.src;
   report.agyUpgradeRenameAside = r.status;
+
+  // 6w) Complete Mistral Vibe stability & MCP fixes (all 8 bugs from audit):
+  //     1. Warm process pool (`warmMax: liteVibeWarmMax`, `reapChildGroups: true`, `cancelSettleMs: 5e3`),
+  //        `host.vibeDriver` ref + `releaseIdleWarm("vibe")`, fix `VIBE_ACTIVE_MODEL` fingerprint eviction,
+  //        and `handshakeFacts` `config.toml` mtime invalidation.
+  //     2. Add `"vibe"` to `BKc` (MCP server injection) + wrap `askUsers.wrap(a10["vibe"])` in `hqi`.
+  //     3. Fix `liteVibeEnsureModelInConfig` Windows CRLF/BOM/section-scoping/native-model clobber/temp-file race.
+  //     4. Fix `liteVibeApplySelection` `openSelection` WeakMap + non-thinking graceful skip +
+  //        stale `vibePermissionMode` fallback + `__kitsuneAgentDispatch.getVibeMode` hook.
+  //     5. Fix `liteVibeUsageUpdate` missing `cachedTokens` drop.
+  //     6. Fix `liteVibeFetchMistralApiModels` proxy-aware `we(...)` fetch.
+  //     7. Fix `liteVibeQueryModels` (used by `liteVibeThinkingFor`) calling `liteVibeEnsureModelInConfig`
+  //        before probing non-native `/v1/models` entries + persist `liteVibeLastNativeIds`.
+  //     8. Align `liteReadVibeKeyForAccount` & `liteVibeReadKeyAndBaseFromEnv` `.env` regex (export + BOM + CRLF).
+
+  // 6w-1a) makeMistralVibeDriver warm pool + handshakeFacts + VIBE_ACTIVE_MODEL fingerprint fix
+  const vibeDriverV122 = [
+    'function makeMistralVibeDriver(command,log){',
+    '  return new class extends Ww {',
+    '    constructor(){super({id:"vibe",displayName:"Mistral Vibe",command,args:[],fsAccess:false,elicitation:true,resumeWithoutReplay:true,log,capabilities:{tui:false,interact:true,resume:true}});}',
+    '    _vibeEnv(input){const _ev={...(Cf("https://api.mistral.ai")?.env||{}),...liteVibeActiveEnv(),...(input?.env||{}),...(input?.model?{VIBE_ACTIVE_MODEL:input.model}:{})};if(input?.model&&typeof liteVibeEnsureModelInConfig==="function")liteVibeEnsureModelInConfig(_ev.VIBE_HOME,input.model);return _ev;}',
+    '    run(input,context){return super.run({...input,env:this._vibeEnv(input)},context);}',
+    '    prewarm(input){return super.prewarm({...input,env:this._vibeEnv(input)});}',
+    '    async applySelection(client,sessionId,input,session){return liteVibeApplySelection(client,sessionId,input,session);}',
+    '    onNotification(method,params,state,tools,context){super.onNotification(method,params,state,tools,context);if(method==="session/update")liteVibeUsageUpdate(params?.update??params,state,context.emit);}',
+    '  }();',
+    '}',
+  ].join('\n');
+  const vibeDriverV125 = [
+    'function liteVibeWarmMax(){if(process["env"]["JAY_VIBE_WARM"]==="0")return 0;let a10=Number(process["env"]["JAY_VIBE_WARM_MAX"]);return process["env"]["JAY_VIBE_WARM_MAX"]!==void 0&&Number["isFinite"](a10)&&a10>=0?Math["floor"](a10):S8()}',
+    'function liteVibeConfigMtime(vibeHomeRaw){try{const rawDir=typeof vibeHomeRaw==="string"?vibeHomeRaw:"";const dir=typeof liteStripWinLongPath==="function"?liteStripWinLongPath(rawDir):rawDir;if(!dir)return null;const _fs=require("node:fs"),_p=require("node:path");const st=_fs.statSync(_p.join(dir,"config.toml"));return st.mtimeMs+":"+st.size;}catch{return null;}}',
+    'const liteVibeOpenSelection=new WeakMap();',
+    'let liteVibeLastNativeIds=null;',
+    'function makeMistralVibeDriver(command,log){',
+    '  return new class extends Ww {',
+    '    constructor(){super({id:"vibe",displayName:"Mistral Vibe",command,args:[],fsAccess:false,elicitation:true,resumeWithoutReplay:true,warmMax:liteVibeWarmMax,reapChildGroups:true,cancelSettleMs:5e3,log,capabilities:{tui:false,interact:true,resume:true}});}',
+    '    _vibeEnv(input){const _ev={...(Cf("https://api.mistral.ai")?.env||{}),...liteVibeActiveEnv(),...(input?.env||{})};if(input?.model&&typeof liteVibeEnsureModelInConfig==="function")liteVibeEnsureModelInConfig(_ev.VIBE_HOME,input.model);return _ev;}',
+    '    handshakeFacts(input){const _h=input?.env?.VIBE_HOME||liteVibeActiveEnv()?.VIBE_HOME||"";const _mt=liteVibeConfigMtime(_h);return _mt?{vibeConfigMtime:_mt}:null;}',
+    '    run(input,context){return super.run({...input,env:this._vibeEnv(input)},context);}',
+    '    prewarm(input){return super.prewarm({...input,env:this._vibeEnv(input)});}',
+    '    async applySelection(client,sessionId,input,session){return liteVibeApplySelection(client,sessionId,input,session);}',
+    '    onNotification(method,params,state,tools,context){super.onNotification(method,params,state,tools,context);if(method==="session/update")liteVibeUsageUpdate(params?.update??params,state,context.emit);}',
+    '  }();',
+    '}',
+  ].join('\n');
+  r = replaceAnchor(
+    src,
+    'makeMistralVibeDriver warm pool & handshakeFacts',
+    vibeDriverV122,
+    vibeDriverV125,
+    (s) => s.includes(vibeDriverV125),
+  );
+  src = r.src;
+  report.vibeWarmDriver = r.status;
+
+  // 6w-1b) host.vibeDriver reference + releaseIdleWarm("vibe")
+  const hostVibeRefOld =
+    'this["antigravityDriver"]=j10["antigravity"],this["tuiDrivers"]=fqi(j10)';
+  const hostVibeRefPatched =
+    'this["antigravityDriver"]=j10["antigravity"],this["vibeDriver"]=j10["vibe"],this["tuiDrivers"]=fqi(j10)';
+  r = replaceAnchor(
+    src,
+    'host.vibeDriver reference',
+    hostVibeRefOld,
+    hostVibeRefPatched,
+    (s) => s.includes(hostVibeRefPatched),
+  );
+  src = r.src;
+  report.vibeHostDriverRef = r.status;
+
+  const hostReleaseIdleWarmOld =
+    'async["releaseIdleWarm"](a10){a10==="claude"?await this["claudeDriver"]?.["releaseIdleWarm"]("agent update"):a10==="codex"?await this["codexDriver"]?.["releaseIdleWarm"]("agent update"):a10==="kimi"?await this["kimiDriver"]?.["releaseIdleWarm"]("agent update"):a10==="antigravity"&&await this["antigravityDriver"]?.["releaseIdleWarm"]("agent update")}';
+  const hostReleaseIdleWarmPatched =
+    'async["releaseIdleWarm"](a10){a10==="claude"?await this["claudeDriver"]?.["releaseIdleWarm"]("agent update"):a10==="codex"?await this["codexDriver"]?.["releaseIdleWarm"]("agent update"):a10==="kimi"?await this["kimiDriver"]?.["releaseIdleWarm"]("agent update"):a10==="antigravity"?await this["antigravityDriver"]?.["releaseIdleWarm"]("agent update"):a10==="vibe"&&await this["vibeDriver"]?.["releaseIdleWarm"]("agent update")}';
+  r = replaceAnchor(
+    src,
+    'host.releaseIdleWarm vibe support',
+    hostReleaseIdleWarmOld,
+    hostReleaseIdleWarmPatched,
+    (s) => s.includes(hostReleaseIdleWarmPatched),
+  );
+  src = r.src;
+  report.vibeHostReleaseIdleWarm = r.status;
+
+  // 6w-2) Add "vibe" to BKc (ACP MCP injection) + wrap a10["vibe"] with askUsers in hqi
+  const bkcOld = 'BKc=new Set(["grok","opencode","kimi","zcode","antigravity","codebuddy"])';
+  const bkcPatched = 'BKc=new Set(["grok","opencode","kimi","zcode","antigravity","codebuddy","vibe"])';
+  r = replaceAnchor(
+    src,
+    'BKc include vibe for MCP injection',
+    bkcOld,
+    bkcPatched,
+    (s) => s.includes(bkcPatched),
+  );
+  src = r.src;
+  report.vibeMcpBkc = r.status;
+
+  const hqiOld = 'b10["askUsers"]["wrap"](a10["codebuddy"]),a10["vibe"],a10["zcode"]';
+  const hqiPatched = 'b10["askUsers"]["wrap"](a10["codebuddy"]),b10["askUsers"]["wrap"](a10["vibe"]),a10["zcode"]';
+  r = replaceAnchor(
+    src,
+    'hqi wrap vibe driver with askUsers',
+    hqiOld,
+    hqiPatched,
+    (s) => s.includes(hqiPatched),
+  );
+  src = r.src;
+  report.vibeAskUsersWrap = r.status;
+
+  // 6w-3) Harden liteVibeEnsureModelInConfig (CRLF/BOM/section-scoping/native-model guard/unique tmp)
+  const ensureCfgOld = [
+    'function liteVibeEnsureModelInConfig(vibeHomeRaw, modelId) {',
+    '  try {',
+    '    const id = typeof modelId === "string" ? modelId.trim() : "";',
+    '    if (!id || !/^[A-Za-z0-9._:-]{1,160}$/.test(id)) return false;',
+    '    if (typeof liteVibeCache !== "undefined" && liteVibeCache?._nativeIds?.has?.(id)) return false;',
+    '    const rawDir = typeof vibeHomeRaw === "string" ? vibeHomeRaw : "";',
+    '    const dir = typeof liteStripWinLongPath === "function" ? liteStripWinLongPath(rawDir) : rawDir;',
+    '    if (!dir) return false;',
+    '    const _fs = require("node:fs"), _p = require("node:path");',
+    '    const cfgPath = _p.join(dir, "config.toml");',
+    '    let prev = "";',
+    '    try { if (_fs.existsSync(cfgPath)) prev = _fs.readFileSync(cfgPath, "utf8"); } catch {}',
+    '    const esc = id.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\\\$&");',
+    '    if (new RegExp("^\\\\s*(?:alias|name)\\\\s*=\\\\s*[\\"\']" + esc + "[\\"\']\\\\s*$", "m").test(prev)) return false;',
+    '    _fs.mkdirSync(dir, { recursive: true });',
+    '    const block = "\\n[[models]]\\nname = \\"" + id + "\\"\\nprovider = \\"mistral\\"\\nalias = \\"" + id + "\\"\\n";',
+    '    const next = prev ? (prev.endsWith("\\n") ? prev + block : prev + "\\n" + block) : block.trimStart();',
+    '    const tmp = cfgPath + "." + process.pid + ".tmp";',
+    '    _fs.writeFileSync(tmp, next, "utf8");',
+    '    try { _fs.renameSync(tmp, cfgPath); } catch { _fs.copyFileSync(tmp, cfgPath); try { _fs.rmSync(tmp, { force: true }); } catch {} }',
+    '    return true;',
+    '  } catch { return false; }',
+    '}',
+  ].join('\n');
+  const ensureCfgPatched = [
+    'function liteVibeEnsureModelInConfig(vibeHomeRaw, modelId) {',
+    '  try {',
+    '    const id = typeof modelId === "string" ? modelId.trim() : "";',
+    '    if (!id || !/^[A-Za-z0-9._:-]{1,160}$/.test(id)) return false;',
+    '    const _builtinNative = new Set(["devstral-2", "devstral-small", "devstral-medium", "mistral-vibe-cli-latest", "mistral-vibe-cli-with-tools", "mistral-large-latest", "mistral-medium-latest"]);',
+    '    if (_builtinNative.has(id)) return false;',
+    '    if (typeof liteVibeCache !== "undefined" && liteVibeCache?._nativeIds?.has?.(id)) return false;',
+    '    if (typeof liteVibeLastNativeIds !== "undefined" && liteVibeLastNativeIds?.has?.(id)) return false;',
+    '    const rawDir = typeof vibeHomeRaw === "string" ? vibeHomeRaw : "";',
+    '    const dir = typeof liteStripWinLongPath === "function" ? liteStripWinLongPath(rawDir) : rawDir;',
+    '    if (!dir) return false;',
+    '    const _fs = require("node:fs"), _p = require("node:path");',
+    '    const cfgPath = _p.join(dir, "config.toml");',
+    '    let prev = "";',
+    '    try { if (_fs.existsSync(cfgPath)) prev = _fs.readFileSync(cfgPath, "utf8"); } catch {}',
+    '    const cleanPrev = prev.replace(/^\\uFEFF/, "");',
+    '    const esc = id.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\\\$&");',
+    '    const keyRe = new RegExp("^\\\\s*(?:alias|name)\\\\s*=\\\\s*[\\"\']" + esc + "[\\"\']\\\\s*(?:#.*)?$");',
+    '    let inModels = false;',
+    '    for (const rawLine of cleanPrev.split(/\\r?\\n/)) {',
+    '      const line = rawLine.trim();',
+    '      if (/^\\[\\[\\s*models\\s*\\]\\]\\s*(?:#.*)?$/i.test(line)) { inModels = true; continue; }',
+    '      if (/^\\[/.test(line)) { inModels = false; continue; }',
+    '      if (inModels && keyRe.test(rawLine)) return false;',
+    '    }',
+    '    _fs.mkdirSync(dir, { recursive: true });',
+    '    const block = "\\n[[models]]\\nname = \\"" + id + "\\"\\nprovider = \\"mistral\\"\\nalias = \\"" + id + "\\"\\n";',
+    '    const next = cleanPrev ? (cleanPrev.endsWith("\\n") ? cleanPrev + block : cleanPrev + "\\n" + block) : block.trimStart();',
+    '    const tmp = cfgPath + "." + process.pid + "." + Date.now() + "-" + Math.random().toString(36).slice(2, 6) + ".tmp";',
+    '    _fs.writeFileSync(tmp, next, "utf8");',
+    '    try { _fs.renameSync(tmp, cfgPath); } catch { _fs.copyFileSync(tmp, cfgPath); try { _fs.rmSync(tmp, { force: true }); } catch {} }',
+    '    return true;',
+    '  } catch { return false; }',
+    '}',
+  ].join('\n');
+  r = replaceAnchor(
+    src,
+    'liteVibeEnsureModelInConfig CRLF/BOM/section/native/tmp fixes',
+    ensureCfgOld,
+    ensureCfgPatched,
+    (s) => s.includes(ensureCfgPatched),
+  );
+  src = r.src;
+  report.vibeEnsureConfigHardened = r.status;
+
+  // 6w-4) Fix liteVibeApplySelection (openSelection WeakMap + non-thinking graceful skip +
+  //       stale vibePermissionMode fallback + dispatch permission tier hook)
+  const applySelV122 = [
+    'async function liteVibeApplySelection(client, sessionId, input, session) {',
+    '  for (const [kind, value] of [["model", input.model], ["mode", input.agentMode ?? me().vibePermissionMode], ["thinking", input.effort]]) {',
+    '    if (!value) continue;',
+    '    const menu = liteVibeMenu(session, kind);',
+    '    if (menu?.current === value) continue;',
+    '    if (kind !== "model" && menu && !menu.models.some(r => r.id === value)) throw new Error("Mistral Vibe no longer offers the selected " + kind + ".");',
+    '    const reply = await client.request("session/set_config_option", { sessionId, configId: menu?.configId ?? kind, value }, 18000);',
+    '    const applied = liteVibeMenu(reply.result, kind);',
+    '    if (reply.error || (applied?.current && applied.current !== value)) throw new Error("Mistral Vibe could not apply the selected " + kind + ".");',
+    '    if (Array.isArray(reply.result?.configOptions)) session = reply.result;',
+    '  }',
+    '}',
+  ].join('\n');
+  const applySelV125 = [
+    'async function liteVibeApplySelection(client, sessionId, input, session) {',
+    '  const _selMap = typeof liteVibeOpenSelection !== "undefined" ? liteVibeOpenSelection : null;',
+    '  if (!session && _selMap) {',
+    '    const _prev = _selMap.get(client);',
+    '    if (_prev && _prev.sessionId === sessionId) session = _prev;',
+    '  }',
+    '  const _dispatchMode = globalThis.__kitsuneAgentDispatch?.getVibeMode?.(input?.kernelSessionId) || null;',
+    '  const _requestedMode = _dispatchMode ?? input.agentMode ?? me().vibePermissionMode;',
+    '  for (const [kind, value] of [["model", input.model], ["mode", _requestedMode], ["thinking", input.effort]]) {',
+    '    if (!value) continue;',
+    '    const menu = liteVibeMenu(session, kind);',
+    '    if (menu?.current === value) continue;',
+    '    if (kind === "thinking") {',
+    '      if (!menu || !menu.models.some(r => r.id === value)) {',
+    '        console.warn("[vibe] skipping unsupported thinking level:", value);',
+    '        continue;',
+    '      }',
+    '    } else if (kind === "mode") {',
+    '      if (menu && !menu.models.some(r => r.id === value)) {',
+    '        if (!_dispatchMode && !input.agentMode) {',
+    '          console.warn("[vibe] ignoring stale saved vibePermissionMode:", value);',
+    '          continue;',
+    '        }',
+    '        throw new Error("Mistral Vibe no longer offers the selected mode.");',
+    '      }',
+    '    }',
+    '    const reply = await client.request("session/set_config_option", { sessionId, configId: menu?.configId ?? kind, value }, 18000);',
+    '    const applied = liteVibeMenu(reply.result, kind);',
+    '    if (reply.error || (applied?.current && applied.current !== value)) {',
+    '      if (kind === "thinking") {',
+    '        console.warn("[vibe] could not apply thinking level, continuing:", value);',
+    '        continue;',
+    '      }',
+    '      if (kind === "mode" && !_dispatchMode && !input.agentMode) {',
+    '        console.warn("[vibe] could not apply saved vibePermissionMode, using session default:", value);',
+    '        continue;',
+    '      }',
+    '      throw new Error("Mistral Vibe could not apply the selected " + kind + ".");',
+    '    }',
+    '    if (Array.isArray(reply.result?.configOptions)) session = reply.result;',
+    '  }',
+    '  if (_selMap && Array.isArray(session?.configOptions)) {',
+    '    _selMap.set(client, { sessionId, configOptions: session.configOptions });',
+    '  }',
+    '}',
+  ].join('\n');
+  r = replaceAnchor(
+    src,
+    'liteVibeApplySelection warm openSelection, non-thinking skip, stale mode & dispatch hook',
+    applySelV122,
+    applySelV125,
+    (s) => s.includes(applySelV125),
+  );
+  src = r.src;
+  report.vibeApplySelectionHardened = r.status;
+
+  // 6w-5) Fix liteVibeUsageUpdate missing cachedTokens drop
+  const vibeUsageOld =
+    'if (input !== null && output !== null && cached !== null) usage.sessionTotals = { input, output, cachedInput: cached, cachedIncluded: true };';
+  const vibeUsagePatched =
+    'if (input !== null && output !== null) usage.sessionTotals = { input, output, cachedInput: cached ?? 0, cachedIncluded: true };';
+  r = replaceAnchor(
+    src,
+    'liteVibeUsageUpdate preserve totals without cachedTokens',
+    vibeUsageOld,
+    vibeUsagePatched,
+    (s) => s.includes(vibeUsagePatched),
+  );
+  src = r.src;
+  report.vibeUsageTotalsFix = r.status;
+
+  // 6w-6) Fix liteVibeFetchMistralApiModels to use Kitsune proxy-aware `we(...)`
+  const vibeFetchOld = [
+    '  if (apiKey && typeof fetch === "function") {',
+    '    const ctrl = new AbortController();',
+    '    const timer = setTimeout(() => ctrl.abort(), 5000);',
+    '    timer.unref?.();',
+    '    try {',
+    '      const resp = await fetch(apiBase + "/v1/models", { method: "GET", headers: { "Authorization": "Bearer " + apiKey, "Accept": "application/json" }, signal: ctrl.signal });',
+  ].join('\n');
+  const vibeFetchPatched = [
+    '  const _fetch = typeof we === "function" ? we : (typeof fetch === "function" ? fetch : null);',
+    '  if (apiKey && _fetch) {',
+    '    const ctrl = new AbortController();',
+    '    const timer = setTimeout(() => ctrl.abort(), 5000);',
+    '    timer.unref?.();',
+    '    try {',
+    '      const resp = await _fetch(apiBase + "/v1/models", { method: "GET", headers: { "Authorization": "Bearer " + apiKey, "Accept": "application/json" }, signal: ctrl.signal });',
+  ].join('\n');
+  r = replaceAnchor(
+    src,
+    'liteVibeFetchMistralApiModels proxy-aware we fetch',
+    vibeFetchOld,
+    vibeFetchPatched,
+    (s) => s.includes(vibeFetchPatched),
+  );
+  src = r.src;
+  report.vibeProxyAwareModelsFetch = r.status;
+
+  // 6w-7) Fix liteVibeQueryModels (and liteVibeThinkingFor) ensuring selectedModel in config.toml
+  //       before spawning probe + persisting liteVibeLastNativeIds across invalidation
+  const vibeQueryEnvOld =
+    '  const env = { ...(Cf("https://api.mistral.ai")?.env || {}), ...liteVibeActiveEnv(), ...(selectedModel ? { VIBE_ACTIVE_MODEL: selectedModel } : {}) };\n  const client = new Hp({ command: binary, args: [], cwd: dir, env, label: "Mistral Vibe model catalog" });';
+  const vibeQueryEnvPatched =
+    '  const env = { ...(Cf("https://api.mistral.ai")?.env || {}), ...liteVibeActiveEnv(), ...(selectedModel ? { VIBE_ACTIVE_MODEL: selectedModel } : {}) };\n  if (selectedModel && typeof liteVibeEnsureModelInConfig === "function") liteVibeEnsureModelInConfig(env.VIBE_HOME, selectedModel);\n  const client = new Hp({ command: binary, args: [], cwd: dir, env, label: "Mistral Vibe model catalog" });';
+  r = replaceAnchor(
+    src,
+    'liteVibeQueryModels ensure selectedModel in config.toml before probe',
+    vibeQueryEnvOld,
+    vibeQueryEnvPatched,
+    (s) => s.includes(vibeQueryEnvPatched),
+  );
+  src = r.src;
+  report.vibeThinkingProbeEnsureConfig = r.status;
+
+  const vibePersistNativeOld = '    if (liteVibeCache) liteVibeCache._nativeIds = _nativeIds;';
+  const vibePersistNativePatched =
+    '    if (liteVibeCache) liteVibeCache._nativeIds = _nativeIds;\n    if (!selectedModel && _nativeIds.size && typeof liteVibeLastNativeIds !== "undefined") liteVibeLastNativeIds = _nativeIds;';
+  r = replaceAnchor(
+    src,
+    'liteVibeQueryModels persist native model ids across cache invalidation',
+    vibePersistNativeOld,
+    vibePersistNativePatched,
+    (s) => s.includes(vibePersistNativePatched),
+  );
+  src = r.src;
+  report.vibePersistNativeIds = r.status;
+
+  // 6w-8) Align liteReadVibeKeyForAccount & liteVibeReadKeyAndBaseFromEnv .env regexes (export + BOM + CRLF)
+  const vibeKeyAccountOld =
+    '    const txt = _fs.readFileSync(_p.join(dir, ".vibe", ".env"), "utf8");\n    const m = /^\\s*MISTRAL_API_KEY\\s*=\\s*(.+?)\\s*$/m.exec(txt);';
+  const vibeKeyAccountPatched =
+    '    const txt = _fs.readFileSync(_p.join(dir, ".vibe", ".env"), "utf8").replace(/^\\uFEFF/, "");\n    const m = /^\\s*(?:export\\s+)?MISTRAL_API_KEY\\s*=\\s*(.+?)\\s*\\r?$/m.exec(txt);';
+  r = replaceAnchor(
+    src,
+    'liteReadVibeKeyForAccount .env regex alignment',
+    vibeKeyAccountOld,
+    vibeKeyAccountPatched,
+    (s) => s.includes(vibeKeyAccountPatched),
+  );
+  src = r.src;
+  report.vibeAccountEnvRegex = r.status;
+
+  const vibeKeyEnvOld =
+    '      const txt = _fs.readFileSync(_p.join(vibeDir, ".env"), "utf8");\n      const m = /^\\s*(?:export\\s+)?MISTRAL_API_KEY\\s*=\\s*(.+?)\\s*$/m.exec(txt);';
+  const vibeKeyEnvPatched =
+    '      const txt = _fs.readFileSync(_p.join(vibeDir, ".env"), "utf8").replace(/^\\uFEFF/, "");\n      const m = /^\\s*(?:export\\s+)?MISTRAL_API_KEY\\s*=\\s*(.+?)\\s*\\r?$/m.exec(txt);';
+  r = replaceAnchor(
+    src,
+    'liteVibeReadKeyAndBaseFromEnv .env BOM/CRLF alignment',
+    vibeKeyEnvOld,
+    vibeKeyEnvPatched,
+    (s) => s.includes(vibeKeyEnvPatched),
+  );
+  src = r.src;
+  report.vibeModelsEnvRegex = r.status;
+
+  // 6x) Agent Dispatch runtime hooks (`globalThis.__kitsuneAgentDispatch`):
+  //     - Strict live permission enforcement across ALL runnable drivers (claude, codex, antigravity,
+  //       vibe [in 6w-4], opencode, kimi, grok, zcode, qwen, codebuddy).
+  //     - On-demand `<agent-dispatch>` policy prompt injection in Hub.runNow.
+  //     - Dynamic MCP tools (`dispatch_agent`, `reset_dispatched_worker`) in vYc + SSE keepalive in kYc + cancellation in PXi.
+
+  // 6x-0) Expose live permission context getter before mounting worklog/agent-dispatch (keeps mountWorklog call byte-identical)
+  const dispatchPermCtxOld =
+    'bW=(()=>{try{let _p=require("node:path")["join"](__dirname,"worklog.cjs");return require("node:fs")["existsSync"](_p)?require(_p)["mountWorklog"]({"app":bK,"host":ay,"router":bh,"homeDir":ie,"log":D2,"suppressTitle":Uv,"markSideQuestion":gai,"unmarkSideQuestion":yai,"atomRunner":bM?.["runner"]}):null}catch(_e){D2("worklog mount failed: "+(_e?.["message"]??String(_e)));return null}})(),';
+  const dispatchPermCtxPatched =
+    '_pc=(globalThis["__kitsunePermissionContext"]=(_ag,_sid)=>({"approvalMode":typeof OS=="function"?OS(_ag):null,"vibePermissionMode":typeof me=="function"?me()?.["vibePermissionMode"]??null:null,"sideQuestion":typeof BCe=="function"&&_sid?BCe(_ag,_sid):false,"judgement":typeof Bce=="function"&&_sid?Bce(_ag,_sid):false,"publicPermissions":typeof Q9=="function"&&_sid?Q9(_sid)?.["permissions"]??null:null})),' +
+    dispatchPermCtxOld;
+  r = replaceAnchor(
+    src,
+    'agent-dispatch live permission context bridge',
+    dispatchPermCtxOld,
+    dispatchPermCtxPatched,
+    (s) => s.includes(dispatchPermCtxPatched),
+  );
+  src = r.src;
+  report.dispatchPermContext = r.status;
+
+  // 6x-1) Claude permission hook (vai)
+  const dispatchClaudeOld =
+    'if(BCe("claude",f10))return{"extraArgs":["--permission-mode","plan"]};let g4=$5e(typeof a10=="function"?a10():a10,b10);';
+  const dispatchClaudePatched =
+    'let _dp=globalThis["__kitsuneAgentDispatch"]?.["getDriverPolicy"]?.("claude",f10);if(_dp?.["claudePermissionMode"]){let _g4=$5e(_dp["claudePermissionMode"],b10);return{"extraArgs":["--permission-mode",_g4["mode"]],..._g4["env"]?{"env":_g4["env"]}:{}}}if(BCe("claude",f10))return{"extraArgs":["--permission-mode","plan"]};let g4=$5e(typeof a10=="function"?a10():a10,b10);';
+  r = replaceAnchor(
+    src,
+    'agent-dispatch Claude permission hook (vai)',
+    dispatchClaudeOld,
+    dispatchClaudePatched,
+    (s) => s.includes(dispatchClaudePatched),
+  );
+  src = r.src;
+  report.dispatchPermClaude = r.status;
+
+  // 6x-2) Codex permission hooks (WWt thread params + bLi fullAccess resolver)
+  const dispatchCodexThreadOld =
+    'Object["assign"](L5,tDi(j10["kernelSessionId"])??aDi(j10["kernelSessionId"])??Aai(j10["kernelSessionId"])??sMi(j10["kernelSessionId"])??pAe(!!j10["fullAccess"]))';
+  const dispatchCodexThreadPatched =
+    'Object["assign"](L5,globalThis["__kitsuneAgentDispatch"]?.["getDriverPolicy"]?.("codex",j10["kernelSessionId"])?.["codexParams"]??tDi(j10["kernelSessionId"])??aDi(j10["kernelSessionId"])??Aai(j10["kernelSessionId"])??sMi(j10["kernelSessionId"])??pAe(!!j10["fullAccess"]))';
+  r = replaceAnchor(
+    src,
+    'agent-dispatch Codex thread params hook (WWt)',
+    dispatchCodexThreadOld,
+    dispatchCodexThreadPatched,
+    (s) => s.includes(dispatchCodexThreadPatched),
+  );
+  src = r.src;
+  report.dispatchPermCodexThread = r.status;
+
+  const dispatchCodexFullOld =
+    'function bLi(a10){return a10["runAs"]&&a10["runAs"]["refuse"]===void 0&&a10["runAs"]["wrap"]?.["length"]?{...a10,"fullAccess":true}:XHt("codex",a10["kernelSessionId"])?{...a10,"fullAccess":false}:a10["fullAccess"]===void 0?{...a10,"fullAccess":nDi(a10["kernelSessionId"])??(fXe("codex",a10["kernelSessionId"])||BCe("codex",a10["kernelSessionId"])?false:OS("codex")==="bypassPermissions")}:a10}';
+  const dispatchCodexFullPatched =
+    'function bLi(a10){let _dp=globalThis["__kitsuneAgentDispatch"]?.["getDriverPolicy"]?.("codex",a10["kernelSessionId"]);if(_dp&&typeof _dp["fullAccess"]=="boolean")return{...a10,"fullAccess":_dp["fullAccess"]};return a10["runAs"]&&a10["runAs"]["refuse"]===void 0&&a10["runAs"]["wrap"]?.["length"]?{...a10,"fullAccess":true}:XHt("codex",a10["kernelSessionId"])?{...a10,"fullAccess":false}:a10["fullAccess"]===void 0?{...a10,"fullAccess":nDi(a10["kernelSessionId"])??(fXe("codex",a10["kernelSessionId"])||BCe("codex",a10["kernelSessionId"])?false:OS("codex")==="bypassPermissions")}:a10}';
+  r = replaceAnchor(
+    src,
+    'agent-dispatch Codex fullAccess resolver hook (bLi)',
+    dispatchCodexFullOld,
+    dispatchCodexFullPatched,
+    (s) => s.includes(dispatchCodexFullPatched),
+  );
+  src = r.src;
+  report.dispatchPermCodexFull = r.status;
+
+  // 6x-3) Antigravity permission hook (bai -> FAe.spawnArgs + FAe.applySelection)
+  const dispatchAgyOld =
+    'function bai(){return{"id":"jay-side-question","contributeSpawn":({agent:a10,mode:b10,sessionId:c10})=>a10==="antigravity"&&b10==="run"&&BCe(a10,c10)?{"extraArgs":["--mode","plan"]}:null}}';
+  const dispatchAgyPatched =
+    'function bai(){return{"id":"jay-side-question","contributeSpawn":({agent:a10,mode:b10,sessionId:c10})=>{if(a10!=="antigravity"||b10!=="run")return null;let _dp=globalThis["__kitsuneAgentDispatch"]?.["getDriverPolicy"]?.("antigravity",c10);if(_dp)return _dp["extraArgs"]?.["length"]?{"extraArgs":_dp["extraArgs"]}:null;return BCe(a10,c10)?{"extraArgs":["--mode","plan"]}:null}}}';
+  r = replaceAnchor(
+    src,
+    'agent-dispatch Antigravity permission hook (bai)',
+    dispatchAgyOld,
+    dispatchAgyPatched,
+    (s) => s.includes(dispatchAgyPatched),
+  );
+  src = r.src;
+  report.dispatchPermAntigravity = r.status;
+
+  // 6x-4) OpenCode / Kimi / Grok permission hook (Scr) + Kimi session/set_mode (oIn.applySelection)
+  const dispatchScrOld =
+    'let c10=(d10,f10)=>{if(XHt(a10,d10["kernelSessionId"])){let g4=process["env"]["OPENCODE_CONFIG_CONTENT"]??JSON["stringify"](Bne()),h10=iMi(a10,d10,g4);return h10?b10["run"](h10,f10):Promise["reject"](new Error(a10+": a background check cannot be locked to reading here (its config layer is not plain JSON)"))}return b10["run"](d10["runAs"]&&d10["runAs"]["refuse"]===void 0&&d10["runAs"]["wrap"]?.["length"]?{...d10,"fullAccess":true}:d10["fullAccess"]===void 0?{...d10,"fullAccess":OS(a10)==="bypassPermissions"}:d10,f10)};';
+  const dispatchScrPatched =
+    'let c10=(d10,f10)=>{let _dp=globalThis["__kitsuneAgentDispatch"]?.["getDriverPolicy"]?.(a10,d10["kernelSessionId"]);if(_dp){if(_dp["opencodeReadOnlyConfig"]){let _g4=process["env"]["OPENCODE_CONFIG_CONTENT"]??JSON["stringify"](Bne()),_h10=iMi(a10,d10,_g4);return _h10?b10["run"](_h10,f10):Promise["reject"](new Error(a10+": cannot enforce read-only dispatch policy (its config layer is not plain JSON)"))}return b10["run"]({...d10,"fullAccess":!!_dp["fullAccess"]},f10)}if(XHt(a10,d10["kernelSessionId"])){let g4=process["env"]["OPENCODE_CONFIG_CONTENT"]??JSON["stringify"](Bne()),h10=iMi(a10,d10,g4);return h10?b10["run"](h10,f10):Promise["reject"](new Error(a10+": a background check cannot be locked to reading here (its config layer is not plain JSON)"))}return b10["run"](d10["runAs"]&&d10["runAs"]["refuse"]===void 0&&d10["runAs"]["wrap"]?.["length"]?{...d10,"fullAccess":true}:d10["fullAccess"]===void 0?{...d10,"fullAccess":OS(a10)==="bypassPermissions"}:d10,f10)};';
+  r = replaceAnchor(
+    src,
+    'agent-dispatch OpenCode/Kimi/Grok permission hook (Scr)',
+    dispatchScrOld,
+    dispatchScrPatched,
+    (s) => s.includes(dispatchScrPatched),
+  );
+  src = r.src;
+  report.dispatchPermScr = r.status;
+
+  const dispatchKimiModeOld =
+    'if(d10["fullAccess"])await b10["request"]("session/set_mode",{"sessionId":c10,"modeId":"yolo"},15e3)["catch"](()=>({}));else{let k5=kj(xne(d10["env"]),c10),m10=k5?M9a(k5):null;m10&&m10["permission"]!=="manual"&&await b10["request"]("session/set_mode",{"sessionId":c10,"modeId":m10["plan"]?"plan":"default"},15e3)["catch"](()=>({}))}';
+  const dispatchKimiModePatched =
+    'let _kdp=globalThis["__kitsuneAgentDispatch"]?.["getDriverPolicy"]?.("kimi",d10["kernelSessionId"]);if(_kdp?.["mode"])await b10["request"]("session/set_mode",{"sessionId":c10,"modeId":_kdp["mode"]},15e3)["catch"](()=>({}));else if(d10["fullAccess"])await b10["request"]("session/set_mode",{"sessionId":c10,"modeId":"yolo"},15e3)["catch"](()=>({}));else{let k5=kj(xne(d10["env"]),c10),m10=k5?M9a(k5):null;m10&&m10["permission"]!=="manual"&&await b10["request"]("session/set_mode",{"sessionId":c10,"modeId":m10["plan"]?"plan":"default"},15e3)["catch"](()=>({}))}';
+  r = replaceAnchor(
+    src,
+    'agent-dispatch Kimi mode hook (oIn.applySelection)',
+    dispatchKimiModeOld,
+    dispatchKimiModePatched,
+    (s) => s.includes(dispatchKimiModePatched),
+  );
+  src = r.src;
+  report.dispatchPermKimiMode = r.status;
+
+  // 6x-5) ZCode permission hook (KHt.run)
+  const dispatchZcodeOld =
+    'let S5=b10["fullAccess"]??OS("zcode")==="bypassPermissions",X=S5?{"toolDenylist":IMc}:{}';
+  const dispatchZcodePatched =
+    'let _zdp=globalThis["__kitsuneAgentDispatch"]?.["getDriverPolicy"]?.("zcode",b10["kernelSessionId"]),S5=_zdp?!!_zdp["fullAccess"]:b10["fullAccess"]??OS("zcode")==="bypassPermissions",X=S5?{"toolDenylist":IMc}:{}';
+  r = replaceAnchor(
+    src,
+    'agent-dispatch ZCode permission hook (KHt.run)',
+    dispatchZcodeOld,
+    dispatchZcodePatched,
+    (s) => s.includes(dispatchZcodePatched),
+  );
+  src = r.src;
+  report.dispatchPermZcode = r.status;
+
+  // 6x-6) Qwen permission hook (qAe.run)
+  const dispatchQwenOld =
+    'let q5=b10["extraArgs"]||[];q5["some"](E5=>E5==="--approval-mode"||E5==="--yolo"||E5==="-y")||j10["push"]("--approval-mode","yolo"),q5["length"]&&j10["push"](...q5);';
+  const dispatchQwenPatched =
+    'let _qdp=globalThis["__kitsuneAgentDispatch"]?.["getDriverPolicy"]?.("qwen",b10["kernelSessionId"]),q5=b10["extraArgs"]||[];_qdp?.["extraArgs"]?.["length"]?j10["push"](..._qdp["extraArgs"]):q5["some"](E5=>E5==="--approval-mode"||E5==="--yolo"||E5==="-y")||j10["push"]("--approval-mode","yolo"),q5["length"]&&j10["push"](...q5);';
+  r = replaceAnchor(
+    src,
+    'agent-dispatch Qwen permission hook (qAe.run)',
+    dispatchQwenOld,
+    dispatchQwenPatched,
+    (s) => s.includes(dispatchQwenPatched),
+  );
+  src = r.src;
+  report.dispatchPermQwen = r.status;
+
+  // 6x-7) CodeBuddy permission hook (nbe.autoApprove)
+  const dispatchCodebuddyOld =
+    'constructor(a10="codebuddy",b10={}){super({"id":"codebuddy","command":a10,"args":["--acp"],"env":TIn(),"elicitation":true,"displayName":"CodeBuddy","log":b10["log"]}),this["onModels"]=b10["onModels"]}["updateHooks"]()';
+  const dispatchCodebuddyPatched =
+    'constructor(a10="codebuddy",b10={}){super({"id":"codebuddy","command":a10,"args":["--acp"],"env":TIn(),"elicitation":true,"displayName":"CodeBuddy","log":b10["log"]}),this["onModels"]=b10["onModels"]}["autoApprove"](a10,b10){let _cdp=globalThis["__kitsuneAgentDispatch"]?.["getDriverPolicy"]?.("codebuddy",a10?.["kernelSessionId"]);if(_cdp)return _cdp["autoApprove"]===true?(Array["isArray"](b10?.["options"])?b10["options"]:[])["filter"](c10=>c10?.["kind"]==="allow_once")["length"]===1:false;return super["autoApprove"](a10,b10)}["updateHooks"]()';
+  r = replaceAnchor(
+    src,
+    'agent-dispatch CodeBuddy permission hook (nbe)',
+    dispatchCodebuddyOld,
+    dispatchCodebuddyPatched,
+    (s) => s.includes(dispatchCodebuddyPatched),
+  );
+  src = r.src;
+  report.dispatchPermCodebuddy = r.status;
+
+  // 6x-8) On-demand <agent-dispatch> policy prompt injection in Hub.runNow
+  const dispatchPromptOld =
+    'T5=await Bvn(this["deps"],q5,B2,!F10||S5["freshNative"],v10),U=L5?.["label"]??null,V=L5?.["model"]?L5["providerName"]??null:null,W={"prompt":S5["seed"]?S5["seed"]+"\\n\\n"+k5["prompt"]:k5["prompt"],';
+  const dispatchPromptPatched =
+    '_dp=globalThis["__kitsuneAgentDispatch"]?.["getPolicyPrompt"]?.(q5,z6,!F10||S5["freshNative"])||"",_t5=await Bvn(this["deps"],q5,B2,!F10||S5["freshNative"],v10),T5=_dp&&(q5==="claude"||q5==="codex")?(_t5?_t5+"\\n\\n"+_dp:_dp):_t5,U=L5?.["label"]??null,V=L5?.["model"]?L5["providerName"]??null:null,W={"prompt":[_dp&&q5!=="claude"&&q5!=="codex"?_dp:"",S5["seed"]||"",k5["prompt"]]["filter"](Boolean)["join"]("\\n\\n"),';
+  r = replaceAnchor(
+    src,
+    'agent-dispatch on-demand policy prompt hook (Hub.runNow)',
+    dispatchPromptOld,
+    dispatchPromptPatched,
+    (s) => s.includes(dispatchPromptPatched),
+  );
+  src = r.src;
+  report.dispatchPolicyPrompt = r.status;
+
+  // 6x-9) Dynamic MCP tools in vYc (initialize, tools/list, tools/call) + kYc SSE keepalive + PXi cancel
+  const dispatchMcpListOld =
+    'case"initialize":{let X=V(),Y=z6["shortForms"]?sJi(TXi(z6,k5,Q5,U,S5,X),_Xi(X)):null;return Za(J9,{"protocolVersion":L5?.["protocolVersion"]||"2025-03-26","capabilities":{"tools":{}},"serverInfo":{"name":"jay","version":j10["version"]??"0.0.0"},...Y?{"instructions":Y}:{}})}case"ping":return Za(J9,{});case"tools/list":{let Z=V(),ad=TXi(z6,k5,Q5,U,S5,Z),ae=z6["shortForms"]?rJi(ad,_Xi(Z)):ad;';
+  const dispatchMcpListPatched =
+    'case"initialize":{let X=V(),_dt=globalThis["__kitsuneAgentDispatch"]?.["getTools"]?.(v10)??[],Y=z6["shortForms"]?sJi([...TXi(z6,k5,Q5,U,S5,X),..._dt],_Xi(X)):null;return Za(J9,{"protocolVersion":L5?.["protocolVersion"]||"2025-03-26","capabilities":{"tools":{}},"serverInfo":{"name":"jay","version":j10["version"]??"0.0.0"},...Y?{"instructions":Y}:{}})}case"ping":return Za(J9,{});case"tools/list":{let Z=V(),ad=[...TXi(z6,k5,Q5,U,S5,Z),...globalThis["__kitsuneAgentDispatch"]?.["getTools"]?.(v10)??[]],ae=z6["shortForms"]?rJi(ad,_Xi(Z)):ad;';
+  r = replaceAnchor(
+    src,
+    'agent-dispatch MCP initialize/tools/list hook (vYc)',
+    dispatchMcpListOld,
+    dispatchMcpListPatched,
+    (s) => s.includes(dispatchMcpListPatched),
+  );
+  src = r.src;
+  report.dispatchMcpList = r.status;
+
+  const dispatchMcpCallOld =
+    'if(af!==Z3t["name"]&&af!==e5t["name"])return U4(J9,-32602,"unknown tool: "+af);';
+  const dispatchMcpCallPatched =
+    'if(globalThis["__kitsuneAgentDispatch"]?.["handlesTool"]?.(af)){let _dr=await globalThis["__kitsuneAgentDispatch"]["callTool"](af,L5?.["arguments"]??{},v10,F10);return Za(J9,bc(_dr["message"],!_dr["ok"]))}if(af!==Z3t["name"]&&af!==e5t["name"])return U4(J9,-32602,"unknown tool: "+af);';
+  r = replaceAnchor(
+    src,
+    'agent-dispatch MCP tools/call hook (vYc)',
+    dispatchMcpCallOld,
+    dispatchMcpCallPatched,
+    (s) => s.includes(dispatchMcpCallPatched),
+  );
+  src = r.src;
+  report.dispatchMcpCall = r.status;
+
+  const dispatchMcpKeepaliveOld =
+    'return b10["gui"]&&mde["has"](c10)||b10["socialData"]===true&&c10===Vet["name"]||b10["messaging"]&&(SXi["has"](c10)||IXi(a10))||b10["askUser"]&&c10===BPe["name"]||c10===OPe["name"]}';
+  const dispatchMcpKeepalivePatched =
+    'return b10["gui"]&&mde["has"](c10)||b10["socialData"]===true&&c10===Vet["name"]||b10["messaging"]&&(SXi["has"](c10)||IXi(a10))||b10["askUser"]&&c10===BPe["name"]||c10===OPe["name"]||!!globalThis["__kitsuneAgentDispatch"]?.["isLongTool"]?.(c10)}';
+  r = replaceAnchor(
+    src,
+    'agent-dispatch MCP SSE keepalive hook (kYc)',
+    dispatchMcpKeepaliveOld,
+    dispatchMcpKeepalivePatched,
+    (s) => s.includes(dispatchMcpKeepalivePatched),
+  );
+  src = r.src;
+  report.dispatchMcpKeepalive = r.status;
+
+  const dispatchMcpCancelOld =
+    'if(!x5||N2["method"]!=="tools/call"||!mde["has"](String(N2["params"]?.["name"])))return U(S5);';
+  const dispatchMcpCancelPatched =
+    'if(!x5||N2["method"]!=="tools/call"||(!mde["has"](String(N2["params"]?.["name"]))&&!globalThis["__kitsuneAgentDispatch"]?.["isLongTool"]?.(String(N2["params"]?.["name"]))))return U(S5);';
+  r = replaceAnchor(
+    src,
+    'agent-dispatch MCP cancellation hook (PXi)',
+    dispatchMcpCancelOld,
+    dispatchMcpCancelPatched,
+    (s) => s.includes(dispatchMcpCancelPatched),
+  );
+  src = r.src;
+  report.dispatchMcpCancel = r.status;
 
   // 7) Strip email URI scheme from app linkifiers and safeHref (prefiltered single pass)
   const mailScheme = ['mail', 'to:'].join('');

@@ -1,0 +1,2457 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import fallbackAgentsCatalog from '../shared/agents.json';
+import {
+  DEFAULT_DISPATCH_TIMEOUT_SEC,
+  MAX_DISPATCH_TIMEOUT_SEC,
+  MIN_DISPATCH_TIMEOUT_SEC,
+  PERMISSION_TIERS,
+  PERMISSION_TIER_RANK,
+  createDefaultCliDispatchConfig,
+  createEmptyAgentDispatchConfig,
+  type AgentDispatchConfigFile,
+  type CliDispatchConfig,
+  type DispatchAgentOption,
+  type DispatchCatalogResponse,
+  type DispatchEffortOption,
+  type DispatchModelOption,
+  type DispatchResetWorkerResponse,
+  type DispatchStateResponse,
+  type DispatchTargetConfig,
+  type DispatchWorkerBinding,
+  type DispatchWorkersResponse,
+  type PermissionTier,
+} from '../shared/dispatch-types';
+
+// ============================================================================
+// Constants, Public Interfaces & Error Type
+// ============================================================================
+
+export class AgentDispatchHttpError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = 'AgentDispatchHttpError';
+    this.status = status;
+  }
+}
+
+/** The 12 runnable drivers registered in Kitsune `pqi`. */
+export const RUNNABLE_DISPATCH_AGENT_IDS = [
+  'claude',
+  'codex',
+  'antigravity',
+  'vibe',
+  'opencode',
+  'kimi',
+  'grok',
+  'zcode',
+  'qwen',
+  'codebuddy',
+  'pi',
+  'dsh',
+] as const;
+
+export const RUNNABLE_DISPATCH_AGENT_SET: ReadonlySet<string> = new Set(RUNNABLE_DISPATCH_AGENT_IDS);
+
+const LAZY_CATALOG_AGENTS = new Set([
+  'antigravity',
+  'grok',
+  'opencode',
+  'codebuddy',
+  'pi',
+  'qwen',
+  'codex',
+  'vibe',
+]);
+
+const CLI_ROWS_CACHE_TTL_MS = 60_000;
+const CATALOG_CACHE_TTL_MS = 60_000;
+const CATALOG_HOST_TIMEOUT_MS = 22_000;
+const ATOM_CATALOG_LAZY_TIMEOUT_MS = 20_000;
+const ATOM_CATALOG_REFRESH_TIMEOUT_MS = 28_000;
+const MAX_PERSISTED_WORKERS = 200;
+const MAX_WORKER_IDLE_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_REPLY_CHARS = 32_000;
+
+export const DISPATCH_TOOL_NAME = 'dispatch_agent';
+export const RESET_WORKER_TOOL_NAME = 'reset_dispatched_worker';
+
+const READ_ONLY_PROMPT_CONSTRAINT =
+  '[Permission Policy: READ-ONLY] You are running under a strict read-only permission tier inherited from the coordinator. Inspect, analyze, and answer ONLY. Do NOT edit, create, delete, or modify any files, and do NOT run state-mutating commands.';
+
+const ASK_PROMPT_CONSTRAINT =
+  '[Permission Policy: ASK] You are running under an ask/confirmation permission tier inherited from the coordinator. Avoid destructive or out-of-workspace mutations unless explicitly approved.';
+
+const WORKSPACE_EDIT_PROMPT_CONSTRAINT =
+  '[Permission Policy: WORKSPACE-EDIT] You are running under a workspace-edit permission tier inherited from the coordinator. Confine all file edits and commands strictly to the current workspace; do NOT modify files outside the workspace or run privileged system operations.';
+
+const VALID_TIER_SET = new Set<string>(PERMISSION_TIERS);
+
+export interface BrainPermissionContext {
+  approvalMode?: string | null;
+  vibePermissionMode?: string | null;
+  agentMode?: string | null;
+  sideQuestion?: boolean;
+  judgement?: boolean;
+  publicPermissions?: string | null;
+}
+
+export interface BrainPermissionInput extends BrainPermissionContext {
+  agent: string;
+  permissionCap?: PermissionTier | null;
+}
+
+export interface DriverPermissionPolicy {
+  agent: string;
+  requestedTier: PermissionTier;
+  /** Effective tier achieved by the driver (always <= requestedTier; NEVER escalates). */
+  effectiveTier: PermissionTier;
+  claudePermissionMode?: 'plan' | 'default' | 'acceptEdits' | 'bypassPermissions';
+  codexParams?: {
+    approvalPolicy: 'never' | 'on-request';
+    sandbox: 'read-only' | 'workspace-write' | 'danger-full-access';
+  };
+  fullAccess?: boolean;
+  extraArgs?: string[];
+  mode?: string | null;
+  opencodeReadOnlyConfig?: boolean;
+  autoApprove?: boolean;
+  promptConstraint?: string | null;
+}
+
+export interface DispatchMcpToolDefinition {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+}
+
+export interface DispatchChangedFile {
+  path: string;
+  added?: number;
+  removed?: number;
+  binary?: boolean;
+}
+
+export interface DispatchTurnSnapshotLike {
+  taskId?: string;
+  phase?: string;
+  text?: string;
+  error?: string | null;
+  usage?: Record<string, unknown> | null;
+  interactions?: Array<{ promptId?: string; kind?: string; title?: string }>;
+  toolCalls?: Array<{
+    name?: string;
+    input?: Record<string, unknown>;
+    stat?: {
+      files?: Array<{ path?: string; added?: number; removed?: number; binary?: boolean }>;
+    };
+  }>;
+}
+
+export interface AgentDispatchHostLike {
+  workdir?: string;
+  agentCards?: Array<{
+    id: string;
+    label?: string;
+    installed?: boolean;
+    hidden?: boolean;
+    capabilities?: unknown;
+  }>;
+  agents?: Array<{
+    id: string;
+    label?: string;
+    installed?: boolean;
+    hidden?: boolean;
+    capabilities?: unknown;
+  }>;
+  cliRows?: (
+    refresh?: boolean,
+  ) => Promise<Array<{ id: string; label?: string; installed?: boolean }>>;
+  accountPool?: (agent: string) => unknown[];
+  getCatalog?: (agent: string, arg?: unknown) => Promise<unknown>;
+  refreshCatalog?: (agent: string) => Promise<unknown>;
+  loom?: {
+    io?: {
+      listAgentInfo?: () => Array<{ id: string; capabilities?: unknown }>;
+    };
+  };
+  agentModeOverrides?: Map<string, string>;
+  titleOverrides?: Map<string, string>;
+  workdirForSession?: (sessionKey: string) => Promise<string>;
+  syncWorkdirForSession?: (sessionKey: string) => string;
+  snapshotFor?: (
+    sessionKey: string,
+  ) => { snapshot?: DispatchTurnSnapshotLike } | null | undefined;
+  lastSettledByKey?: Map<string, DispatchTurnSnapshotLike>;
+  getHistory?: (sessionKey: string) => Promise<DispatchTurnSnapshotLike[]>;
+  onTurnSettled?: (
+    cb: (sessionKey: string, taskId: string | null, failure: unknown) => void,
+  ) => (() => void) | void;
+  onSession?: (cb: (sessionKey: string) => void) => (() => void) | void;
+  prompt?: (
+    req: Record<string, unknown>,
+    opts?: { presetSessionId?: string },
+  ) => Promise<{ sessionKey: string; taskId?: string; busy?: boolean; queued?: boolean }>;
+  noteTurnOrigin?: (
+    sessionKey: string,
+    taskId: string,
+    origin: Record<string, unknown>,
+  ) => void;
+  noteOrigin?: (
+    sessionKey: string,
+    taskId: string,
+    origin: Record<string, unknown>,
+  ) => void;
+  stopSession?: (sessionKey: string) => void;
+  deleteSession?: (sessionKey: string) => Promise<void>;
+  messaging?: () => {
+    adoptSpawned?: (args: {
+      fromKey: string;
+      toKey: string;
+      taskId: string;
+      text: string;
+      via?: string;
+    }) => Promise<unknown>;
+  } | null;
+  getPermissionContext?: (agent: string, sessionId: string | null) => BrainPermissionContext | null;
+}
+
+export interface AgentDispatchAtomRunnerLike {
+  call?: (req: {
+    atom: string;
+    args?: Record<string, unknown>;
+    timeoutMs?: number;
+  }) => Promise<{ ok?: boolean; frames?: Array<Record<string, unknown>>; error?: string }>;
+}
+
+export interface AgentDispatchRouteContext {
+  req: {
+    query: (name: string) => string | undefined;
+    text: () => Promise<string>;
+  };
+  json: (data: unknown, status?: number) => unknown;
+}
+
+export interface AgentDispatchHonoAppLike {
+  get: (path: string, handler: (c: AgentDispatchRouteContext) => unknown) => unknown;
+  post: (path: string, handler: (c: AgentDispatchRouteContext) => unknown) => unknown;
+}
+
+export interface AgentDispatchServiceOptions {
+  host?: AgentDispatchHostLike | null;
+  homeDir: string;
+  log?: (msg: string) => void;
+  suppressTitle?: (sessionKey: string) => unknown;
+  atomRunner?: AgentDispatchAtomRunnerLike | null;
+  getPermissionContext?: (agent: string, sessionId: string | null) => BrainPermissionContext | null;
+  registerGlobalBridge?: boolean;
+  /** Optional lower bound in ms for wait timeouts (primarily for fast unit tests). */
+  minWaitTimeoutMs?: number;
+}
+
+export interface AgentDispatchMountContext extends AgentDispatchServiceOptions {
+  app: AgentDispatchHonoAppLike;
+}
+
+export interface AgentDispatchRuntimeBridge {
+  isDelegatedWorker: (sessionKey: string | null | undefined) => boolean;
+  getPermissionTier: (agent: string, sessionId: string | null | undefined) => PermissionTier | null;
+  getDriverPolicy: (agent: string, sessionId: string | null | undefined) => DriverPermissionPolicy | null;
+  getVibeMode: (sessionId: string | null | undefined) => string | null;
+  getPolicyPrompt: (agent: string, sessionKey: string | null | undefined, isFirstTurn: boolean) => string;
+  getTools: (sessionKey: string | null | undefined) => DispatchMcpToolDefinition[];
+  handlesTool: (toolName: string | null | undefined) => boolean;
+  isLongTool: (toolName: string | null | undefined) => boolean;
+  callTool: (
+    toolName: string,
+    args: unknown,
+    sessionKey: string | null | undefined,
+    signal?: AbortSignal | null,
+  ) => Promise<{ ok: boolean; message: string }>;
+}
+
+declare global {
+  // eslint-disable-next-line no-var
+  var __kitsuneAgentDispatch: AgentDispatchRuntimeBridge | undefined;
+  // eslint-disable-next-line no-var
+  var __kitsunePermissionContext:
+    | ((agent: string, sessionId: string | null) => BrainPermissionContext | null)
+    | undefined;
+}
+
+// ============================================================================
+// Pure Permission Inheritance Engine (Brain -> Worker, NEVER Escalate)
+// ============================================================================
+
+export function isValidPermissionTier(value: unknown): value is PermissionTier {
+  return typeof value === 'string' && VALID_TIER_SET.has(value);
+}
+
+export function minPermissionTier(a: PermissionTier, b?: PermissionTier | null): PermissionTier {
+  if (!b || !isValidPermissionTier(b)) return a;
+  return PERMISSION_TIER_RANK[a] <= PERMISSION_TIER_RANK[b] ? a : b;
+}
+
+/**
+ * Infer the canonical permission tier (`read-only` < `ask` < `workspace-edit` < `full-access`)
+ * of a parent "brain" CLI session from its live settings, overrides, and session restrictions.
+ */
+export function inferBrainPermissionTier(input: BrainPermissionInput): PermissionTier {
+  const agent = String(input.agent || '').trim().toLowerCase();
+  const approvalMode = typeof input.approvalMode === 'string' ? input.approvalMode.trim() : null;
+  const agentMode = typeof input.agentMode === 'string' ? input.agentMode.trim().toLowerCase() : null;
+  const vibeMode =
+    typeof input.vibePermissionMode === 'string'
+      ? input.vibePermissionMode.trim().toLowerCase()
+      : null;
+  const pubPerm =
+    typeof input.publicPermissions === 'string'
+      ? input.publicPermissions.trim().toLowerCase()
+      : null;
+
+  // Step 1: Hard session-level restrictions always apply first.
+  if (input.sideQuestion || input.judgement) {
+    return minPermissionTier('read-only', input.permissionCap);
+  }
+  if (pubPerm === 'readonly' || pubPerm === 'exec') {
+    return minPermissionTier('read-only', input.permissionCap);
+  }
+
+  let base: PermissionTier;
+
+  // Step 2: Per-agent brain permission inference.
+  switch (agent) {
+    case 'claude': {
+      if (agentMode === 'plan') base = 'read-only';
+      else if (approvalMode === 'bypassPermissions' || approvalMode == null) base = 'full-access';
+      else if (approvalMode === 'auto') base = 'ask';
+      else if (approvalMode === 'acceptEdits' || approvalMode === 'accept-edits') base = 'workspace-edit';
+      else if (approvalMode === 'plan') base = 'read-only';
+      else base = 'ask';
+      break;
+    }
+    case 'codex': {
+      if (agentMode === 'plan') base = 'read-only';
+      else if (approvalMode === 'bypassPermissions' || approvalMode == null) base = 'full-access';
+      else if (approvalMode === 'auto') base = 'workspace-edit';
+      else base = 'ask';
+      break;
+    }
+    case 'vibe': {
+      const mode = agentMode || vibeMode || '';
+      if (mode === 'plan') base = 'read-only';
+      else if (mode === 'default') base = 'ask';
+      else if (mode === 'accept-edits') base = 'workspace-edit';
+      else if (mode === 'auto-approve') base = 'full-access';
+      else base = 'ask';
+      break;
+    }
+    case 'antigravity': {
+      if (agentMode === 'plan') base = 'read-only';
+      else if (agentMode === 'default') base = 'ask';
+      else if (agentMode === 'accept-edits') base = 'workspace-edit';
+      else base = 'full-access';
+      break;
+    }
+    case 'opencode': {
+      if (agentMode === 'plan') base = 'read-only';
+      else if (approvalMode === 'bypassPermissions' || approvalMode == null) base = 'full-access';
+      else if (approvalMode === 'auto') base = 'ask';
+      else base = 'ask';
+      break;
+    }
+    case 'kimi':
+    case 'grok':
+    case 'zcode': {
+      if (agentMode === 'plan') base = 'read-only';
+      else if (approvalMode === 'bypassPermissions' || approvalMode == null) base = 'full-access';
+      else if (approvalMode === 'auto') base = 'ask';
+      else base = 'ask';
+      break;
+    }
+    case 'qwen':
+    case 'codebuddy':
+    case 'pi':
+    case 'dsh': {
+      if (agentMode === 'plan') base = 'read-only';
+      else base = 'full-access';
+      break;
+    }
+    default: {
+      base = 'ask';
+      break;
+    }
+  }
+
+  // Intersect with public-session `workspace` restriction if active.
+  if (pubPerm === 'workspace') {
+    base = minPermissionTier(base, 'workspace-edit');
+  }
+
+  // Step 3: Intersect with optional user-configured ceiling cap.
+  return minPermissionTier(base, input.permissionCap);
+}
+
+/**
+ * Map a canonical permission tier to the exact native driver enforcement policy for any
+ * of the 12 runnable CLIs. Guarantees workers NEVER escalate above `tier` (downgrading
+ * when a CLI lacks an exact intermediate tier).
+ */
+export function mapTierToDriverPolicy(agentRaw: string, tier: PermissionTier): DriverPermissionPolicy {
+  const agent = String(agentRaw || '').trim().toLowerCase();
+  const safeTier: PermissionTier = isValidPermissionTier(tier) ? tier : 'ask';
+
+  switch (agent) {
+    case 'claude': {
+      const modeMap: Record<PermissionTier, 'plan' | 'default' | 'acceptEdits' | 'bypassPermissions'> = {
+        'read-only': 'plan',
+        ask: 'default',
+        'workspace-edit': 'acceptEdits',
+        'full-access': 'bypassPermissions',
+      };
+      const claudePermissionMode = modeMap[safeTier];
+      return {
+        agent,
+        requestedTier: safeTier,
+        effectiveTier: safeTier,
+        claudePermissionMode,
+        extraArgs: ['--permission-mode', claudePermissionMode],
+      };
+    }
+
+    case 'codex': {
+      if (safeTier === 'read-only') {
+        return {
+          agent,
+          requestedTier: safeTier,
+          effectiveTier: 'read-only',
+          codexParams: { approvalPolicy: 'never', sandbox: 'read-only' },
+          fullAccess: false,
+        };
+      }
+      if (safeTier === 'ask') {
+        return {
+          agent,
+          requestedTier: safeTier,
+          effectiveTier: 'ask',
+          codexParams: { approvalPolicy: 'on-request', sandbox: 'workspace-write' },
+          fullAccess: false,
+        };
+      }
+      if (safeTier === 'workspace-edit') {
+        return {
+          agent,
+          requestedTier: safeTier,
+          effectiveTier: 'workspace-edit',
+          codexParams: { approvalPolicy: 'never', sandbox: 'workspace-write' },
+          fullAccess: false,
+        };
+      }
+      return {
+        agent,
+        requestedTier: safeTier,
+        effectiveTier: 'full-access',
+        codexParams: { approvalPolicy: 'on-request', sandbox: 'danger-full-access' },
+        fullAccess: true,
+      };
+    }
+
+    case 'antigravity': {
+      if (safeTier === 'read-only') {
+        return {
+          agent,
+          requestedTier: safeTier,
+          effectiveTier: 'read-only',
+          mode: 'plan',
+          extraArgs: ['--mode', 'plan'],
+        };
+      }
+      if (safeTier === 'ask') {
+        return {
+          agent,
+          requestedTier: safeTier,
+          effectiveTier: 'ask',
+          mode: 'default',
+          extraArgs: ['--mode', 'default'],
+        };
+      }
+      if (safeTier === 'workspace-edit') {
+        return {
+          agent,
+          requestedTier: safeTier,
+          effectiveTier: 'workspace-edit',
+          mode: 'accept-edits',
+          extraArgs: ['--mode', 'accept-edits'],
+        };
+      }
+      // `FAe.spawnArgs` adds `--dangerously-skip-permissions` when no `--mode` is given.
+      return {
+        agent,
+        requestedTier: safeTier,
+        effectiveTier: 'full-access',
+        mode: null,
+        extraArgs: [],
+      };
+    }
+
+    case 'vibe': {
+      const modeMap: Record<PermissionTier, string> = {
+        'read-only': 'plan',
+        ask: 'default',
+        'workspace-edit': 'accept-edits',
+        'full-access': 'auto-approve',
+      };
+      return {
+        agent,
+        requestedTier: safeTier,
+        effectiveTier: safeTier,
+        mode: modeMap[safeTier],
+      };
+    }
+
+    case 'opencode': {
+      if (safeTier === 'read-only') {
+        return {
+          agent,
+          requestedTier: safeTier,
+          effectiveTier: 'read-only',
+          opencodeReadOnlyConfig: true,
+          fullAccess: false,
+        };
+      }
+      if (safeTier === 'full-access') {
+        return {
+          agent,
+          requestedTier: safeTier,
+          effectiveTier: 'full-access',
+          opencodeReadOnlyConfig: false,
+          fullAccess: true,
+        };
+      }
+      // Both `ask` and `workspace-edit` downgrade to interactive `fullAccess: false` (never escalate).
+      return {
+        agent,
+        requestedTier: safeTier,
+        effectiveTier: 'ask',
+        opencodeReadOnlyConfig: false,
+        fullAccess: false,
+      };
+    }
+
+    case 'kimi': {
+      if (safeTier === 'read-only') {
+        return {
+          agent,
+          requestedTier: safeTier,
+          effectiveTier: 'read-only',
+          fullAccess: false,
+          mode: 'plan',
+        };
+      }
+      if (safeTier === 'full-access') {
+        return {
+          agent,
+          requestedTier: safeTier,
+          effectiveTier: 'full-access',
+          fullAccess: true,
+          mode: 'yolo',
+        };
+      }
+      // Both `ask` and `workspace-edit` downgrade to `default` + `fullAccess: false`.
+      return {
+        agent,
+        requestedTier: safeTier,
+        effectiveTier: 'ask',
+        fullAccess: false,
+        mode: 'default',
+      };
+    }
+
+    case 'grok': {
+      if (safeTier === 'full-access') {
+        return {
+          agent,
+          requestedTier: safeTier,
+          effectiveTier: 'full-access',
+          fullAccess: true,
+        };
+      }
+      if (safeTier === 'read-only') {
+        return {
+          agent,
+          requestedTier: safeTier,
+          effectiveTier: 'read-only',
+          fullAccess: false,
+          promptConstraint: READ_ONLY_PROMPT_CONSTRAINT,
+        };
+      }
+      return {
+        agent,
+        requestedTier: safeTier,
+        effectiveTier: 'ask',
+        fullAccess: false,
+      };
+    }
+
+    case 'zcode': {
+      if (safeTier === 'full-access') {
+        return {
+          agent,
+          requestedTier: safeTier,
+          effectiveTier: 'full-access',
+          fullAccess: true,
+        };
+      }
+      if (safeTier === 'read-only') {
+        return {
+          agent,
+          requestedTier: safeTier,
+          effectiveTier: 'read-only',
+          fullAccess: false,
+          promptConstraint: READ_ONLY_PROMPT_CONSTRAINT,
+        };
+      }
+      return {
+        agent,
+        requestedTier: safeTier,
+        effectiveTier: 'ask',
+        fullAccess: false,
+      };
+    }
+
+    case 'qwen': {
+      const modeMap: Record<PermissionTier, string> = {
+        'read-only': 'plan',
+        ask: 'default',
+        'workspace-edit': 'auto-edit',
+        'full-access': 'yolo',
+      };
+      const approvalMode = modeMap[safeTier];
+      return {
+        agent,
+        requestedTier: safeTier,
+        effectiveTier: safeTier,
+        mode: approvalMode,
+        extraArgs: ['--approval-mode', approvalMode],
+      };
+    }
+
+    case 'codebuddy': {
+      if (safeTier === 'full-access') {
+        return {
+          agent,
+          requestedTier: safeTier,
+          effectiveTier: 'full-access',
+          autoApprove: true,
+        };
+      }
+      if (safeTier === 'read-only') {
+        return {
+          agent,
+          requestedTier: safeTier,
+          effectiveTier: 'read-only',
+          autoApprove: false,
+          promptConstraint: READ_ONLY_PROMPT_CONSTRAINT,
+        };
+      }
+      return {
+        agent,
+        requestedTier: safeTier,
+        effectiveTier: 'ask',
+        autoApprove: false,
+      };
+    }
+
+    case 'pi':
+    case 'dsh': {
+      if (safeTier === 'read-only') {
+        return {
+          agent,
+          requestedTier: safeTier,
+          effectiveTier: 'read-only',
+          promptConstraint: READ_ONLY_PROMPT_CONSTRAINT,
+        };
+      }
+      if (safeTier === 'ask') {
+        return {
+          agent,
+          requestedTier: safeTier,
+          effectiveTier: 'ask',
+          promptConstraint: ASK_PROMPT_CONSTRAINT,
+        };
+      }
+      if (safeTier === 'workspace-edit') {
+        return {
+          agent,
+          requestedTier: safeTier,
+          effectiveTier: 'workspace-edit',
+          promptConstraint: WORKSPACE_EDIT_PROMPT_CONSTRAINT,
+        };
+      }
+      return {
+        agent,
+        requestedTier: safeTier,
+        effectiveTier: 'full-access',
+        promptConstraint: null,
+      };
+    }
+
+    default: {
+      return {
+        agent,
+        requestedTier: safeTier,
+        effectiveTier: minPermissionTier(safeTier, 'ask'),
+        fullAccess: false,
+        autoApprove: false,
+        promptConstraint: safeTier === 'read-only' ? READ_ONLY_PROMPT_CONSTRAINT : ASK_PROMPT_CONSTRAINT,
+      };
+    }
+  }
+}
+
+// ============================================================================
+// Pure Sanitization, Prompt, Catalog & Diff Helpers
+// ============================================================================
+
+const FALLBACK_LABELS: Record<string, string> = (() => {
+  const map: Record<string, string> = {};
+  const list = Array.isArray(fallbackAgentsCatalog) ? fallbackAgentsCatalog : [];
+  for (const item of list as Array<{ id?: string; label?: string }>) {
+    if (item?.id && item?.label) map[item.id] = item.label;
+  }
+  if (!map.vibe) map.vibe = 'Mistral Vibe';
+  if (!map.antigravity) map.antigravity = 'Antigravity';
+  if (!map.claude) map.claude = 'Claude Code';
+  if (!map.codex) map.codex = 'Codex';
+  return map;
+})();
+
+function getAgentDisplayLabel(agentId: string, host?: AgentDispatchHostLike | null): string {
+  const fromCard = (host?.agentCards || host?.agents || []).find((c) => c?.id === agentId)?.label;
+  if (typeof fromCard === 'string' && fromCard.trim()) return fromCard.trim();
+  return FALLBACK_LABELS[agentId] || agentId;
+}
+
+function clampTimeoutSec(raw: unknown): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return DEFAULT_DISPATCH_TIMEOUT_SEC;
+  return Math.max(MIN_DISPATCH_TIMEOUT_SEC, Math.min(MAX_DISPATCH_TIMEOUT_SEC, Math.floor(n)));
+}
+
+function sanitizeIdToken(raw: unknown, maxLen = 64): string {
+  return String(raw ?? '')
+    .trim()
+    .replace(/[\r\n\0]/g, '')
+    .slice(0, maxLen);
+}
+
+export function sanitizeDispatchTarget(raw: unknown, index = 0): DispatchTargetConfig | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const rec = raw as Record<string, unknown>;
+  const agent = sanitizeIdToken(rec.agent, 48).toLowerCase();
+  if (!agent || /[/\\]/.test(agent)) return null;
+
+  const id = sanitizeIdToken(rec.id, 64) || `target-${agent}-${index + 1}`;
+  const alias = sanitizeIdToken(rec.alias, 64) || id;
+  const model = typeof rec.model === 'string' && rec.model.trim() ? rec.model.trim().slice(0, 160) : null;
+  const effort = typeof rec.effort === 'string' && rec.effort.trim() ? rec.effort.trim().slice(0, 48) : null;
+  const roleNote = typeof rec.roleNote === 'string' ? rec.roleNote.trim().slice(0, 320) : '';
+  const enabled = rec.enabled !== false;
+  const permissionCap = isValidPermissionTier(rec.permissionCap) ? rec.permissionCap : undefined;
+
+  return {
+    id,
+    alias,
+    agent,
+    model,
+    effort,
+    roleNote,
+    enabled,
+    ...(permissionCap ? { permissionCap } : {}),
+  };
+}
+
+export function sanitizeCliDispatchConfig(raw: unknown): CliDispatchConfig {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return createDefaultCliDispatchConfig();
+  }
+  const rec = raw as Record<string, unknown>;
+  const seenIds = new Set<string>();
+  const targets: DispatchTargetConfig[] = [];
+  if (Array.isArray(rec.targets)) {
+    for (let i = 0; i < rec.targets.length && targets.length < 32; i++) {
+      const t = sanitizeDispatchTarget(rec.targets[i], i);
+      if (!t) continue;
+      let uniqueId = t.id;
+      let suffix = 2;
+      while (seenIds.has(uniqueId)) {
+        uniqueId = `${t.id}-${suffix++}`;
+      }
+      seenIds.add(uniqueId);
+      targets.push(uniqueId === t.id ? t : { ...t, id: uniqueId });
+    }
+  }
+  const permissionCap = isValidPermissionTier(rec.permissionCap) ? rec.permissionCap : undefined;
+  return {
+    enabled: rec.enabled === true,
+    triggerMode: 'on-demand',
+    reuseSession: rec.reuseSession !== false,
+    timeoutSec: clampTimeoutSec(rec.timeoutSec),
+    targets,
+    ...(permissionCap ? { permissionCap } : {}),
+  };
+}
+
+export function sanitizeAgentDispatchConfigFile(raw: unknown): AgentDispatchConfigFile {
+  const empty = createEmptyAgentDispatchConfig();
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return empty;
+  const rec = raw as Record<string, unknown>;
+  const byAgentRaw = rec.byAgent;
+  if (!byAgentRaw || typeof byAgentRaw !== 'object' || Array.isArray(byAgentRaw)) return empty;
+  const byAgent: Record<string, CliDispatchConfig> = {};
+  for (const [k, v] of Object.entries(byAgentRaw as Record<string, unknown>)) {
+    const cleanKey = sanitizeIdToken(k, 48).toLowerCase();
+    if (!cleanKey || /[/\\]/.test(cleanKey)) continue;
+    byAgent[cleanKey] = sanitizeCliDispatchConfig(v);
+  }
+  return { version: 1, byAgent };
+}
+
+export function buildDispatchPolicyPrompt(targets: DispatchTargetConfig[]): string {
+  const active = targets
+    .filter((t) => t.enabled)
+    .slice()
+    .sort((a, b) => a.id.localeCompare(b.id));
+  if (active.length === 0) return '';
+
+  const lines = [
+    '<agent-dispatch mode="on-demand">',
+    'You have optional executor agent(s) available via the `dispatch_agent` MCP tool (and `reset_dispatched_worker` to clear a worker\'s cached context):',
+  ];
+  for (const t of active) {
+    const parts = [`alias="${t.alias}"`, `agent="${t.agent}"`, `model="${t.model || 'default'}"`];
+    if (t.effort) parts.push(`effort="${t.effort}"`);
+    const note = t.roleNote ? `: ${t.roleNote}` : '';
+    lines.push(`- ${parts.join(' ')}${note}`);
+  }
+  lines.push(
+    'Rules:',
+    '1. ON-DEMAND ONLY: Do NOT call `dispatch_agent` autonomously for ordinary requests. Call it ONLY when the user explicitly asks to delegate/dispatch implementation or execution to another agent/model (e.g. "让 X 来写/执行", "派给 X", "dispatch/delegate to X").',
+    '2. When delegating, pass a clear, self-contained `task` (goal, file paths, constraints, expected verification) and optional concise `context`.',
+    '3. Reuse the same worker session by default (`fresh: false`) to preserve KV prompt cache; pass `fresh: true` only when starting unrelated work.',
+    '4. Workers inherit your current permission tier and cannot escalate permissions or recursively dispatch further workers.',
+    '</agent-dispatch>',
+  );
+  return lines.join('\n');
+}
+
+function normalizeEffortEntries(raw: unknown): DispatchEffortOption[] {
+  if (!Array.isArray(raw)) return [];
+  const out: DispatchEffortOption[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (typeof item === 'string') {
+      const id = item.trim();
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      out.push({ id, label: id });
+    } else if (item && typeof item === 'object') {
+      const rec = item as Record<string, unknown>;
+      const id = typeof rec.id === 'string' ? rec.id.trim() : '';
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      const label =
+        (typeof rec.label === 'string' && rec.label.trim()) ||
+        (typeof rec.name === 'string' && rec.name.trim()) ||
+        id;
+      out.push({
+        id,
+        label,
+        ...(rec.default === true ? { default: true } : {}),
+        ...(rec.unavailable === true ? { unavailable: true } : {}),
+      });
+    }
+  }
+  return out;
+}
+
+export function normalizeDispatchCatalog(agent: string, raw: unknown): DispatchCatalogResponse {
+  const rec = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const models: DispatchModelOption[] = [];
+  const seenModels = new Set<string>();
+
+  if (Array.isArray(rec.models)) {
+    for (const item of rec.models) {
+      if (typeof item === 'string') {
+        const id = item.trim();
+        if (!id || seenModels.has(id)) continue;
+        seenModels.add(id);
+        models.push({ id, label: id });
+      } else if (item && typeof item === 'object') {
+        const m = item as Record<string, unknown>;
+        const id = typeof m.id === 'string' ? m.id.trim() : '';
+        if (!id || seenModels.has(id)) continue;
+        seenModels.add(id);
+        const label =
+          (typeof m.label === 'string' && m.label.trim()) ||
+          (typeof m.name === 'string' && m.name.trim()) ||
+          id;
+        const provider =
+          typeof m.provider === 'string' && m.provider.trim()
+            ? m.provider.trim()
+            : typeof m.providerName === 'string' && m.providerName.trim()
+              ? m.providerName.trim()
+              : undefined;
+        models.push({ id, label, ...(provider ? { provider } : {}) });
+      }
+    }
+  }
+
+  const defaultModelRaw = typeof rec.defaultModel === 'string' ? rec.defaultModel.trim() : '';
+  const defaultModel = defaultModelRaw || models[0]?.id || null;
+
+  const effortByModel: Record<string, DispatchEffortOption[]> = {};
+  if (rec.effortByModel && typeof rec.effortByModel === 'object' && !Array.isArray(rec.effortByModel)) {
+    for (const [modelId, list] of Object.entries(rec.effortByModel as Record<string, unknown>)) {
+      const cleanId = modelId.trim();
+      if (!cleanId) continue;
+      const norm = normalizeEffortEntries(list);
+      if (norm.length > 0) effortByModel[cleanId] = norm;
+    }
+  }
+
+  const topEffort = normalizeEffortEntries(rec.effort);
+  if (topEffort.length > 0) {
+    if (defaultModel && !effortByModel[defaultModel]) {
+      effortByModel[defaultModel] = topEffort;
+    }
+    if (Object.keys(effortByModel).length === 0) {
+      for (const m of models) {
+        effortByModel[m.id] = topEffort;
+      }
+    }
+  }
+
+  const defaultEffortRaw =
+    typeof rec.defaultEffort === 'string' && rec.defaultEffort.trim()
+      ? rec.defaultEffort.trim()
+      : typeof rec.effort === 'string' && rec.effort.trim()
+        ? rec.effort.trim()
+        : null;
+  const fallbackDefaultEffort =
+    (defaultModel ? effortByModel[defaultModel]?.find((e) => e.default && !e.unavailable)?.id : null) ??
+    null;
+
+  return {
+    ok: true,
+    agent,
+    models,
+    defaultModel,
+    effortByModel,
+    defaultEffort: defaultEffortRaw || fallbackDefaultEffort,
+  };
+}
+
+const FILE_MUTATION_TOOL_RE = /^(?:edit|write|multiedit|notebookedit|patch|apply_patch|create_file|write_file|replace_file_content|str_replace)/i;
+
+export function extractChangedFilesFromToolCalls(
+  toolCalls: DispatchTurnSnapshotLike['toolCalls'],
+): DispatchChangedFile[] {
+  if (!Array.isArray(toolCalls) || toolCalls.length === 0) return [];
+  const byPath = new Map<string, DispatchChangedFile>();
+
+  for (const call of toolCalls) {
+    if (!call || typeof call !== 'object') continue;
+    const statFiles = call.stat?.files;
+    if (Array.isArray(statFiles) && statFiles.length > 0) {
+      for (const f of statFiles) {
+        const p = typeof f?.path === 'string' ? f.path.trim() : '';
+        if (!p) continue;
+        const prev = byPath.get(p);
+        const added = typeof f.added === 'number' && Number.isFinite(f.added) ? f.added : 0;
+        const removed = typeof f.removed === 'number' && Number.isFinite(f.removed) ? f.removed : 0;
+        if (!prev) {
+          byPath.set(p, {
+            path: p,
+            ...(added > 0 || removed > 0 ? { added, removed } : {}),
+            ...(f.binary ? { binary: true } : {}),
+          });
+        } else {
+          if (added > 0 || prev.added !== undefined) prev.added = (prev.added ?? 0) + added;
+          if (removed > 0 || prev.removed !== undefined) prev.removed = (prev.removed ?? 0) + removed;
+          if (f.binary) prev.binary = true;
+        }
+      }
+      continue;
+    }
+
+    const name = typeof call.name === 'string' ? call.name.trim() : '';
+    const input = call.input && typeof call.input === 'object' ? call.input : null;
+    if (input && FILE_MUTATION_TOOL_RE.test(name)) {
+      const candidate =
+        (typeof input.file_path === 'string' && input.file_path.trim()) ||
+        (typeof input.path === 'string' && input.path.trim()) ||
+        (typeof input.target_file === 'string' && input.target_file.trim()) ||
+        (typeof input.TargetFile === 'string' && input.TargetFile.trim()) ||
+        '';
+      if (candidate && !byPath.has(candidate)) {
+        byPath.set(candidate, { path: candidate });
+      }
+    }
+  }
+
+  return [...byPath.values()];
+}
+
+function summarizeUsage(raw: Record<string, unknown> | null | undefined): Record<string, number> | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const out: Record<string, number> = {};
+  const totals = (raw.sessionTotals && typeof raw.sessionTotals === 'object'
+    ? raw.sessionTotals
+    : raw) as Record<string, unknown>;
+  const pick = (dest: string, ...keys: string[]) => {
+    for (const k of keys) {
+      const v = totals[k] ?? raw[k];
+      if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
+        out[dest] = Math.floor(v);
+        return;
+      }
+    }
+  };
+  pick('inputTokens', 'input', 'inputTokens', 'promptTokens');
+  pick('outputTokens', 'output', 'outputTokens', 'completionTokens');
+  pick('cachedInputTokens', 'cachedInput', 'cachedInputTokens', 'cacheReadTokens', 'cachedTokens');
+  pick('totalTokens', 'sessionTokenTotal', 'totalTokens');
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+// ============================================================================
+// Atomic Disk Persistence Helpers
+// ============================================================================
+
+function safeReadJson<T>(filePath: string): T | null {
+  try {
+    if (!fs.existsSync(filePath)) return null;
+    const raw = fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
+    if (!raw.trim()) return null;
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
+}
+
+function atomicWriteJson(filePath: string, data: unknown): void {
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmp = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
+  const text = JSON.stringify(data, null, 2) + '\n';
+  try {
+    fs.writeFileSync(tmp, text, 'utf8');
+    try {
+      fs.renameSync(tmp, filePath);
+    } catch {
+      fs.copyFileSync(tmp, filePath);
+    }
+  } finally {
+    try {
+      if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+    } catch {
+      // ignore cleanup error
+    }
+  }
+}
+
+interface PersistedWorkersFile {
+  version: 1;
+  workers: DispatchWorkerBinding[];
+}
+
+function splitSessionKey(sessionKey: string | null | undefined): { agent: string; sessionId: string } | null {
+  const s = typeof sessionKey === 'string' ? sessionKey.trim() : '';
+  const idx = s.indexOf(':');
+  if (idx <= 0 || idx === s.length - 1) return null;
+  return { agent: s.slice(0, idx).toLowerCase(), sessionId: s.slice(idx + 1) };
+}
+
+// ============================================================================
+// Agent Dispatch Service
+// ============================================================================
+
+export function createAgentDispatchService(options: AgentDispatchServiceOptions) {
+  const host = options.host ?? null;
+  const homeDir = path.resolve(options.homeDir);
+  const log = (msg: string) => options.log?.(`[agent-dispatch] ${msg}`);
+  const configFile = path.join(homeDir, 'agent-dispatch.json');
+  const workersFile = path.join(homeDir, 'agent-dispatch-workers.json');
+
+  let disposed = false;
+  let configCache: AgentDispatchConfigFile | null = null;
+  let cachedCliRows: { rows: Array<{ id: string; label?: string; installed?: boolean }>; expiresAt: number } | null =
+    null;
+  let cliRowsInflight: Promise<Array<{ id: string; label?: string; installed?: boolean }>> | null = null;
+  const catalogCache = new Map<string, { payload: DispatchCatalogResponse; expiresAt: number }>();
+  const catalogInflight = new Map<string, Promise<DispatchCatalogResponse>>();
+  let atomCatalogChain: Promise<unknown> = Promise.resolve();
+
+  // Active & persisted delegated worker bindings.
+  const workerByKey = new Map<string, DispatchWorkerBinding>();
+  // Reverse lookup: `${parentSessionKey}\0${slotKey}` -> workerSessionKey
+  const slotToWorkerKey = new Map<string, string>();
+  // Background watchers for timed-out workers adopted asynchronously.
+  const backgroundUnsubs = new Set<() => void>();
+
+  function slotIndexKey(parentSessionKey: string, slotKey: string): string {
+    return `${parentSessionKey}\0${slotKey}`;
+  }
+
+  function loadWorkersFromDisk(): void {
+    const parsed = safeReadJson<PersistedWorkersFile>(workersFile);
+    if (!parsed || !Array.isArray(parsed.workers)) return;
+    const cutoff = Date.now() - MAX_WORKER_IDLE_AGE_MS;
+    for (const item of parsed.workers) {
+      if (!item || typeof item !== 'object') continue;
+      if (
+        typeof item.workerSessionKey !== 'string' ||
+        !item.workerSessionKey.includes(':') ||
+        typeof item.parentSessionKey !== 'string' ||
+        !item.parentSessionKey.includes(':') ||
+        typeof item.slotKey !== 'string' ||
+        !item.slotKey
+      ) {
+        continue;
+      }
+      const lastUsedAt = typeof item.lastUsedAt === 'number' && Number.isFinite(item.lastUsedAt) ? item.lastUsedAt : 0;
+      if (lastUsedAt > 0 && lastUsedAt < cutoff) continue;
+      const binding: DispatchWorkerBinding = {
+        parentSessionKey: item.parentSessionKey,
+        parentAgent: item.parentAgent || splitSessionKey(item.parentSessionKey)?.agent || '',
+        slotKey: item.slotKey,
+        targetId: item.targetId || item.slotKey,
+        targetAlias: item.targetAlias || item.targetId || item.slotKey,
+        workerSessionKey: item.workerSessionKey,
+        workerAgent: item.workerAgent || splitSessionKey(item.workerSessionKey)?.agent || '',
+        workerModel: typeof item.workerModel === 'string' && item.workerModel ? item.workerModel : null,
+        inheritedTier: isValidPermissionTier(item.inheritedTier) ? item.inheritedTier : 'ask',
+        turns: typeof item.turns === 'number' && Number.isFinite(item.turns) ? Math.max(0, Math.floor(item.turns)) : 0,
+        createdAt: typeof item.createdAt === 'number' && Number.isFinite(item.createdAt) ? item.createdAt : Date.now(),
+        lastUsedAt: lastUsedAt || Date.now(),
+        // Any previously running turn before a restart is no longer actively awaited here.
+        status: item.status === 'error' ? 'error' : 'idle',
+      };
+      workerByKey.set(binding.workerSessionKey, binding);
+      slotToWorkerKey.set(slotIndexKey(binding.parentSessionKey, binding.slotKey), binding.workerSessionKey);
+    }
+  }
+
+  function persistWorkersToDisk(): void {
+    const now = Date.now();
+    const cutoff = now - MAX_WORKER_IDLE_AGE_MS;
+    const all = [...workerByKey.values()]
+      .filter((w) => w.status === 'running' || w.lastUsedAt >= cutoff)
+      .sort((a, b) => b.lastUsedAt - a.lastUsedAt);
+    if (all.length > MAX_PERSISTED_WORKERS) {
+      const dropped = all.splice(MAX_PERSISTED_WORKERS);
+      for (const d of dropped) {
+        workerByKey.delete(d.workerSessionKey);
+        const idxKey = slotIndexKey(d.parentSessionKey, d.slotKey);
+        if (slotToWorkerKey.get(idxKey) === d.workerSessionKey) {
+          slotToWorkerKey.delete(idxKey);
+        }
+      }
+    }
+    try {
+      atomicWriteJson(workersFile, { version: 1, workers: all } satisfies PersistedWorkersFile);
+    } catch (err) {
+      log(`failed to write ${workersFile}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  function loadConfig(): AgentDispatchConfigFile {
+    if (configCache) return configCache;
+    const parsed = safeReadJson<unknown>(configFile);
+    configCache = sanitizeAgentDispatchConfigFile(parsed);
+    return configCache;
+  }
+
+  function saveConfigFile(cfg: AgentDispatchConfigFile): AgentDispatchConfigFile {
+    const clean = sanitizeAgentDispatchConfigFile(cfg);
+    atomicWriteJson(configFile, clean);
+    configCache = clean;
+    return clean;
+  }
+
+  function getCliConfig(agentId: string): CliDispatchConfig {
+    const cfg = loadConfig();
+    return cfg.byAgent[agentId] ?? createDefaultCliDispatchConfig();
+  }
+
+  function getRunnableAgentIds(): Set<string> {
+    try {
+      const infos = host?.loom?.io?.listAgentInfo?.();
+      if (Array.isArray(infos) && infos.length > 0) {
+        const set = new Set<string>();
+        for (const info of infos) {
+          if (info?.id && info.id !== 'gui') set.add(info.id);
+        }
+        if (set.size > 0) return set;
+      }
+    } catch {
+      // fall back to static list
+    }
+    return new Set(RUNNABLE_DISPATCH_AGENT_IDS);
+  }
+
+  function readLivePermissionContext(agent: string, sessionId: string | null): BrainPermissionContext {
+    const fromGlobal =
+      typeof globalThis.__kitsunePermissionContext === 'function'
+        ? globalThis.__kitsunePermissionContext(agent, sessionId)
+        : null;
+    const fromHost = host?.getPermissionContext?.(agent, sessionId) ?? null;
+    const fromOpt = options.getPermissionContext?.(agent, sessionId) ?? null;
+    const merged: BrainPermissionContext = {
+      ...(fromGlobal || {}),
+      ...(fromHost || {}),
+      ...(fromOpt || {}),
+    };
+    const sessionKey = sessionId ? `${agent}:${sessionId}` : null;
+    if (sessionKey && merged.agentMode == null) {
+      const override = host?.agentModeOverrides?.get(sessionKey);
+      if (typeof override === 'string' && override.trim()) {
+        merged.agentMode = override.trim();
+      }
+    }
+    return merged;
+  }
+
+  function computeLiveBrainTier(
+    parentSessionKey: string,
+    extraCap?: PermissionTier | null,
+  ): PermissionTier {
+    const parsed = splitSessionKey(parentSessionKey);
+    if (!parsed) return 'ask';
+    const ctx = readLivePermissionContext(parsed.agent, parsed.sessionId);
+    const cliCfg = getCliConfig(parsed.agent);
+    const cap = minPermissionTier(
+      cliCfg.permissionCap ?? 'full-access',
+      extraCap ?? 'full-access',
+    );
+    return inferBrainPermissionTier({
+      agent: parsed.agent,
+      ...ctx,
+      permissionCap: cap,
+    });
+  }
+
+  function findWorkerBinding(agent: string, sessionIdOrKey: string | null | undefined): DispatchWorkerBinding | null {
+    const raw = typeof sessionIdOrKey === 'string' ? sessionIdOrKey.trim() : '';
+    if (!raw) return null;
+    const direct = workerByKey.get(raw);
+    if (direct) return direct;
+    if (agent) {
+      const keyed = workerByKey.get(`${agent}:${raw}`);
+      if (keyed) return keyed;
+    }
+    // Fallback check if bare sessionId was passed without agent prefix.
+    if (!raw.includes(':')) {
+      const suffix = `:${raw}`;
+      for (const [k, b] of workerByKey) {
+        if (k.endsWith(suffix)) return b;
+      }
+    }
+    return null;
+  }
+
+  function isDelegatedWorker(sessionKey: string | null | undefined): boolean {
+    const raw = typeof sessionKey === 'string' ? sessionKey.trim() : '';
+    if (!raw) return false;
+    if (workerByKey.has(raw)) return true;
+    if (!raw.includes(':')) {
+      const suffix = `:${raw}`;
+      for (const k of workerByKey.keys()) {
+        if (k.endsWith(suffix)) return true;
+      }
+    }
+    return false;
+  }
+
+  function getPermissionTierForWorker(
+    agent: string,
+    sessionIdOrKey: string | null | undefined,
+  ): PermissionTier | null {
+    const binding = findWorkerBinding(agent, sessionIdOrKey);
+    if (!binding) return null;
+    const cliCfg = getCliConfig(binding.parentAgent);
+    const targetCfg = cliCfg.targets.find((t) => t.id === binding.targetId);
+    const liveTier = computeLiveBrainTier(binding.parentSessionKey, targetCfg?.permissionCap);
+    binding.inheritedTier = liveTier;
+    return liveTier;
+  }
+
+  function getDriverPolicyForWorker(
+    agent: string,
+    sessionIdOrKey: string | null | undefined,
+  ): DriverPermissionPolicy | null {
+    const tier = getPermissionTierForWorker(agent, sessionIdOrKey);
+    if (!tier) return null;
+    return mapTierToDriverPolicy(agent, tier);
+  }
+
+  function getVibeModeForWorker(sessionIdOrKey: string | null | undefined): string | null {
+    const policy = getDriverPolicyForWorker('vibe', sessionIdOrKey);
+    return policy?.mode ?? null;
+  }
+
+  async function detectInstalledRunnableAgents(): Promise<DispatchAgentOption[]> {
+    const runnableSet = getRunnableAgentIds();
+    const byId = new Map<string, { installed: boolean; label: string; capabilitiesKnown: boolean }>();
+
+    for (const card of host?.agentCards || host?.agents || []) {
+      if (!card || card.hidden || card.id === 'gui') continue;
+      byId.set(card.id, {
+        installed: Boolean(card.installed),
+        label: card.label?.trim() || getAgentDisplayLabel(card.id, host),
+        capabilitiesKnown: card.capabilities !== undefined ? card.capabilities != null : true,
+      });
+    }
+
+    const hasInstalledFromCards = [...byId.entries()].some(
+      ([id, v]) => v.installed && runnableSet.has(id),
+    );
+
+    if (typeof host?.cliRows === 'function') {
+      const now = Date.now();
+      let rows: Array<{ id: string; label?: string; installed?: boolean }> | null = null;
+      if (cachedCliRows && now < cachedCliRows.expiresAt) {
+        rows = cachedCliRows.rows;
+      } else {
+        const kickCliRows = () => {
+          if (cliRowsInflight) return cliRowsInflight;
+          const p = Promise.resolve()
+            .then(() => host.cliRows!(false))
+            .then((res) => {
+              const list = Array.isArray(res) ? res : [];
+              cachedCliRows = { rows: list, expiresAt: Date.now() + CLI_ROWS_CACHE_TTL_MS };
+              return list;
+            })
+            .catch(() => [])
+            .finally(() => {
+              if (cliRowsInflight === p) cliRowsInflight = null;
+            });
+          cliRowsInflight = p;
+          return p;
+        };
+
+        if (hasInstalledFromCards) {
+          const bg = setTimeout(() => {
+            if (!disposed) void kickCliRows();
+          }, 50);
+          bg.unref?.();
+        } else {
+          const p = kickCliRows();
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            rows = await Promise.race([
+              p,
+              new Promise<null>((resolve) => {
+                timer = setTimeout(() => resolve(null), 2500);
+                timer.unref?.();
+              }),
+            ]);
+          } catch {
+            rows = null;
+          } finally {
+            if (timer) clearTimeout(timer);
+          }
+        }
+      }
+
+      for (const row of rows || []) {
+        if (!row?.id || row.id === 'gui') continue;
+        const prev = byId.get(row.id);
+        byId.set(row.id, {
+          installed: Boolean(row.installed ?? prev?.installed),
+          label: row.label?.trim() || prev?.label || getAgentDisplayLabel(row.id, host),
+          capabilitiesKnown: prev?.capabilitiesKnown ?? true,
+        });
+      }
+    }
+
+    // Preserve a predictable preferred ordering (RUNNABLE_DISPATCH_AGENT_IDS first, then any extra runnable).
+    const orderedIds: string[] = [];
+    for (const id of RUNNABLE_DISPATCH_AGENT_IDS) {
+      if (runnableSet.has(id)) orderedIds.push(id);
+    }
+    for (const id of runnableSet) {
+      if (!orderedIds.includes(id)) orderedIds.push(id);
+    }
+
+    const out: DispatchAgentOption[] = [];
+    for (const id of orderedIds) {
+      const entry = byId.get(id);
+      if (!entry || !entry.installed || !entry.capabilitiesKnown) continue;
+      let signedIn = false;
+      try {
+        const pool = host?.accountPool?.(id);
+        signedIn = Array.isArray(pool) && pool.length > 0;
+      } catch {
+        signedIn = false;
+      }
+      const ctx = readLivePermissionContext(id, null);
+      const currentPermissionTier = inferBrainPermissionTier({ agent: id, ...ctx });
+      out.push({
+        id,
+        label: entry.label || getAgentDisplayLabel(id, host),
+        installed: true,
+        signedIn,
+        runnable: true,
+        currentPermissionTier,
+      });
+    }
+    return out;
+  }
+
+  function listWorkers(parentSessionKey?: string): DispatchWorkerBinding[] {
+    const filterKey = typeof parentSessionKey === 'string' && parentSessionKey.trim() ? parentSessionKey.trim() : null;
+    const out: DispatchWorkerBinding[] = [];
+    for (const b of workerByKey.values()) {
+      if (filterKey && b.parentSessionKey !== filterKey) continue;
+      out.push({ ...b });
+    }
+    return out.sort((a, b) => b.lastUsedAt - a.lastUsedAt);
+  }
+
+  async function getState(): Promise<DispatchStateResponse> {
+    const config = loadConfig();
+    const agents = await detectInstalledRunnableAgents();
+    const installedSet = new Set(agents.map((a) => a.id));
+
+    const uninstalledRefSet = new Set<string>();
+    for (const [brainId, cliCfg] of Object.entries(config.byAgent)) {
+      if ((cliCfg.enabled || cliCfg.targets.length > 0) && !installedSet.has(brainId)) {
+        uninstalledRefSet.add(brainId);
+      }
+      for (const t of cliCfg.targets) {
+        if (t.agent && !installedSet.has(t.agent)) {
+          uninstalledRefSet.add(t.agent);
+        }
+      }
+    }
+
+    let enabledCount = 0;
+    for (const a of agents) {
+      if (config.byAgent[a.id]?.enabled) enabledCount += 1;
+    }
+
+    return {
+      ok: true,
+      config,
+      agents,
+      uninstalledReferenced: [...uninstalledRefSet].sort(),
+      workers: listWorkers(),
+      enabledCount,
+    };
+  }
+
+  async function saveConfig(body: unknown): Promise<DispatchStateResponse> {
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      throw new AgentDispatchHttpError(400, 'Request body must be a JSON object');
+    }
+    const raw = body as Record<string, unknown>;
+    const current = loadConfig();
+    const nextByAgent: Record<string, CliDispatchConfig> = { ...current.byAgent };
+
+    if (typeof raw.agent === 'string' && raw.agent.trim()) {
+      const agentId = sanitizeIdToken(raw.agent, 48).toLowerCase();
+      if (!agentId || /[/\\]/.test(agentId)) {
+        throw new AgentDispatchHttpError(400, 'Invalid agent id');
+      }
+      if (!raw.config || typeof raw.config !== 'object' || Array.isArray(raw.config)) {
+        throw new AgentDispatchHttpError(400, 'config object is required when saving by agent');
+      }
+      nextByAgent[agentId] = sanitizeCliDispatchConfig(raw.config);
+    } else if (raw.byAgent && typeof raw.byAgent === 'object' && !Array.isArray(raw.byAgent)) {
+      const sanitizedFile = sanitizeAgentDispatchConfigFile({ version: 1, byAgent: raw.byAgent });
+      for (const [k, v] of Object.entries(sanitizedFile.byAgent)) {
+        nextByAgent[k] = v;
+      }
+    } else {
+      throw new AgentDispatchHttpError(400, 'Expected { agent, config } or { byAgent }');
+    }
+
+    saveConfigFile({ version: 1, byAgent: nextByAgent });
+    return getState();
+  }
+
+  function runAtomCatalogSerialized<T>(fn: () => Promise<T>): Promise<T> {
+    const next = atomCatalogChain.then(fn, fn);
+    atomCatalogChain = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  }
+
+  async function getModelsCatalog(agentRaw: string, refresh = false): Promise<DispatchCatalogResponse> {
+    const cleanAgent = sanitizeIdToken(agentRaw, 48).toLowerCase();
+    if (!cleanAgent || /[/\\]/.test(cleanAgent)) {
+      throw new AgentDispatchHttpError(400, 'agent query parameter is required');
+    }
+
+    const now = Date.now();
+    if (!refresh) {
+      const cached = catalogCache.get(cleanAgent);
+      if (cached && now < cached.expiresAt) {
+        return cached.payload;
+      }
+      const existingRefresh = catalogInflight.get(`${cleanAgent}:1`);
+      if (existingRefresh) return existingRefresh;
+    }
+
+    const inflightKey = `${cleanAgent}:${refresh ? '1' : '0'}`;
+    const existingInflight = catalogInflight.get(inflightKey);
+    if (existingInflight) return existingInflight;
+
+    const task = (async (): Promise<DispatchCatalogResponse> => {
+      const tryAtomRefresh = async (doRefresh: boolean): Promise<unknown> => {
+        if (typeof options.atomRunner?.call !== 'function') return null;
+        return runAtomCatalogSerialized(async () => {
+          try {
+            const res = await options.atomRunner!.call!({
+              atom: 'getCatalog',
+              args: { agent: cleanAgent, refresh: doRefresh },
+              timeoutMs: doRefresh ? ATOM_CATALOG_REFRESH_TIMEOUT_MS : ATOM_CATALOG_LAZY_TIMEOUT_MS,
+            });
+            if (res?.ok && Array.isArray(res.frames)) {
+              const catFrame = res.frames.find((f) => f && f.type === 'catalog');
+              if (catFrame) return catFrame;
+            }
+          } catch (err) {
+            log(`atom getCatalog(${cleanAgent}) failed: ${err instanceof Error ? err.message : String(err)}`);
+          }
+          return null;
+        });
+      };
+
+      const callHostGetCatalogWithTimeout = async (): Promise<unknown> => {
+        if (typeof host?.getCatalog !== 'function') return null;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          return await Promise.race([
+            host.getCatalog(cleanAgent),
+            new Promise<null>((resolve) => {
+              timer = setTimeout(() => resolve(null), CATALOG_HOST_TIMEOUT_MS);
+              timer.unref?.();
+            }),
+          ]);
+        } catch {
+          return null;
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+      };
+
+      let rawCatalog: unknown = null;
+      if (refresh) {
+        rawCatalog = await tryAtomRefresh(true);
+        if (!rawCatalog && typeof host?.refreshCatalog === 'function') {
+          try {
+            rawCatalog = await host.refreshCatalog(cleanAgent);
+          } catch {
+            rawCatalog = null;
+          }
+        }
+      }
+
+      let catalog = rawCatalog ? normalizeDispatchCatalog(cleanAgent, rawCatalog) : null;
+
+      if (!catalog || catalog.models.length === 0) {
+        const hostRaw = await callHostGetCatalogWithTimeout();
+        if (hostRaw) {
+          const norm = normalizeDispatchCatalog(cleanAgent, hostRaw);
+          if (!catalog || norm.models.length >= catalog.models.length) {
+            catalog = norm;
+          }
+        }
+      }
+
+      if (!refresh && (!catalog || catalog.models.length === 0) && LAZY_CATALOG_AGENTS.has(cleanAgent)) {
+        const lazyRaw = await tryAtomRefresh(false);
+        if (lazyRaw) {
+          const norm = normalizeDispatchCatalog(cleanAgent, lazyRaw);
+          if (norm.models.length > 0) catalog = norm;
+        } else if (typeof host?.refreshCatalog === 'function') {
+          try {
+            const refreshed = await host.refreshCatalog(cleanAgent);
+            const norm = normalizeDispatchCatalog(cleanAgent, refreshed);
+            if (norm.models.length > 0) catalog = norm;
+          } catch {
+            // ignore
+          }
+        }
+      }
+
+      const result: DispatchCatalogResponse = catalog ?? {
+        ok: true,
+        agent: cleanAgent,
+        models: [],
+        defaultModel: null,
+        effortByModel: {},
+        defaultEffort: null,
+      };
+
+      if (result.models.length > 0) {
+        catalogCache.set(cleanAgent, {
+          payload: result,
+          expiresAt: Date.now() + CATALOG_CACHE_TTL_MS,
+        });
+      }
+      return result;
+    })();
+
+    catalogInflight.set(inflightKey, task);
+    try {
+      return await task;
+    } finally {
+      if (catalogInflight.get(inflightKey) === task) {
+        catalogInflight.delete(inflightKey);
+      }
+    }
+  }
+
+  async function resetWorker(body: unknown): Promise<DispatchResetWorkerResponse> {
+    const raw = (body && typeof body === 'object' && !Array.isArray(body) ? body : {}) as Record<
+      string,
+      unknown
+    >;
+    const workerSessionKey =
+      typeof raw.workerSessionKey === 'string' && raw.workerSessionKey.trim()
+        ? raw.workerSessionKey.trim()
+        : null;
+    const parentSessionKey =
+      typeof raw.parentSessionKey === 'string' && raw.parentSessionKey.trim()
+        ? raw.parentSessionKey.trim()
+        : null;
+    const targetId =
+      typeof raw.targetId === 'string' && raw.targetId.trim() ? raw.targetId.trim() : null;
+
+    if (!workerSessionKey && !parentSessionKey && !targetId) {
+      // Explicit safety: require at least one filter when calling HTTP reset-worker.
+      throw new AgentDispatchHttpError(
+        400,
+        'Provide workerSessionKey, parentSessionKey, or targetId to reset',
+      );
+    }
+
+    const toRemove: DispatchWorkerBinding[] = [];
+    for (const binding of workerByKey.values()) {
+      if (workerSessionKey && binding.workerSessionKey !== workerSessionKey) continue;
+      if (parentSessionKey && binding.parentSessionKey !== parentSessionKey) continue;
+      if (
+        targetId &&
+        binding.targetId !== targetId &&
+        binding.targetAlias.toLowerCase() !== targetId.toLowerCase()
+      ) {
+        continue;
+      }
+      toRemove.push(binding);
+    }
+
+    for (const b of toRemove) {
+      if (b.status === 'running') {
+        try {
+          host?.stopSession?.(b.workerSessionKey);
+        } catch {
+          // ignore
+        }
+      }
+      workerByKey.delete(b.workerSessionKey);
+      const idxKey = slotIndexKey(b.parentSessionKey, b.slotKey);
+      if (slotToWorkerKey.get(idxKey) === b.workerSessionKey) {
+        slotToWorkerKey.delete(idxKey);
+      }
+    }
+
+    if (toRemove.length > 0) {
+      persistWorkersToDisk();
+    }
+
+    return {
+      ok: true,
+      removed: toRemove.length,
+      workers: listWorkers(parentSessionKey ?? undefined),
+    };
+  }
+
+  // --------------------------------------------------------------------------
+  // Runtime Bridge: MCP Tools, Policy Prompt & Worker Execution
+  // --------------------------------------------------------------------------
+
+  function getActiveTargetsForBrain(sessionKey: string | null | undefined): {
+    parentAgent: string;
+    cliCfg: CliDispatchConfig;
+    activeTargets: DispatchTargetConfig[];
+  } | null {
+    const parsed = splitSessionKey(sessionKey);
+    if (!parsed) return null;
+    if (isDelegatedWorker(sessionKey)) return null;
+    const cliCfg = getCliConfig(parsed.agent);
+    if (!cliCfg.enabled) return null;
+    const runnable = getRunnableAgentIds();
+    const activeTargets = cliCfg.targets.filter((t) => t.enabled && runnable.has(t.agent));
+    if (activeTargets.length === 0) return null;
+    return { parentAgent: parsed.agent, cliCfg, activeTargets };
+  }
+
+  function getPolicyPrompt(
+    agent: string,
+    sessionKey: string | null | undefined,
+    isFirstTurn: boolean,
+  ): string {
+    if (!sessionKey || isDelegatedWorker(sessionKey)) return '';
+    // Claude keeps identical systemPrompt across turns for prompt-cache stability;
+    // Codex caches developerInstructions on thread/start; ACP & other drivers prepend
+    // into W.prompt ONLY on the first native turn so turns 2..N never bust KV cache.
+    if (agent !== 'claude' && !isFirstTurn) return '';
+    const active = getActiveTargetsForBrain(sessionKey);
+    if (!active) return '';
+    return buildDispatchPolicyPrompt(active.activeTargets);
+  }
+
+  function getTools(sessionKey: string | null | undefined): DispatchMcpToolDefinition[] {
+    const active = getActiveTargetsForBrain(sessionKey);
+    if (!active) return [];
+
+    const targetList = active.activeTargets
+      .map(
+        (t) =>
+          `${t.alias} (agent=${t.agent}, model=${t.model || 'default'}${t.effort ? `, effort=${t.effort}` : ''}${t.roleNote ? `, role=${t.roleNote}` : ''})`,
+      )
+      .join('; ');
+
+    return [
+      {
+        name: DISPATCH_TOOL_NAME,
+        description: `Delegate a concrete task on-demand to a configured local worker agent, inheriting your current permission tier and reusing the worker's cached session by default. Configured targets: ${targetList}.`,
+        inputSchema: {
+          type: 'object',
+          properties: {
+            target: {
+              type: 'string',
+              description:
+                'Configured target alias, id, or agent name (optional when only one target is enabled).',
+            },
+            task: {
+              type: 'string',
+              description:
+                'Self-contained execution brief: goal, exact file paths, constraints, and verification steps.',
+            },
+            context: {
+              type: 'string',
+              description: 'Optional concise plan/decision summary so the worker avoids redundant exploration.',
+            },
+            workdir: {
+              type: 'string',
+              description: 'Optional working directory override (defaults to current session workdir).',
+            },
+            fresh: {
+              type: 'boolean',
+              description: 'Set true only when you explicitly want a brand-new worker session instead of reusing the cached session (default: false).',
+            },
+            timeoutSec: {
+              type: 'number',
+              description: 'Optional wait timeout in seconds before returning async running status.',
+            },
+          },
+          required: ['task'],
+        },
+      },
+      {
+        name: RESET_WORKER_TOOL_NAME,
+        description:
+          'Reset the cached worker session for a configured dispatch target (or all targets in this conversation) so the next dispatch starts fresh.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            target: {
+              type: 'string',
+              description: 'Optional target alias or id to reset; omit to reset all cached workers for this session.',
+            },
+          },
+        },
+      },
+    ];
+  }
+
+  function handlesTool(toolName: string | null | undefined): boolean {
+    return toolName === DISPATCH_TOOL_NAME || toolName === RESET_WORKER_TOOL_NAME;
+  }
+
+  function isLongTool(toolName: string | null | undefined): boolean {
+    return toolName === DISPATCH_TOOL_NAME;
+  }
+
+  function resolveTarget(
+    activeTargets: DispatchTargetConfig[],
+    requested?: string | null,
+  ): DispatchTargetConfig | null {
+    const q = typeof requested === 'string' ? requested.trim() : '';
+    if (!q) {
+      return activeTargets.length === 1 ? activeTargets[0] : activeTargets[0] ?? null;
+    }
+    const low = q.toLowerCase();
+    return (
+      activeTargets.find((t) => t.id === q || t.alias.toLowerCase() === low) ||
+      activeTargets.find((t) => t.agent.toLowerCase() === low) ||
+      null
+    );
+  }
+
+  async function resolveWorkdirForParent(
+    parentSessionKey: string,
+    explicitWorkdir?: string,
+  ): Promise<string> {
+    if (typeof explicitWorkdir === 'string' && explicitWorkdir.trim()) {
+      return explicitWorkdir.trim();
+    }
+    try {
+      const asyncWd = await host?.workdirForSession?.(parentSessionKey);
+      if (typeof asyncWd === 'string' && asyncWd.trim()) return asyncWd.trim();
+    } catch {
+      // ignore
+    }
+    try {
+      const syncWd = host?.syncWorkdirForSession?.(parentSessionKey);
+      if (typeof syncWd === 'string' && syncWd.trim()) return syncWd.trim();
+    } catch {
+      // ignore
+    }
+    return host?.workdir || process.cwd();
+  }
+
+  async function executeDispatchAgent(
+    rawArgs: Record<string, unknown>,
+    parentSessionKey: string,
+    signal?: AbortSignal | null,
+  ): Promise<{ ok: boolean; message: string }> {
+    const active = getActiveTargetsForBrain(parentSessionKey);
+    if (!active) {
+      return {
+        ok: false,
+        message: 'Agent dispatch is disabled or has no enabled targets for this CLI.',
+      };
+    }
+    if (typeof host?.prompt !== 'function') {
+      return {
+        ok: false,
+        message: 'Host prompt runner is unavailable.',
+      };
+    }
+
+    const task = typeof rawArgs.task === 'string' ? rawArgs.task.trim() : '';
+    if (!task) {
+      return { ok: false, message: 'dispatch_agent requires a non-empty `task` string.' };
+    }
+
+    const requestedTarget = typeof rawArgs.target === 'string' ? rawArgs.target.trim() : '';
+    const target = resolveTarget(active.activeTargets, requestedTarget || null);
+    if (!target) {
+      const available = active.activeTargets.map((t) => t.alias).join(', ');
+      return {
+        ok: false,
+        message: `Unknown dispatch target "${requestedTarget}". Available targets: ${available}.`,
+      };
+    }
+
+    // Verify target CLI is installed when host reports agent cards.
+    const cards = host.agentCards || host.agents || [];
+    if (cards.length > 0) {
+      const card = cards.find((c) => c?.id === target.agent);
+      if (card && card.installed === false) {
+        return {
+          ok: false,
+          message: `Dispatch target "${target.alias}" references uninstalled CLI "${target.agent}".`,
+        };
+      }
+    }
+
+    const contextText = typeof rawArgs.context === 'string' ? rawArgs.context.trim() : '';
+    const explicitWorkdir = typeof rawArgs.workdir === 'string' ? rawArgs.workdir.trim() : undefined;
+    const fresh = rawArgs.fresh === true;
+    const minWaitMs =
+      typeof options.minWaitTimeoutMs === 'number' && Number.isFinite(options.minWaitTimeoutMs) && options.minWaitTimeoutMs > 0
+        ? options.minWaitTimeoutMs
+        : MIN_DISPATCH_TIMEOUT_SEC * 1000;
+    const rawTimeoutSec =
+      rawArgs.timeoutSec !== undefined ? Number(rawArgs.timeoutSec) : clampTimeoutSec(active.cliCfg.timeoutSec);
+    const timeoutMs = Number.isFinite(rawTimeoutSec) && rawTimeoutSec > 0
+      ? Math.max(minWaitMs, Math.min(MAX_DISPATCH_TIMEOUT_SEC * 1000, Math.floor(rawTimeoutSec * 1000)))
+      : clampTimeoutSec(active.cliCfg.timeoutSec) * 1000;
+
+    // Live brain permission tier evaluation (re-evaluated on EVERY dispatch turn!).
+    const inheritedTier = computeLiveBrainTier(parentSessionKey, target.permissionCap);
+    const policy = mapTierToDriverPolicy(target.agent, inheritedTier);
+
+    const slotKey = target.id;
+    const idxKey = slotIndexKey(parentSessionKey, slotKey);
+    const prevKey = slotToWorkerKey.get(idxKey);
+    const prevBinding = prevKey ? workerByKey.get(prevKey) ?? null : null;
+
+    if (prevBinding && prevBinding.status === 'running' && !fresh) {
+      return {
+        ok: false,
+        message: JSON.stringify({
+          status: 'busy',
+          workerSessionKey: prevBinding.workerSessionKey,
+          target: target.alias,
+          message:
+            'This worker session is already executing a turn. Wait for it to finish or pass fresh: true for an independent session.',
+        }),
+      };
+    }
+
+    const canReuse =
+      active.cliCfg.reuseSession &&
+      !fresh &&
+      prevBinding !== null &&
+      prevBinding.workerAgent === target.agent &&
+      prevBinding.workerModel === (target.model ?? null);
+
+    let binding: DispatchWorkerBinding;
+    let presetSessionId: string | undefined;
+    const now = Date.now();
+
+    if (canReuse && prevBinding) {
+      binding = prevBinding;
+      binding.inheritedTier = inheritedTier;
+      binding.lastUsedAt = now;
+      binding.status = 'running';
+    } else {
+      const workerSessionId = crypto.randomUUID();
+      const workerSessionKey = `${target.agent}:${workerSessionId}`;
+      presetSessionId = workerSessionId;
+      binding = {
+        parentSessionKey,
+        parentAgent: active.parentAgent,
+        slotKey,
+        targetId: target.id,
+        targetAlias: target.alias,
+        workerSessionKey,
+        workerAgent: target.agent,
+        workerModel: target.model ?? null,
+        inheritedTier,
+        turns: 0,
+        createdAt: now,
+        lastUsedAt: now,
+        status: 'running',
+      };
+      // Register BEFORE host.prompt so anti-recursion and permission hooks see it immediately!
+      workerByKey.set(workerSessionKey, binding);
+      slotToWorkerKey.set(idxKey, workerSessionKey);
+      try {
+        options.suppressTitle?.(workerSessionKey);
+      } catch {
+        // ignore
+      }
+    }
+    persistWorkersToDisk();
+
+    const workerSessionKey = binding.workerSessionKey;
+    const workdir = await resolveWorkdirForParent(parentSessionKey, explicitWorkdir);
+
+    const promptSections: string[] = [];
+    if (policy.promptConstraint) {
+      promptSections.push(policy.promptConstraint);
+    }
+    if (contextText) {
+      promptSections.push(`## Context\n${contextText}`);
+    }
+    promptSections.push(task);
+    const fullPrompt = promptSections.join('\n\n');
+
+    const startedAt = Date.now();
+    let taskId: string | null = null;
+    let settled = false;
+    let settledFailure: unknown = null;
+    let timedOut = false;
+    let aborted = false;
+    let waitingForApproval = false;
+    let resolveWait!: () => void;
+    const waitPromise = new Promise<void>((r) => {
+      resolveWait = r;
+    });
+
+    const finishWait = () => {
+      if (settled) return;
+      settled = true;
+      resolveWait();
+    };
+
+    const getLiveSnap = (): DispatchTurnSnapshotLike | null => {
+      const live = host.snapshotFor?.(workerSessionKey)?.snapshot;
+      if (live && (!taskId || !live.taskId || live.taskId === taskId)) return live;
+      const last = host.lastSettledByKey?.get(workerSessionKey);
+      if (last && (!taskId || !last.taskId || last.taskId === taskId)) return last;
+      return live ?? last ?? null;
+    };
+
+    const inspectSnapshot = () => {
+      if (settled) return;
+      const snap = getLiveSnap();
+      if (!snap) return;
+      waitingForApproval = Array.isArray(snap.interactions) && snap.interactions.length > 0;
+      // Only treat snapshot phase done/idle as settled once we have a matching taskId.
+      if (taskId && snap.taskId === taskId && (snap.phase === 'done' || snap.phase === 'idle')) {
+        finishWait();
+      }
+    };
+
+    const unsubSession = host.onSession?.((key) => {
+      if (key === workerSessionKey) inspectSnapshot();
+    });
+    const unsubSettled = host.onTurnSettled?.((key, tid, failure) => {
+      if (key === workerSessionKey && (!taskId || !tid || tid === taskId)) {
+        if (failure) settledFailure = failure;
+        finishWait();
+      }
+    });
+
+    const onAbort = () => {
+      aborted = true;
+      try {
+        host.stopSession?.(workerSessionKey);
+      } catch {
+        // ignore
+      }
+      finishWait();
+    };
+    if (signal?.aborted) {
+      aborted = true;
+    } else if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+
+    const timeoutHandle = setTimeout(() => {
+      timedOut = true;
+      finishWait();
+    }, timeoutMs);
+    timeoutHandle.unref?.();
+
+    const pollHandle = setInterval(inspectSnapshot, 500);
+    pollHandle.unref?.();
+
+    const cleanupWaiters = () => {
+      clearTimeout(timeoutHandle);
+      clearInterval(pollHandle);
+      if (signal) {
+        try {
+          signal.removeEventListener('abort', onAbort);
+        } catch {
+          // ignore
+        }
+      }
+      try {
+        if (typeof unsubSession === 'function') unsubSession();
+      } catch {
+        // ignore
+      }
+      try {
+        if (typeof unsubSettled === 'function') unsubSettled();
+      } catch {
+        // ignore
+      }
+    };
+
+    try {
+      if (aborted) {
+        binding.status = 'idle';
+        persistWorkersToDisk();
+        return {
+          ok: false,
+          message: JSON.stringify({ status: 'aborted', workerSessionKey }),
+        };
+      }
+
+      const promptReq: Record<string, unknown> = {
+        origin: 'agent',
+        clientRef: `dispatch:${target.id}`,
+        prompt: fullPrompt,
+        agent: target.agent,
+        workdir,
+        noQueue: true,
+        naming: { title: `⚡ ${target.alias || target.agent}` },
+      };
+      if (canReuse) {
+        promptReq.sessionKey = workerSessionKey;
+      }
+      if (target.model) promptReq.model = target.model;
+      if (target.effort) promptReq.effort = target.effort;
+      if (target.agent === 'vibe' && policy.mode) {
+        promptReq.agentMode = policy.mode;
+      }
+
+      const receipt = await host.prompt(
+        promptReq,
+        presetSessionId ? { presetSessionId } : undefined,
+      );
+
+      if (!receipt || receipt.busy) {
+        binding.status = 'idle';
+        persistWorkersToDisk();
+        return {
+          ok: false,
+          message: JSON.stringify({
+            status: 'busy',
+            workerSessionKey,
+            error: `Worker agent "${target.agent}" is busy.`,
+          }),
+        };
+      }
+
+      taskId = receipt.taskId ?? null;
+      if (taskId) {
+        const msgId = `dp-${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
+        const fromTitle = host.titleOverrides?.get(parentSessionKey) || parentSessionKey;
+        const originPayload = {
+          kind: 'session',
+          fromKey: parentSessionKey,
+          fromTitle,
+          msgId,
+          initiator: 'agent',
+          authorRole: 'agent',
+        };
+        try {
+          if (typeof host.noteTurnOrigin === 'function') {
+            host.noteTurnOrigin(workerSessionKey, taskId, originPayload);
+          } else if (typeof host.noteOrigin === 'function') {
+            host.noteOrigin(workerSessionKey, taskId, originPayload);
+          }
+        } catch {
+          // ignore origin annotation error
+        }
+      }
+
+      inspectSnapshot();
+      await waitPromise;
+
+      if (aborted) {
+        binding.status = 'idle';
+        binding.lastUsedAt = Date.now();
+        persistWorkersToDisk();
+        return {
+          ok: false,
+          message: JSON.stringify({
+            status: 'aborted',
+            workerSessionKey,
+            target: target.alias,
+            agent: target.agent,
+          }),
+        };
+      }
+
+      if (timedOut) {
+        // Hybrid async fallback: do NOT kill the worker; adopt via reportsBack if available.
+        if (taskId) {
+          try {
+            await host.messaging?.()?.adoptSpawned?.({
+              fromKey: parentSessionKey,
+              toKey: workerSessionKey,
+              taskId,
+              text: task,
+              via: DISPATCH_TOOL_NAME,
+            });
+          } catch {
+            // best-effort adoption
+          }
+        }
+        // Attach a background watcher to flip status back to idle/error once the worker settles.
+        const settledTaskId = taskId;
+        const bgUnsub = host.onTurnSettled?.((key, tid, failure) => {
+          if (key === workerSessionKey && (!settledTaskId || !tid || tid === settledTaskId)) {
+            binding.turns += 1;
+            binding.status = failure ? 'error' : 'idle';
+            binding.lastUsedAt = Date.now();
+            persistWorkersToDisk();
+            if (typeof bgUnsub === 'function') {
+              backgroundUnsubs.delete(bgUnsub);
+              try {
+                bgUnsub();
+              } catch {
+                // ignore
+              }
+            }
+          }
+        });
+        if (typeof bgUnsub === 'function') backgroundUnsubs.add(bgUnsub);
+
+        return {
+          ok: true,
+          message: JSON.stringify({
+            status: waitingForApproval ? 'waiting_for_approval' : 'running',
+            workerSessionKey,
+            target: target.alias,
+            agent: target.agent,
+            model: target.model,
+            inheritedTier,
+            reused: canReuse,
+            elapsedMs: Date.now() - startedAt,
+            hint: waitingForApproval
+              ? 'Worker is waiting for interactive user approval in Kitsune UI and was not killed.'
+              : 'Worker is still running in the background and was not killed. Wait for its async report-back or inspect the worker session.',
+          }),
+        };
+      }
+
+      // Settled within timeout: collect reply, changed files, and usage.
+      let finalSnap = getLiveSnap();
+      if (!finalSnap && typeof host.getHistory === 'function') {
+        try {
+          const hist = await host.getHistory(workerSessionKey);
+          if (Array.isArray(hist) && hist.length > 0) {
+            finalSnap = hist[hist.length - 1] ?? null;
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      const rawError = finalSnap?.error
+        ? String(finalSnap.error)
+        : settledFailure
+          ? settledFailure instanceof Error
+            ? settledFailure.message
+            : String(settledFailure)
+          : null;
+      const rawReply = String(finalSnap?.text ?? '').trim();
+      const reply =
+        rawReply.length > MAX_REPLY_CHARS
+          ? `${rawReply.slice(0, MAX_REPLY_CHARS)}\n\n[truncated ${rawReply.length - MAX_REPLY_CHARS} chars; full output in session ${workerSessionKey}]`
+          : rawReply;
+      const changedFiles = extractChangedFilesFromToolCalls(finalSnap?.toolCalls);
+      const usage = summarizeUsage(finalSnap?.usage);
+
+      binding.turns += 1;
+      binding.lastUsedAt = Date.now();
+      binding.status = rawError ? 'error' : 'idle';
+      persistWorkersToDisk();
+
+      return {
+        ok: !rawError,
+        message: JSON.stringify({
+          status: rawError ? 'error' : 'completed',
+          workerSessionKey,
+          target: target.alias,
+          agent: target.agent,
+          model: target.model,
+          inheritedTier,
+          reused: canReuse,
+          turns: binding.turns,
+          durationMs: Date.now() - startedAt,
+          changedFiles,
+          ...(usage ? { usage } : {}),
+          reply,
+          ...(rawError ? { error: rawError } : {}),
+        }),
+      };
+    } catch (err) {
+      binding.status = 'error';
+      binding.lastUsedAt = Date.now();
+      persistWorkersToDisk();
+      const msg = err instanceof Error ? err.message : String(err);
+      return {
+        ok: false,
+        message: JSON.stringify({
+          status: 'error',
+          workerSessionKey,
+          target: target.alias,
+          agent: target.agent,
+          error: msg,
+        }),
+      };
+    } finally {
+      cleanupWaiters();
+    }
+  }
+
+  async function callTool(
+    toolName: string,
+    args: unknown,
+    sessionKey: string | null | undefined,
+    signal?: AbortSignal | null,
+  ): Promise<{ ok: boolean; message: string }> {
+    const cleanKey = typeof sessionKey === 'string' ? sessionKey.trim() : '';
+    if (!cleanKey) {
+      return { ok: false, message: 'Missing caller session identity.' };
+    }
+    if (isDelegatedWorker(cleanKey)) {
+      return {
+        ok: false,
+        message:
+          'Delegated worker sessions cannot dispatch further sub-agents (recursion is strictly disabled).',
+      };
+    }
+
+    const argObj =
+      args && typeof args === 'object' && !Array.isArray(args)
+        ? (args as Record<string, unknown>)
+        : {};
+
+    if (toolName === RESET_WORKER_TOOL_NAME) {
+      const target = typeof argObj.target === 'string' && argObj.target.trim() ? argObj.target.trim() : undefined;
+      const res = await resetWorker({ parentSessionKey: cleanKey, ...(target ? { targetId: target } : {}) });
+      return {
+        ok: true,
+        message: JSON.stringify({
+          status: 'reset',
+          removed: res.removed,
+          remainingWorkers: res.workers.length,
+        }),
+      };
+    }
+
+    if (toolName === DISPATCH_TOOL_NAME) {
+      return executeDispatchAgent(argObj, cleanKey, signal);
+    }
+
+    return { ok: false, message: `Unknown dispatch tool: ${toolName}` };
+  }
+
+  // Load persisted worker bindings so anti-recursion and session reuse survive restarts.
+  loadWorkersFromDisk();
+
+  const runtimeBridge: AgentDispatchRuntimeBridge = {
+    isDelegatedWorker,
+    getPermissionTier: getPermissionTierForWorker,
+    getDriverPolicy: getDriverPolicyForWorker,
+    getVibeMode: getVibeModeForWorker,
+    getPolicyPrompt,
+    getTools,
+    handlesTool,
+    isLongTool,
+    callTool,
+  };
+
+  if (options.registerGlobalBridge !== false) {
+    globalThis.__kitsuneAgentDispatch = runtimeBridge;
+  }
+
+  function dispose(): void {
+    disposed = true;
+    catalogCache.clear();
+    catalogInflight.clear();
+    for (const unsub of backgroundUnsubs) {
+      try {
+        unsub();
+      } catch {
+        // ignore
+      }
+    }
+    backgroundUnsubs.clear();
+    if (options.registerGlobalBridge !== false && globalThis.__kitsuneAgentDispatch === runtimeBridge) {
+      delete globalThis.__kitsuneAgentDispatch;
+    }
+  }
+
+  return {
+    configFile,
+    workersFile,
+    runtimeBridge,
+    loadConfig,
+    getState,
+    saveConfig,
+    getModelsCatalog,
+    listWorkers,
+    resetWorker,
+    isDelegatedWorker,
+    getPermissionTier: getPermissionTierForWorker,
+    getDriverPolicy: getDriverPolicyForWorker,
+    getVibeMode: getVibeModeForWorker,
+    getPolicyPrompt,
+    getTools,
+    handlesTool,
+    isLongTool,
+    callTool,
+    dispose,
+  };
+}
+
+export type AgentDispatchService = ReturnType<typeof createAgentDispatchService>;
+
+// ============================================================================
+// HTTP Route Mounting (5 Plain-JSON Routes under /api/agent-dispatch/*)
+// ============================================================================
+
+async function readJsonBody<T = Record<string, unknown>>(c: AgentDispatchRouteContext): Promise<T> {
+  const raw = await c.req.text();
+  if (!raw || !raw.trim()) return {} as T;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    throw new AgentDispatchHttpError(400, 'Request body must be valid JSON');
+  }
+}
+
+export function mountAgentDispatch(ctx: AgentDispatchMountContext): {
+  service: AgentDispatchService;
+  dispose: () => void;
+} {
+  const service = createAgentDispatchService(ctx);
+  const { app } = ctx;
+
+  const wrap =
+    (handler: (c: AgentDispatchRouteContext) => Promise<unknown> | unknown) =>
+    async (c: AgentDispatchRouteContext) => {
+      try {
+        const payload = await handler(c);
+        return c.json(payload, 200);
+      } catch (err) {
+        if (err instanceof AgentDispatchHttpError) {
+          return c.json({ ok: false, error: err.message }, err.status);
+        }
+        const msg = err instanceof Error ? err.message : String(err);
+        ctx.log?.(`[agent-dispatch] route error: ${msg}`);
+        return c.json({ ok: false, error: msg }, 500);
+      }
+    };
+
+  // 1. GET /api/agent-dispatch/state
+  app.get('/api/agent-dispatch/state', wrap(() => service.getState()));
+
+  // 2. POST /api/agent-dispatch/config
+  app.post(
+    '/api/agent-dispatch/config',
+    wrap(async (c) => service.saveConfig(await readJsonBody(c))),
+  );
+
+  // 3. GET /api/agent-dispatch/models?agent=<id>&refresh=<0|1>
+  app.get(
+    '/api/agent-dispatch/models',
+    wrap((c) => {
+      const agent = c.req.query('agent') ?? '';
+      const refreshRaw = c.req.query('refresh') ?? '';
+      const refresh = refreshRaw === '1' || refreshRaw.toLowerCase() === 'true';
+      return service.getModelsCatalog(agent, refresh);
+    }),
+  );
+
+  // 4. GET /api/agent-dispatch/workers?parentSessionKey=<optional>
+  app.get(
+    '/api/agent-dispatch/workers',
+    wrap((c): DispatchWorkersResponse => ({
+      ok: true,
+      workers: service.listWorkers(c.req.query('parentSessionKey')),
+    })),
+  );
+
+  // 5. POST /api/agent-dispatch/reset-worker
+  app.post(
+    '/api/agent-dispatch/reset-worker',
+    wrap(async (c) => service.resetWorker(await readJsonBody(c))),
+  );
+
+  return {
+    service,
+    dispose: () => service.dispose(),
+  };
+}
