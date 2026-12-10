@@ -8,6 +8,7 @@ import {
   PERMISSION_TIER_RANK,
   createDefaultCliDispatchConfig,
   createEmptyAgentDispatchConfig,
+  formatDispatchModelLabel,
   type AgentDispatchConfigFile,
   type CliDispatchConfig,
   type DispatchAgentOption,
@@ -203,6 +204,7 @@ export interface AgentDispatchHostLike {
   agentModeOverrides?: Map<string, string>;
   titleOverrides?: Map<string, string>;
   userStoppedTurns?: Map<string, string>;
+  oneShotSessions?: Set<string>;
   workdirForSession?: (sessionKey: string) => Promise<string>;
   syncWorkdirForSession?: (sessionKey: string) => string;
   liveTaskId?: (sessionKey: string) => string | null;
@@ -300,6 +302,7 @@ export interface AgentDispatchRuntimeBridge {
     sessionKey: string | null | undefined,
     signal?: AbortSignal | null,
   ) => Promise<{ ok: boolean; message: string }>;
+  onSessionDeleted: (sessionKey: string | null | undefined) => void;
 }
 
 declare global {
@@ -872,16 +875,17 @@ export function buildDispatchPolicyPrompt(
     'Executors via `dispatch_agent` (reset: `reset_dispatched_worker`):',
   ];
   for (const t of active) {
-    const parts = [`alias="${t.alias}"`, `agent="${t.agent}"`, `model="${t.model || 'default'}"`];
+    const displayModel = formatDispatchModelLabel(t.model) || 'default';
+    const parts = [`alias="${t.alias}"`, `agent="${t.agent}"`, `model="${displayModel}"`];
     if (t.effort) parts.push(`effort="${t.effort}"`);
     const note = t.roleNote ? `: ${t.roleNote}` : '';
     lines.push(`- ${parts.join(' ')}${note}`);
   }
   lines.push(
     'Rules:',
-    '- Delegate concrete coding, refactoring, file edits, or testing via `dispatch_agent` (fan out independent tasks in parallel). Handle pure Q&A, quick reads, or 1-line edits directly.',
-    '- Async: `dispatch_agent` returns immediately. End your turn to wait; Kitsune wakes you automatically with `<dispatch-result>` when workers finish. Do NOT poll or sleep.',
-    '- Give a self-contained `task` (goal, paths, verification). Reuse cached sessions by default (`fresh: false`); use `fresh: true` only for unrelated work or parallel instances of the same target.',
+    '- Delegate coding/refactoring/edits/tests via `dispatch_agent` (fan out independent tasks in parallel). Handle Q&A, quick reads, or 1-line edits directly.',
+    '- Async: `dispatch_agent` returns immediately. End your turn; Kitsune wakes you with `<dispatch-result>` once all workers finish (or on error). Do NOT poll or sleep.',
+    '- Give a self-contained `task` (goal, paths, checks). Always reuse (`fresh: false`) in this chat; use `fresh: true` ONLY for parallel instances of the same target or when the user asks.',
     '- Workers inherit your permission tier and cannot dispatch sub-workers.',
   );
   const cleanCustom = sanitizeCustomPrompt(customPrompt);
@@ -1374,10 +1378,11 @@ function formatDispatchWakeupPrompt(
 ): string {
   const blocks: string[] = [];
   for (const r of reports) {
+    const displayModel = formatDispatchModelLabel(r.model);
     const attrs = [
       `target="${escapeXmlAttr(r.target)}"`,
       `agent="${escapeXmlAttr(r.agent)}"`,
-      ...(r.model ? [`model="${escapeXmlAttr(r.model)}"`] : []),
+      ...(displayModel ? [`model="${escapeXmlAttr(displayModel)}"`] : []),
       `workerSessionKey="${escapeXmlAttr(r.workerSessionKey)}"`,
       `status="${r.status}"`,
       `reused="${r.reused ? 'true' : 'false'}"`,
@@ -1481,6 +1486,8 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
   const sessionPolicySig = new Map<string, string>();
   // Active async delegated worker turns (keyed by actual workerSessionKey).
   const inflightDispatches = new Map<string, InflightDispatch>();
+  // Count of concurrent `dispatch_agent` launches still awaiting workdir/host.prompt per parentSessionKey.
+  const pendingLaunchCountByParent = new Map<string, number>();
   // Buffered worker completion reports awaiting parent idle wakeup (keyed by parentSessionKey).
   const pendingReportsByParent = new Map<string, PendingDispatchReport[]>();
   // Re-entrancy guard preventing concurrent parent wakeup prompts for the same parentSessionKey.
@@ -1990,13 +1997,13 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     }
 
     saveConfigFile({ version: 1, byAgent: nextByAgent });
-    // Prune idle workers whose target was deleted from its parent agent's config.
+    // Prune idle workers whose target was deleted OR whose parent brain disabled reuseSession.
     let evicted = 0;
     for (const b of [...workerByKey.values()]) {
       if (b.status === 'running') continue;
       const parentCfg = nextByAgent[b.parentAgent];
       const stillDefined = parentCfg?.targets.some((t) => t.id === b.targetId);
-      if (parentCfg && !stillDefined) {
+      if (parentCfg && (!stillDefined || !parentCfg.reuseSession)) {
         evictWorkerFromActiveList(b.workerSessionKey);
         evicted += 1;
       }
@@ -2201,8 +2208,10 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     }
 
     const removedKeys = new Set<string>();
+    const affectedParents = new Set<string>();
     for (const b of toRemove) {
       removedKeys.add(b.workerSessionKey);
+      affectedParents.add(b.parentSessionKey);
       const inflight = inflightDispatches.get(b.workerSessionKey);
       if (inflight) {
         inflight.cancelled = true;
@@ -2234,6 +2243,7 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
       inflight.settled = true;
       inflightDispatches.delete(wKey);
       removedKeys.add(wKey);
+      affectedParents.add(inflight.parentSessionKey);
       try {
         host?.stopSession?.(wKey);
       } catch {
@@ -2260,6 +2270,20 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
       persistWorkersToDisk();
     }
 
+    // Wait-All deadlock prevention: if resetting a running worker leaves a parent with
+    // buffered sibling reports and 0 remaining running/launching workers, wake immediately!
+    for (const pKey of affectedParents) {
+      const remainingQueue = pendingReportsByParent.get(pKey);
+      if (
+        remainingQueue &&
+        remainingQueue.length > 0 &&
+        countRunningWorkersForParent(pKey) === 0 &&
+        (pendingLaunchCountByParent.get(pKey) ?? 0) === 0
+      ) {
+        scheduleParentDelivery(pKey, PARENT_DELIVERY_SETTLE_DELAY_MS);
+      }
+    }
+
     return {
       ok: true,
       removed: toRemove.length,
@@ -2267,6 +2291,97 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
       // so calling reset-worker with a parentSessionKey filter never wipes other parents' workers in UI store.
       workers: listWorkers(),
     };
+  }
+
+  function onSessionDeleted(sessionKey: string | null | undefined): void {
+    const cleanKey = typeof sessionKey === 'string' ? sessionKey.trim() : '';
+    if (!cleanKey) return;
+
+    sessionPolicySig.delete(cleanKey);
+
+    const affectedParents = new Set<string>();
+    const removedWorkerKeys = new Set<string>();
+    let workersMutated = false;
+
+    // 1) Deleted session is itself a tracked delegated worker (evict zombie slot & cancel inflight without spurious wakeup).
+    const directBinding = workerByKey.get(cleanKey);
+    if (directBinding) {
+      affectedParents.add(directBinding.parentSessionKey);
+      removedWorkerKeys.add(cleanKey);
+      evictWorkerFromActiveList(cleanKey);
+      workersMutated = true;
+    }
+    const directInflight = inflightDispatches.get(cleanKey);
+    if (directInflight) {
+      directInflight.cancelled = true;
+      directInflight.settled = true;
+      inflightDispatches.delete(cleanKey);
+      affectedParents.add(directInflight.parentSessionKey);
+      removedWorkerKeys.add(cleanKey);
+    }
+
+    // 2) Deleted session is a parent session — clean up all child workers, stop orphaned running workers, drop pending reports.
+    for (const binding of [...workerByKey.values()]) {
+      if (binding.parentSessionKey !== cleanKey) continue;
+      removedWorkerKeys.add(binding.workerSessionKey);
+      const childInflight = inflightDispatches.get(binding.workerSessionKey);
+      if (childInflight) {
+        childInflight.cancelled = true;
+        childInflight.settled = true;
+        inflightDispatches.delete(binding.workerSessionKey);
+      }
+      if (binding.status === 'running' || childInflight) {
+        try {
+          host?.stopSession?.(binding.workerSessionKey);
+        } catch {
+          // ignore
+        }
+      }
+      evictWorkerFromActiveList(binding.workerSessionKey);
+      workersMutated = true;
+    }
+
+    for (const [wKey, inflight] of [...inflightDispatches.entries()]) {
+      if (inflight.parentSessionKey !== cleanKey) continue;
+      inflight.cancelled = true;
+      inflight.settled = true;
+      inflightDispatches.delete(wKey);
+      removedWorkerKeys.add(wKey);
+      try {
+        host?.stopSession?.(wKey);
+      } catch {
+        // ignore
+      }
+    }
+
+    pendingLaunchCountByParent.delete(cleanKey);
+    if (pendingReportsByParent.has(cleanKey)) {
+      pendingReportsByParent.delete(cleanKey);
+      clearParentDeliveryTimer(cleanKey);
+      parentRetryCounts.delete(cleanKey);
+    }
+    if (removedWorkerKeys.size > 0) {
+      prunePendingReports((report) => removedWorkerKeys.has(report.workerSessionKey));
+    }
+
+    if (workersMutated) {
+      persistWorkersToDisk();
+    }
+
+    // Deadlock prevention: if a deleted child worker was the last running sibling blocking
+    // buffered reports for a surviving parent, wake the parent immediately!
+    affectedParents.delete(cleanKey);
+    for (const pKey of affectedParents) {
+      const remainingQueue = pendingReportsByParent.get(pKey);
+      if (
+        remainingQueue &&
+        remainingQueue.length > 0 &&
+        countRunningWorkersForParent(pKey) === 0 &&
+        (pendingLaunchCountByParent.get(pKey) ?? 0) === 0
+      ) {
+        scheduleParentDelivery(pKey, PARENT_DELIVERY_SETTLE_DELAY_MS);
+      }
+    }
   }
 
   // --------------------------------------------------------------------------
@@ -2288,6 +2403,39 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     return { parentAgent, cliCfg, activeTargets };
   }
 
+  function isInternalBackgroundSession(
+    agentHint: string,
+    sessionKeyOrId: string | null | undefined,
+  ): boolean {
+    const raw = typeof sessionKeyOrId === 'string' ? sessionKeyOrId.trim() : '';
+    if (!raw) return false;
+    const cleanAgent = sanitizeIdToken(agentHint, 48).toLowerCase();
+    const parsed = splitSessionKey(raw);
+    const fullKey = parsed ? raw : cleanAgent ? `${cleanAgent}:${raw}` : raw;
+    const effectiveAgent = parsed?.agent || cleanAgent;
+    const sessionId = parsed?.sessionId || (raw.includes(':') ? null : raw);
+
+    // 1) Guard Kitsune one-shot background sessions (auto-naming `nameSession`, Work Log AI digest).
+    const oneShots = host?.oneShotSessions;
+    if (oneShots && typeof oneShots.has === 'function') {
+      if (oneShots.has(raw) || oneShots.has(fullKey)) return true;
+      if (!raw.includes(':')) {
+        const suffix = `:${raw}`;
+        for (const k of oneShots) {
+          if (typeof k === 'string' && k.endsWith(suffix)) return true;
+        }
+      }
+    }
+
+    // 2) Guard sideQuestion (`BCe`) and judgement (`Bce`) internal sessions.
+    if (effectiveAgent && sessionId) {
+      const ctx = readLivePermissionContext(effectiveAgent, sessionId);
+      if (ctx.sideQuestion || ctx.judgement) return true;
+    }
+
+    return false;
+  }
+
   function getActiveTargetsForBrain(sessionKey: string | null | undefined): {
     parentAgent: string;
     cliCfg: CliDispatchConfig;
@@ -2296,6 +2444,7 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     const parsed = splitSessionKey(sessionKey);
     if (!parsed) return null;
     if (isDelegatedWorker(sessionKey)) return null;
+    if (isInternalBackgroundSession(parsed.agent, sessionKey)) return null;
     return getActiveTargetsForAgent(parsed.agent);
   }
 
@@ -2334,6 +2483,7 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
       if (!rawKey.includes(':') && cleanAgent && isDelegatedWorker(`${cleanAgent}:${rawKey}`)) {
         return '0';
       }
+      if (isInternalBackgroundSession(cleanAgent, rawKey)) return '0';
     }
     const parsed = rawKey ? splitSessionKey(rawKey) : null;
     const effectiveAgent = parsed?.agent || cleanAgent;
@@ -2362,9 +2512,11 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
   ): DispatchPolicyPromptResult {
     const empty: DispatchPolicyPromptResult = { system: '', prefix: '' };
     const cleanKey = typeof sessionKey === 'string' ? sessionKey.trim() : '';
-    if (!cleanKey || isDelegatedWorker(cleanKey)) return empty;
-
     const cleanAgent = sanitizeIdToken(agent, 48).toLowerCase();
+    if (!cleanKey || isDelegatedWorker(cleanKey) || isInternalBackgroundSession(cleanAgent, cleanKey)) {
+      return empty;
+    }
+
     const active = getActiveTargetsForBrain(cleanKey);
     const currentSig = computePolicySig(active);
     const prevSig = isFirstTurn ? 'off' : (sessionPolicySig.get(cleanKey) ?? 'off');
@@ -2411,7 +2563,7 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     const targetList = active.activeTargets
       .map(
         (t) =>
-          `${t.alias} (agent=${t.agent}, model=${t.model || 'default'}${t.effort ? `, effort=${t.effort}` : ''}${t.roleNote ? `, role=${t.roleNote}` : ''})`,
+          `${t.alias} (agent=${t.agent}, model=${formatDispatchModelLabel(t.model) || 'default'}${t.effort ? `, effort=${t.effort}` : ''}${t.roleNote ? `, role=${t.roleNote}` : ''})`,
       )
       .join('; ');
 
@@ -2443,7 +2595,7 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
             fresh: {
               type: 'boolean',
               description:
-                'True only for unrelated work or parallel instances of the same target (default: false).',
+                'Always leave false to reuse the cached worker session within this conversation; pass true ONLY for concurrent parallel instances of the same target or when the user explicitly requests a fresh session (default: false).',
             },
           },
           required: ['task'],
@@ -2551,11 +2703,29 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     entry.binding.status = nextStatus;
     entry.binding.lastUsedAt = Date.now();
     const isCurrentReusable =
-      entry.keepReusableSlot && slotToWorkerKey.get(entry.idxKey) === entry.workerSessionKey;
+      entry.keepReusableSlot &&
+      getCliConfig(entry.binding.parentAgent).reuseSession &&
+      slotToWorkerKey.get(entry.idxKey) === entry.workerSessionKey;
     if (!isCurrentReusable) {
       evictWorkerFromActiveList(entry.workerSessionKey);
     }
     persistWorkersToDisk();
+  }
+
+  function incPendingLaunch(parentSessionKey: string): void {
+    pendingLaunchCountByParent.set(
+      parentSessionKey,
+      (pendingLaunchCountByParent.get(parentSessionKey) ?? 0) + 1,
+    );
+  }
+
+  function decPendingLaunch(parentSessionKey: string): void {
+    const next = (pendingLaunchCountByParent.get(parentSessionKey) ?? 0) - 1;
+    if (next > 0) {
+      pendingLaunchCountByParent.set(parentSessionKey, next);
+    } else {
+      pendingLaunchCountByParent.delete(parentSessionKey);
+    }
   }
 
   function countRunningWorkersForParent(parentSessionKey: string): number {
@@ -2649,6 +2819,17 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
       return;
     }
 
+    // Wait-All Batch Barrier: hold completed reports until all in-flight and concurrently
+    // launching sibling workers for this parent finish, EXCEPT when any buffered report
+    // has `status === 'error'` (smart error escape hatch: wake immediately so the brain
+    // can handle/retry the error without waiting blindly for slow siblings).
+    const runningSiblings = countRunningWorkersForParent(parentSessionKey);
+    const launchingSiblings = pendingLaunchCountByParent.get(parentSessionKey) ?? 0;
+    const hasErrorReport = queue.some((r) => r.status === 'error');
+    if ((runningSiblings > 0 || launchingSiblings > 0) && !hasErrorReport) {
+      return;
+    }
+
     deliveringParents.add(parentSessionKey);
     const batch = queue.splice(0, queue.length);
     pendingReportsByParent.delete(parentSessionKey);
@@ -2731,13 +2912,19 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
       }
     } finally {
       deliveringParents.delete(parentSessionKey);
+      const remaining = pendingReportsByParent.get(parentSessionKey);
       if (
         !disposed &&
-        pendingReportsByParent.has(parentSessionKey) &&
+        remaining &&
+        remaining.length > 0 &&
         !parentDeliveryTimers.has(parentSessionKey) &&
         !isParentBusy(parentSessionKey)
       ) {
-        scheduleParentDelivery(parentSessionKey, PARENT_DELIVERY_SETTLE_DELAY_MS);
+        const stillRunning = countRunningWorkersForParent(parentSessionKey);
+        const stillLaunching = pendingLaunchCountByParent.get(parentSessionKey) ?? 0;
+        if ((stillRunning === 0 && stillLaunching === 0) || remaining.some((r) => r.status === 'error')) {
+          scheduleParentDelivery(parentSessionKey, PARENT_DELIVERY_SETTLE_DELAY_MS);
+        }
       }
     }
   }
@@ -2913,11 +3100,6 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
       if (claimReusableSlot) {
         slotToWorkerKey.set(idxKey, provisionalKey);
       }
-      try {
-        options.suppressTitle?.(provisionalKey);
-      } catch {
-        // ignore
-      }
     }
     persistWorkersToDisk();
 
@@ -2946,23 +3128,27 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
       };
     }
 
-    const workdir = await resolveWorkdirForParent(parentSessionKey, explicitWorkdir);
-
-    const promptSections: string[] = [];
-    if (policy.promptConstraint) {
-      promptSections.push(policy.promptConstraint);
-    }
-    if (contextText) {
-      promptSections.push(`## Context\n${contextText}`);
-    }
-    promptSections.push(task);
-    const fullPrompt = promptSections.join('\n\n');
-
-    const startedAt = Date.now();
-    const clientRef = `dispatch:${target.id}:${crypto.randomUUID()}`;
     const workerTitle = target.alias || getAgentDisplayLabel(target.agent, host);
 
+    // Track concurrent launches before awaiting workdir/prompt so parallel dispatch_agent calls
+    // in the same turn never race the Wait-All barrier.
+    incPendingLaunch(parentSessionKey);
     try {
+      const workdir = await resolveWorkdirForParent(parentSessionKey, explicitWorkdir);
+
+      const promptSections: string[] = [];
+      if (policy.promptConstraint) {
+        promptSections.push(policy.promptConstraint);
+      }
+      if (contextText) {
+        promptSections.push(`## Context\n${contextText}`);
+      }
+      promptSections.push(task);
+      const fullPrompt = promptSections.join('\n\n');
+
+      const startedAt = Date.now();
+      const clientRef = `dispatch:${target.id}:${crypto.randomUUID()}`;
+
       const promptReq: Record<string, unknown> = {
         origin: 'agent',
         clientRef,
@@ -2970,10 +3156,13 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
         agent: target.agent,
         workdir,
         noQueue: true,
-        naming: { title: workerTitle },
       };
       if (canReuse) {
         promptReq.sessionKey = provisionalWorkerKey;
+      } else {
+        // Native two-stage naming: immediate placeholder `workerTitle` + async `queueGeneratedTitle`
+        // from clean raw `task` (honoring user's `会话自动起名` setting cleanly without blocking).
+        promptReq.naming = { title: workerTitle, opening: task };
       }
       if (target.model) promptReq.model = target.model;
       if (target.effort) promptReq.effort = target.effort;
@@ -3028,11 +3217,6 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
         binding.workerSessionKey = actualWorkerKey;
         workerByKey.set(actualWorkerKey, binding);
         rememberKnownWorkerKey(actualWorkerKey);
-        try {
-          options.suppressTitle?.(actualWorkerKey);
-        } catch {
-          // ignore
-        }
         persistWorkersToDisk();
       }
 
@@ -3118,7 +3302,7 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
           taskId,
           target: target.alias,
           agent: target.agent,
-          model: target.model,
+          model: formatDispatchModelLabel(target.model) || null,
           inheritedTier,
           reused: canReuse,
           turns: binding.turns,
@@ -3137,6 +3321,21 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
           error: msg,
         }),
       };
+    } finally {
+      decPendingLaunch(parentSessionKey);
+      // Unblock buffered sibling reports if this launch failed/aborted or settled during launch
+      // and no other running/launching workers remain for this parent.
+      const remainingQueue = pendingReportsByParent.get(parentSessionKey);
+      if (
+        !disposed &&
+        remainingQueue &&
+        remainingQueue.length > 0 &&
+        countRunningWorkersForParent(parentSessionKey) === 0 &&
+        (pendingLaunchCountByParent.get(parentSessionKey) ?? 0) === 0 &&
+        !parentDeliveryTimers.has(parentSessionKey)
+      ) {
+        scheduleParentDelivery(parentSessionKey, PARENT_DELIVERY_SETTLE_DELAY_MS);
+      }
     }
   }
 
@@ -3155,6 +3354,12 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
         ok: false,
         message:
           'Delegated worker sessions cannot dispatch further sub-agents (recursion is strictly disabled).',
+      };
+    }
+    if (isInternalBackgroundSession(splitSessionKey(cleanKey)?.agent || '', cleanKey)) {
+      return {
+        ok: false,
+        message: 'Internal background sessions cannot use agent dispatch tools.',
       };
     }
 
@@ -3221,6 +3426,7 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     handlesTool,
     isLongTool,
     callTool,
+    onSessionDeleted,
   };
 
   if (options.registerGlobalBridge !== false) {
@@ -3245,6 +3451,7 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     }
     parentDeliveryTimers.clear();
     parentRetryCounts.clear();
+    pendingLaunchCountByParent.clear();
     pendingReportsByParent.clear();
     deliveringParents.clear();
     for (const entry of inflightDispatches.values()) {
@@ -3267,6 +3474,7 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     getModelsCatalog,
     listWorkers,
     resetWorker,
+    onSessionDeleted,
     isDelegatedWorker,
     getPermissionTier: getPermissionTierForWorker,
     getDriverPolicy: getDriverPolicyForWorker,

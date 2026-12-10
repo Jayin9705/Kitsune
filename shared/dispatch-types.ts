@@ -158,3 +158,27 @@ export function createEmptyAgentDispatchConfig(): AgentDispatchConfigFile {
     byAgent: {},
   };
 }
+
+/**
+ * Format an internal model identifier for clean UI/prompt/XML display.
+ * Strips Kitsune's internal Model Share / profile prefixes such as
+ * `profile:share:<accountId>:<modelId>` -> `<modelId>`, while preserving
+ * raw non-prefixed model identifiers and returning `''` for empty/null.
+ */
+export function formatDispatchModelLabel(modelId: string | null | undefined): string {
+  const raw = typeof modelId === 'string' ? modelId.trim() : '';
+  if (!raw) return '';
+  const profileShareMatch = /^profile:share:[^:]+:(.+)$/i.exec(raw);
+  if (profileShareMatch && profileShareMatch[1]) {
+    return profileShareMatch[1].trim();
+  }
+  const shareMatch = /^share:[^:]+:(.+)$/i.exec(raw);
+  if (shareMatch && shareMatch[1]) {
+    return shareMatch[1].trim();
+  }
+  const profileMatch = /^profile:[^:]+:(.+)$/i.exec(raw);
+  if (profileMatch && profileMatch[1]) {
+    return profileMatch[1].trim();
+  }
+  return raw;
+}

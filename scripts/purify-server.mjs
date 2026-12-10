@@ -2122,6 +2122,20 @@ export function purifyServerMainContent(original, targetVersion = rootPkgVersion
   src = r.src;
   report.dispatchDshEnv = r.status;
 
+  // 6x-13) Notify agent-dispatch when any session is deleted (evicts zombie worker slots, stops orphaned workers, unblocks barrier)
+  const dispatchDeleteSessionOld = 'TZs(b10),this["forgetMessagingTarget"](b10);';
+  const dispatchDeleteSessionPatched =
+    'TZs(b10),this["forgetMessagingTarget"](b10),globalThis["__kitsuneAgentDispatch"]?.["onSessionDeleted"]?.(b10);';
+  r = replaceAnchor(
+    src,
+    'agent-dispatch host.deleteSession cleanup hook',
+    dispatchDeleteSessionOld,
+    dispatchDeleteSessionPatched,
+    (s) => s.includes(dispatchDeleteSessionPatched),
+  );
+  src = r.src;
+  report.dispatchDeleteSession = r.status;
+
   // 6y) Backend Telemetry Accuracy Fixes:
   //     1. Unconditional firstByteAt / ttfbMs capture on Runner (bB) independent of analyticsTracker,
   //        persisted into usage-YYYY-MM.ndjson via uve() and LMi(), plus main-process listTrafficCalls fallback.

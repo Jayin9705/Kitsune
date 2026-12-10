@@ -269,7 +269,7 @@ function buildShapeDefaults(productVersion: string): Record<string, unknown> {
     'jay:browser:import-sources': { error: 'unsupported' },
     'jay:browser:favicon': null,
     'jay:browser:capture-page': null,
-    'jay:browser:grant-file': null,
+    'jay:browser:grant-file': { error: 'unsupported' },
     'jay:channels:list': [],
     'jay:channels:open': false,
     'jay:channels:close': false,

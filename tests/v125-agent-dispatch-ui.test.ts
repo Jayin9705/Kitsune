@@ -5,6 +5,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DispatchAgentOption, DispatchStateResponse } from '../shared/dispatch-types';
 import { resetExtrasServerCache } from '../src/extras/api';
@@ -22,6 +24,11 @@ import {
   resolveTargetEfforts,
 } from '../src/extras/agentDispatchStore';
 import { formatToolbarShortAlias } from '../src/extras/AgentDispatchPicker';
+import {
+  AgentDispatchResultCard,
+  parseDispatchResultMessage,
+  unescapeXmlAttr,
+} from '../src/extras/AgentDispatchResultCard';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const liveVendorDir = path.join(root, 'vendor');
@@ -417,6 +424,13 @@ describe('v1.2.5 agentDispatchStore & simple-CORS HTTP client', () => {
     expect(formatDispatchTargetTag(agSummary.primaryTarget!, agSummary.agentLabels, '默认模型')).toBe(
       'Vibe 编码手 · deepseek-chat',
     );
+    expect(
+      formatDispatchTargetTag(
+        { ...agSummary.primaryTarget!, model: 'profile:share:vibe-acct1:deepseek-v4-1-flash-1017' },
+        agSummary.agentLabels,
+        '默认模型',
+      ),
+    ).toBe('Vibe 编码手 · deepseek-v4-1-flash-1017');
     expect(formatToolbarShortAlias(agSummary.primaryTarget!, agSummary.agentLabels)).toBe('Vibe 编码手');
     expect(
       formatToolbarShortAlias({ ...agSummary.primaryTarget!, alias: '' }, agSummary.agentLabels),
@@ -437,6 +451,257 @@ describe('v1.2.5 agentDispatchStore & simple-CORS HTTP client', () => {
 
     // Explicitly check direct API helper exists
     expect(typeof agentDispatchApi.getWorkers).toBe('function');
+  });
+});
+
+describe('v1.2.5 parseDispatchResultMessage parser (single, Wait-All batch, XML unescape & prose safety)', () => {
+  it('parses single <dispatch-result> block with Changed files (incl. binary), Usage, XML-unescaped attrs, and Markdown reply', () => {
+    const raw = [
+      '<dispatch-result target="Codex &amp; &quot;QA&quot; &lt;1&gt; &apos;v2&apos;" agent="codex" model="profile:share:vibe-mxc:deepseek-v4-1-flash-1017" workerSessionKey="codex:wk-101" status="completed" reused="true" turns="3" durationMs="70000">',
+      'Changed files: src/app.ts (+42/-7), assets/logo.png (+0/-0, binary), docs/README.md',
+      'Usage: in=12400 out=980 cached=8200 total=13380',
+      '## Summary',
+      '- Updated **header** layout cleanly.',
+      '</dispatch-result>',
+    ].join('\n');
+
+    const parsed = parseDispatchResultMessage(raw);
+    expect(parsed).not.toBeNull();
+    expect(parsed!.pending).toBeNull();
+    expect(parsed!.items).toHaveLength(1);
+
+    const item = parsed!.items[0];
+    expect(item.target).toBe('Codex & "QA" <1> \'v2\'');
+    expect(item.agent).toBe('codex');
+    expect(item.model).toBe('profile:share:vibe-mxc:deepseek-v4-1-flash-1017');
+    expect(item.workerSessionKey).toBe('codex:wk-101');
+    expect(item.status).toBe('completed');
+    expect(item.reused).toBe(true);
+    expect(item.turns).toBe(3);
+    expect(item.durationMs).toBe(70000);
+    expect(item.error).toBeNull();
+    expect(item.changedFiles).toEqual([
+      { path: 'src/app.ts', added: 42, removed: 7 },
+      { path: 'assets/logo.png', added: 0, removed: 0, binary: true },
+      { path: 'docs/README.md' },
+    ]);
+    expect(item.usage).toEqual({
+      raw: 'in=12400 out=980 cached=8200 total=13380',
+      inputTokens: 12400,
+      outputTokens: 980,
+      cachedInputTokens: 8200,
+      totalTokens: 13380,
+    });
+    expect(item.reply).toBe('## Summary\n- Updated **header** layout cleanly.');
+
+    // Single-pass XML unescape must never double-unescape `&amp;lt;`
+    expect(unescapeXmlAttr('&amp;lt;&quot;&apos;&gt;')).toBe('&lt;"\'>');
+  });
+
+  it('parses Wait-All multi-worker batches + optional <dispatch-pending> trailer and error items', () => {
+    const raw = [
+      '<dispatch-result target="Vibe UI" agent="vibe" model="devstral-2" workerSessionKey="vibe:w1" status="completed" reused="false" turns="1" durationMs="14200">',
+      'Changed files: src/styles.css (+18/-4)',
+      'Styled the hero section.',
+      '</dispatch-result>',
+      '',
+      '<dispatch-result target="Claude Tests" agent="claude" workerSessionKey="claude:w2" status="error" reused="true" turns="2" durationMs="8500">',
+      'Error: Process exited with code 1',
+      'Failing test details here.',
+      '</dispatch-result>',
+      '',
+      '<dispatch-pending running="1">1 other worker(s) still running; Kitsune will wake you when they finish.</dispatch-pending>',
+    ].join('\n');
+
+    const parsed = parseDispatchResultMessage(raw);
+    expect(parsed).not.toBeNull();
+    expect(parsed!.items).toHaveLength(2);
+    expect(parsed!.items[0]).toMatchObject({
+      target: 'Vibe UI',
+      agent: 'vibe',
+      status: 'completed',
+      reused: false,
+      turns: 1,
+      durationMs: 14200,
+      reply: 'Styled the hero section.',
+    });
+    expect(parsed!.items[1]).toMatchObject({
+      target: 'Claude Tests',
+      agent: 'claude',
+      status: 'error',
+      reused: true,
+      turns: 2,
+      error: 'Process exited with code 1',
+      reply: 'Failing test details here.',
+    });
+    expect(parsed!.pending).toEqual({
+      running: 1,
+      message: '1 other worker(s) still running; Kitsune will wake you when they finish.',
+    });
+  });
+
+  it('never truncates when a worker quotes </dispatch-result> inline, standalone in prose, or inside fenced code blocks', () => {
+    const raw = [
+      '<dispatch-result target="Codex" agent="codex" workerSessionKey="codex:quote-1" status="completed" reused="false" turns="1" durationMs="5000">',
+      'Inline mention of </dispatch-result> should stay intact.',
+      '',
+      'Standalone line in prose:',
+      '</dispatch-result>',
+      'More prose after the quoted closing tag.',
+      '',
+      '```xml',
+      '<dispatch-result target="Example" agent="vibe">',
+      'sample',
+      '</dispatch-result>',
+      '',
+      '<dispatch-result target="Example2" agent="codex">',
+      'sample 2',
+      '</dispatch-result>',
+      '```',
+      '',
+      'Final verification complete.',
+      '</dispatch-result>',
+    ].join('\n');
+
+    const parsed = parseDispatchResultMessage(raw);
+    expect(parsed).not.toBeNull();
+    expect(parsed!.items).toHaveLength(1);
+    expect(parsed!.items[0].reply).toContain('Inline mention of </dispatch-result> should stay intact.');
+    expect(parsed!.items[0].reply).toContain('More prose after the quoted closing tag.');
+    expect(parsed!.items[0].reply).toContain('<dispatch-result target="Example2" agent="codex">');
+    expect(parsed!.items[0].reply).toContain('Final verification complete.');
+
+    // Completed worker whose reply starts with "Error: " should keep it in reply, not misclassify as failure
+    const completedWithErrorLine = [
+      '<dispatch-result target="Codex" agent="codex" workerSessionKey="codex:ok-1" status="completed" reused="false" turns="1" durationMs="1200">',
+      'Error: handled cleanly by retry logic',
+      '</dispatch-result>',
+    ].join('\n');
+    const parsedOk = parseDispatchResultMessage(completedWithErrorLine);
+    expect(parsedOk?.items[0].status).toBe('completed');
+    expect(parsedOk?.items[0].error).toBeNull();
+    expect(parsedOk?.items[0].reply).toBe('Error: handled cleanly by retry logic');
+
+    // Unclosed fenced code block before true closing tag at EOF still parses safely
+    const unclosedFence = [
+      '<dispatch-result target="Codex" agent="codex" workerSessionKey="codex:fence-1" status="completed" reused="false" turns="1" durationMs="1000">',
+      '```ts',
+      'const x = 1;',
+      '</dispatch-result>',
+    ].join('\n');
+    const parsedFence = parseDispatchResultMessage(unclosedFence);
+    expect(parsedFence?.items).toHaveLength(1);
+    expect(parsedFence?.items[0].reply).toBe('```ts\nconst x = 1;');
+  });
+
+  it('returns null for malformed, truncated, or mixed prose messages so UI safely falls back to native lxe', () => {
+    expect(parseDispatchResultMessage('')).toBeNull();
+    expect(parseDispatchResultMessage('Why did <dispatch-result> render raw XML?')).toBeNull();
+    expect(
+      parseDispatchResultMessage(
+        '<dispatch-result target="Codex" agent="codex" workerSessionKey="codex:1" status="completed">\nTruncated output without closing tag',
+      ),
+    ).toBeNull();
+    expect(
+      parseDispatchResultMessage(
+        '<dispatch-result target="Codex" agent="codex" workerSessionKey="codex:1" status="completed">\nOK\n</dispatch-result>\nUnexpected trailing user text',
+      ),
+    ).toBeNull();
+    expect(parseDispatchResultMessage('<dispatch-result>\nNo attrs\n</dispatch-result>')).toBeNull();
+    expect(
+      parseDispatchResultMessage('<dispatch-result target="unclosed>\nBad attr\n</dispatch-result>'),
+    ).toBeNull();
+  });
+
+  it('renders single-worker card, Wait-All multi-worker batch card (zh/en/ja), and malformed fallback cleanly via React SSR', () => {
+    const MockBrand = ({ brand, size }: { brand: string; size?: number }) =>
+      React.createElement('span', { 'data-mock-brand': brand, 'data-size': size });
+
+    const singleXml = [
+      '<dispatch-result target="Codex" agent="codex" model="profile:share:vibe-acct:deepseek-v4-1-flash-1017" workerSessionKey="codex:wk-9" status="completed" reused="true" turns="3" durationMs="70000">',
+      'Changed files: src/app.ts (+42/-7), src/icon.png (+0/-0, binary)',
+      'Usage: in=4000 out=600 cached=2500',
+      '## Done',
+      'Implemented the Solaris card layout cleanly.',
+      '</dispatch-result>',
+    ].join('\n');
+
+    const singleHtml = renderToStaticMarkup(
+      React.createElement(AgentDispatchResultCard, {
+        text: singleXml,
+        locale: 'zh-CN',
+        BrandIcon: MockBrand,
+        liveTitles: new Map([['codex:wk-9', 'Solaris 展示页样式']]),
+        onOpenSession: () => {},
+        fallback: React.createElement('div', { 'data-fallback-bubble': '' }, 'fallback'),
+      }),
+    );
+
+    expect(singleHtml).toContain('data-dispatch-result-card=""');
+    expect(singleHtml).toContain('data-dispatch-result-count="1"');
+    expect(singleHtml).toContain('data-mock-brand="codex"');
+    expect(singleHtml).toContain('Solaris 展示页样式');
+    expect(singleHtml).toContain('Codex');
+    expect(singleHtml).toContain('完成');
+    expect(singleHtml).toContain('deepseek-v4-1-flash-1017');
+    expect(singleHtml).not.toContain('profile:share:');
+    expect(singleHtml).toContain('第 3 轮');
+    expect(singleHtml).toContain('+42');
+    expect(singleHtml).toContain('-7');
+    expect(singleHtml).toContain('2 文件');
+    expect(singleHtml).toContain('1m10s');
+    expect(singleHtml).toContain('查看子会话');
+    expect(singleHtml).toContain('data-dispatch-open-session="codex:wk-9"');
+    expect(singleHtml).toContain('Done');
+    expect(singleHtml).not.toContain('data-fallback-bubble');
+
+    const batchXml = [
+      '<dispatch-result target="Vibe UI" agent="vibe" workerSessionKey="vibe:w1" status="completed" reused="false" turns="1" durationMs="12000">',
+      'Changed files: src/a.css (+10/-2)',
+      'UI done.',
+      '</dispatch-result>',
+      '',
+      '<dispatch-result target="Claude QA" agent="claude" workerSessionKey="claude:w2" status="error" reused="true" turns="2" durationMs="5000">',
+      'Error: Test failed',
+      '</dispatch-result>',
+      '',
+      '<dispatch-pending running="1">1 other worker(s) still running</dispatch-pending>',
+    ].join('\n');
+
+    const batchEnHtml = renderToStaticMarkup(
+      React.createElement(AgentDispatchResultCard, {
+        text: batchXml,
+        locale: 'en',
+        BrandIcon: MockBrand,
+        onOpenSession: () => {},
+      }),
+    );
+    expect(batchEnHtml).toContain('data-dispatch-result-count="2"');
+    expect(batchEnHtml).toContain('Dispatch Summary · 1/2 done');
+    expect(batchEnHtml).toContain('Done');
+    expect(batchEnHtml).toContain('Failed');
+    expect(batchEnHtml).toContain('Turn 2');
+    expect(batchEnHtml).toContain('View Sub-session');
+    expect(batchEnHtml).toContain('data-dispatch-pending="1"');
+
+    const batchJaHtml = renderToStaticMarkup(
+      React.createElement(AgentDispatchResultCard, {
+        text: batchXml,
+        locale: 'ja',
+      }),
+    );
+    expect(batchJaHtml).toContain('連携実行結果 · 1/2 完了');
+    expect(batchJaHtml).toContain('失敗');
+
+    const fallbackHtml = renderToStaticMarkup(
+      React.createElement(AgentDispatchResultCard, {
+        text: 'User question mentioning <dispatch-result> inline',
+        locale: 'zh-CN',
+        fallback: React.createElement('div', { 'data-fallback-bubble': 'native' }, 'native bubble'),
+      }),
+    );
+    expect(fallbackHtml).toContain('data-fallback-bubble="native"');
+    expect(fallbackHtml).not.toContain('data-dispatch-result-card');
   });
 });
 
@@ -464,6 +729,11 @@ describe('v1.2.5 Agent Dispatch UI component & CSS structure', () => {
     expect(stageSrc).toContain('同会话复用执行器');
     expect(stageSrc).toContain('同一对话内复用执行器上下文与缓存');
     expect(stageSrc).toContain('添加执行器');
+    expect(stageSrc).toContain('formatDispatchModelLabel');
+    expect(stageSrc).toContain("n > 1 ? `已复用 ${n} 轮` : '1 轮'");
+    expect(stageSrc).toContain("n > 1 ? `Reused ${n} turns` : '1 turn'");
+    expect(stageSrc).toContain('pendingPayloadRef.current');
+    expect(stageSrc).toContain('void agentDispatchStore.saveAgentConfig(pending.agentId, pending.config).catch(() => {})');
     expect(stageSrc).toContain('查看子会话');
     expect(stageSrc).toContain('重置上下文');
     expect(stageSrc).toContain('暂无复用中的执行器会话');
@@ -495,10 +765,26 @@ describe('v1.2.5 Agent Dispatch UI component & CSS structure', () => {
     expect(pickerSrc).toContain('配置协同调度');
     expect(pickerSrc).not.toContain('data-kitsune-dispatch-bar');
 
+    const resultCardSrc = fs.readFileSync(
+      path.join(root, 'src', 'extras', 'AgentDispatchResultCard.tsx'),
+      'utf8',
+    );
+    expect(resultCardSrc).toContain('export function parseDispatchResultMessage');
+    expect(resultCardSrc).toContain('export function AgentDispatchResultCard');
+    expect(resultCardSrc).toContain('formatDispatchModelLabel');
+    expect(resultCardSrc).toContain('data-dispatch-result-card');
+    expect(resultCardSrc).toContain('data-dispatch-open-session');
+    expect(resultCardSrc).toContain('查看子会话');
+    expect(resultCardSrc).toContain('协同执行完成');
+    expect(resultCardSrc).toContain('Dispatch Complete');
+    expect(resultCardSrc).toContain('連携実行完了');
+
     const indexSrc = fs.readFileSync(path.join(root, 'src', 'extras', 'index.tsx'), 'utf8');
     expect(indexSrc).toContain('export function AgentDispatchStage');
     expect(indexSrc).toContain('export function AgentDispatchPickerBadge');
     expect(indexSrc).toContain('export function AgentDispatchToolbarControl');
+    expect(indexSrc).toContain('export function AgentDispatchResultCard');
+    expect(indexSrc).toContain('<ExtrasErrorBoundary silent fallback={props.fallback}>');
     expect(indexSrc).not.toContain('AgentDispatchPickerBar');
 
     const cssSrc = fs.readFileSync(path.join(root, 'src', 'extras', 'extras.css'), 'utf8');
@@ -528,6 +814,46 @@ describe('v1.2.5 Agent Dispatch UI component & CSS structure', () => {
     expect(cssSrc).toContain('var(--th-badge-ok-bg');
     expect(cssSrc).toContain('var(--th-badge-warn-bg');
     expect(cssSrc).toContain('var(--th-badge-info-bg');
+    // Native left-aligned collapsible <dispatch-result> card CSS
+    expect(cssSrc).toContain('.ad-rc-card');
+    expect(cssSrc).toContain('max-width: 720px;');
+    expect(cssSrc).toContain('align-self: flex-start;');
+    expect(cssSrc).toContain('.ad-rc-batch-hd');
+    expect(cssSrc).toContain('.ad-rc-open-btn');
+    expect(cssSrc).toContain('.ad-rc-pending');
+    expect(cssSrc).toContain('display: inline-block;\n  vertical-align: middle;\n  box-sizing: border-box;');
+    expect(cssSrc).toContain('max-width: min(170px, 100%);');
+    expect(cssSrc).toContain('flex-wrap: wrap;\n  row-gap: 6px;');
+    expect(cssSrc).toContain('flex-shrink: 0;\n  margin-left: auto;');
+    expect(cssSrc).toContain('.kx-sub-turns');
+  });
+
+  it('protects ALL overlays/drawers/portals from Windows titleBarOverlay overlap across all 4 CSS targets', () => {
+    const worklogCss = fs.readFileSync(path.join(root, 'src', 'worklog', 'worklog.css'), 'utf8');
+    expect(worklogCss).toContain('padding: max(20px, calc(env(titlebar-area-height, 0px) + 12px)) 20px 20px;');
+    expect(worklogCss).toContain('padding: calc(env(titlebar-area-height, 0px) + 10px) 10px 10px;');
+    expect(worklogCss).toContain('calc(100vh - env(titlebar-area-height, 0px) - 32px)');
+    expect(worklogCss).toContain('height: calc(100vh - env(titlebar-area-height, 0px) - 20px);');
+
+    const extrasCss = fs.readFileSync(path.join(root, 'src', 'extras', 'extras.css'), 'utf8');
+    expect(extrasCss).toContain('padding: max(20px, calc(env(titlebar-area-height, 0px) + 12px)) 20px 20px;');
+    expect(extrasCss).toContain('max-height: min(86vh, 760px, calc(100vh - env(titlebar-area-height, 0px) - 32px));');
+
+    const rebuiltCss = fs.readFileSync(path.join(root, 'src', 'styles.css'), 'utf8');
+    expect(rebuiltCss).toContain('padding: max(28px, calc(env(titlebar-area-height, 0px) + 12px)) 28px 28px;');
+    expect(rebuiltCss).toContain('max-height: min(82vh, calc(100vh - env(titlebar-area-height, 0px) - 40px));');
+
+    const patchUiSrc = fs.readFileSync(path.join(root, 'scripts', 'patch-ui.mjs'), 'utf8');
+    expect(patchUiSrc).toContain(':root{--kitsune-titlebar-h:env(titlebar-area-height,0px)}');
+    expect(patchUiSrc).toContain('html[data-os="win"] body>:is([data-modal-viewport],[data-spaces-dialog],[data-table-viewer="desk"],[data-visual-viewer],[data-chat-dl-viewer],.fixed.inset-0:has(>[role="dialog"]),.fixed.inset-0:has(>[role="alertdialog"]))');
+    expect(patchUiSrc).toContain('padding-top:max(16px,calc(var(--kitsune-titlebar-h) + 10px))!important');
+    expect(patchUiSrc).toContain('max-height:calc(100vh - var(--kitsune-titlebar-h) - 26px)!important');
+    expect(patchUiSrc).toContain('html[data-os="win"] body>:is([data-vault-panel],[data-card-compare]){padding-top:var(--kitsune-titlebar-h)!important}');
+
+    // HTML file preview IPC stub returns structured error object (never null)
+    const ipcSrc = fs.readFileSync(path.join(root, 'electron', 'ipc.ts'), 'utf8');
+    expect(ipcSrc).toContain("'jay:browser:grant-file': { error: 'unsupported' },");
+    expect(ipcSrc).not.toContain("'jay:browser:grant-file': null,");
   });
 });
 
@@ -546,6 +872,8 @@ describe('v1.2.5 sandboxed patch-ui.mjs integration (rail tab, stage mount, pick
       const filesToCopy = [
         'assets/react-vendor-NrB_b0s1.js',
         'assets/triage-pending-lCQ0IVcJ.js',
+        'assets/browser-shell-ySQ-EQV8.js',
+        'assets/media-stream-jQAMA3zy.js',
         'assets/desktop-app-CxaLn7oG.js',
         'assets/reading-zoom-qwdZ1T5c.js',
         'assets/i18n-ja-D3POLEzl.js',
@@ -588,6 +916,7 @@ describe('v1.2.5 sandboxed patch-ui.mjs integration (rail tab, stage mount, pick
       expect(exportedNames.has('AgentDispatchStage')).toBe(true);
       expect(exportedNames.has('AgentDispatchPickerBadge')).toBe(true);
       expect(exportedNames.has('AgentDispatchToolbarControl')).toBe(true);
+      expect(exportedNames.has('AgentDispatchResultCard')).toBe(true);
       expect(exportedNames.has('AgentDispatchPickerBar')).toBe(false);
 
       // 2) reading-zoom-qwdZ1T5c.js: 6th rail tab `dispatch` with non-colliding relay icon v3, portable.v4 bump, fold middle sidebar
@@ -665,9 +994,39 @@ describe('v1.2.5 sandboxed patch-ui.mjs integration (rail tab, stage mount, pick
       expect(blSrc).toContain('className:M("kx-tree-pill",');
       expect(blSrc).toContain('t.jsx(J7,{size:10');
       expect(blSrc).toContain('kx-tree-pill-chev');
+      // 5c) <dispatch-result> hook-safe u2 wrapper + sidebar multi-turn badge
+      expect(blSrc).toContain('/*kitsune-dispatch-result-v1*/');
+      expect(blSrc).toContain('import("./kitsune-extras-ui.js").then(m=>({default:m.AgentDispatchResultCard}))');
+      expect(blSrc).toContain('function kitsuneDispatchResultWrap(e){const n=Mk(),s=oe(a=>a.locale)');
+      expect(blSrc).toContain('BrandIcon:qt,Markdown:Ed,formatDuration:Pf,copyText:a,liveTitles:n,onOpenSession:e.onOpenSession,fallback:r');
+      expect(blSrc).toContain('function u2(e){const n=pw(e.text);return n?t.jsx(txe,{action:n,t:e.t}):typeof e.text=="string"&&/<dispatch-result\\b/.test(e.text)?t.jsx(kitsuneDispatchResultWrap,{...e}):t.jsx(lxe,{...e})}');
+      expect(blSrc).toContain('/*kitsune-tree-turns-v1*/');
+      expect(blSrc).toContain('_isSub&&(e.numTurns??0)>1&&t.jsx("span",{"data-sub-turns":e.numTurns');
+      expect(blSrc).toContain('kx-sub-turns text-[10px] font-mono text-fg-5 tabular-nums shrink-0');
 
-      // 6) index-Y0VoBNNF.css: streamlined ad-* + fork-tree kx-tree-* styles spliced inside extras block
+      // 5d) Local HTML file preview fixes (browser-shell null guard + rc & L_n fallthrough to /api/page Xit/g2)
+      const tpSrc = fs.readFileSync(path.join(sandboxAssets, 'triage-pending-lCQ0IVcJ.js'), 'utf8');
+      expect(tpSrc).toContain('pe=!1,/*kitsune-html-preview-ln-v1*/');
+      expect(tpSrc).not.toContain('pe=$&&!!ne&&!Re&&A0(e)&&(b?!dI(b.content):!!v),');
+
+      const bsSrc = fs.readFileSync(path.join(sandboxAssets, 'browser-shell-ySQ-EQV8.js'), 'utf8');
+      expect(bsSrc).toContain('const n=await o.grantFile({root:r,path:e,remote:!!t});return!n||"error"in n?null:');
+      expect(bsSrc).not.toContain('const n=await o.grantFile({root:r,path:e,remote:!!t});return"error"in n?null:');
+
+      const msSrc = fs.readFileSync(path.join(sandboxAssets, 'media-stream-jQAMA3zy.js'), 'utf8');
+      expect(msSrc).toContain(
+        'if(!1&&p&&me&&i==="preview"&&Ut(e)&&!(_&&Ja(M)))return t.jsx(Za,{path:e,fileName:s,text:_?M:"",browser:me,reloadKey:V+o});',
+      );
+
+      // 6) index-Y0VoBNNF.css: streamlined ad-* + fork-tree kx-tree-* + result-card ad-rc-* + Windows titleBarOverlay rules
       const cssSrc = fs.readFileSync(path.join(sandboxAssets, 'index-Y0VoBNNF.css'), 'utf8');
+      expect(cssSrc).toContain('--kitsune-titlebar-h:env(titlebar-area-height,0px)');
+      expect(cssSrc).toContain('html[data-os="win"] body>:is([data-modal-viewport],[data-spaces-dialog],[data-table-viewer="desk"],[data-visual-viewer],[data-chat-dl-viewer],.fixed.inset-0:has(>[role="dialog"]),.fixed.inset-0:has(>[role="alertdialog"]))');
+      expect(cssSrc).toContain('max-height:calc(100vh - var(--kitsune-titlebar-h) - 26px)!important');
+      const wlStart = cssSrc.indexOf('/*kitsune-worklog-css-start*/');
+      const wlEnd = cssSrc.indexOf('/*kitsune-worklog-css-end*/');
+      expect(wlEnd).toBeGreaterThan(wlStart);
+      expect(cssSrc.slice(wlStart, wlEnd)).toContain('env(titlebar-area-height,0px)');
       const extStart = cssSrc.indexOf('/*kitsune-extras-css-start*/');
       const extEnd = cssSrc.indexOf('/*kitsune-extras-css-end*/');
       expect(extEnd).toBeGreaterThan(extStart);
@@ -676,6 +1035,9 @@ describe('v1.2.5 sandboxed patch-ui.mjs integration (rail tab, stage mount, pick
       expect(extBlock).toContain('.ad-picker-badge');
       expect(extBlock).toContain('.ad-tb-pill');
       expect(extBlock).toContain('.ad-textarea');
+      expect(extBlock).toContain('.ad-rc-card');
+      expect(extBlock).toContain('.kx-sub-turns');
+      expect(extBlock).toContain('env(titlebar-area-height,0px)');
       expect(extBlock).toContain('.kx-tree-kids');
       expect(extBlock).toContain('.kx-tree-kid');
       expect(extBlock).toContain('.kx-sub-brand');
@@ -688,6 +1050,9 @@ describe('v1.2.5 sandboxed patch-ui.mjs integration (rail tab, stage mount, pick
 
       // 7) Syntax check every modified bundle with esbuild
       expect(() => transformSync(extrasUiSrc, { loader: 'js', format: 'esm' })).not.toThrow();
+      expect(() => transformSync(tpSrc, { loader: 'js', format: 'esm' })).not.toThrow();
+      expect(() => transformSync(bsSrc, { loader: 'js', format: 'esm' })).not.toThrow();
+      expect(() => transformSync(msSrc, { loader: 'js', format: 'esm' })).not.toThrow();
       expect(() => transformSync(rzSrc, { loader: 'js', format: 'esm' })).not.toThrow();
       expect(() => transformSync(jaSrc, { loader: 'js', format: 'esm' })).not.toThrow();
       expect(() => transformSync(daSrc, { loader: 'js', format: 'esm' })).not.toThrow();
@@ -700,6 +1065,9 @@ describe('v1.2.5 sandboxed patch-ui.mjs integration (rail tab, stage mount, pick
       };
       for (const rel of [
         'assets/kitsune-extras-ui.js',
+        'assets/triage-pending-lCQ0IVcJ.js',
+        'assets/browser-shell-ySQ-EQV8.js',
+        'assets/media-stream-jQAMA3zy.js',
         'assets/reading-zoom-qwdZ1T5c.js',
         'assets/i18n-ja-D3POLEzl.js',
         'assets/desktop-app-CxaLn7oG.js',

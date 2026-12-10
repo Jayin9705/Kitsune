@@ -13,6 +13,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   MAX_DISPATCH_CUSTOM_PROMPT_CHARS,
   createDefaultCliDispatchConfig,
+  formatDispatchModelLabel,
   type CliDispatchConfig,
   type DispatchAgentOption,
   type DispatchCatalogResponse,
@@ -169,7 +170,7 @@ const STAGE_COPY: Record<ExtrasLocale, StageCopy> = {
     openSubSessionBtn: '查看子会话',
     resetContextBtn: '重置上下文',
     resettingBtn: '重置中…',
-    workerTurns: (n) => `已复用 ${n} 轮`,
+    workerTurns: (n) => (n > 1 ? `已复用 ${n} 轮` : '1 轮'),
     workerStatusIdle: '空闲',
     workerStatusRunning: '运行中',
     workerStatusError: '异常',
@@ -238,7 +239,7 @@ const STAGE_COPY: Record<ExtrasLocale, StageCopy> = {
     openSubSessionBtn: 'View Sub-session',
     resetContextBtn: 'Reset Context',
     resettingBtn: 'Resetting…',
-    workerTurns: (n) => `${n} turn${n === 1 ? '' : 's'}`,
+    workerTurns: (n) => (n > 1 ? `Reused ${n} turns` : '1 turn'),
     workerStatusIdle: 'Idle',
     workerStatusRunning: 'Running',
     workerStatusError: 'Error',
@@ -307,7 +308,7 @@ const STAGE_COPY: Record<ExtrasLocale, StageCopy> = {
     openSubSessionBtn: '子セッションを開く',
     resetContextBtn: 'コンテキスト初期化',
     resettingBtn: '初期化中…',
-    workerTurns: (n) => `${n} ターン`,
+    workerTurns: (n) => (n > 1 ? `再利用 ${n} ターン` : '1 ターン'),
     workerStatusIdle: '待機中',
     workerStatusRunning: '実行中',
     workerStatusError: 'エラー',
@@ -491,11 +492,22 @@ export function AgentDispatchStage({
     return off;
   }, []);
 
-  // Cleanup timers on unmount
+  // Flush pending debounced edits & clear timers on unmount
   useEffect(() => {
     return () => {
-      if (pendingTimerRef.current) clearTimeout(pendingTimerRef.current);
-      if (savedBadgeTimerRef.current) clearTimeout(savedBadgeTimerRef.current);
+      if (pendingTimerRef.current) {
+        clearTimeout(pendingTimerRef.current);
+        pendingTimerRef.current = null;
+      }
+      if (savedBadgeTimerRef.current) {
+        clearTimeout(savedBadgeTimerRef.current);
+        savedBadgeTimerRef.current = null;
+      }
+      const pending = pendingPayloadRef.current;
+      if (pending) {
+        pendingPayloadRef.current = null;
+        void agentDispatchStore.saveAgentConfig(pending.agentId, pending.config).catch(() => {});
+      }
     };
   }, []);
 
@@ -1188,13 +1200,23 @@ export function AgentDispatchStage({
                                       {isLoadingCat && models.length === 0 ? copy.loadingModels : copy.defaultModelOption}
                                     </option>
                                     {!hasSavedModelInList && target.model && (
-                                      <option value={target.model}>{target.model}</option>
-                                    )}
-                                    {models.map((m) => (
-                                      <option key={m.id} value={m.id}>
-                                        {m.label && m.label !== m.id ? `${m.label} (${m.id})` : m.id}
+                                      <option value={target.model}>
+                                        {formatDispatchModelLabel(target.model) || target.model}
                                       </option>
-                                    ))}
+                                    )}
+                                    {models.map((m) => {
+                                      const cleanId = formatDispatchModelLabel(m.id) || m.id;
+                                      const cleanLabel = formatDispatchModelLabel(m.label) || m.label;
+                                      const display =
+                                        cleanLabel && cleanLabel !== cleanId
+                                          ? `${cleanLabel} (${cleanId})`
+                                          : cleanId;
+                                      return (
+                                        <option key={m.id} value={m.id}>
+                                          {display}
+                                        </option>
+                                      );
+                                    })}
                                   </select>
                                   <button
                                     type="button"
@@ -1313,7 +1335,12 @@ export function AgentDispatchStage({
                                 <span className="ad-worker-alias">{worker.targetAlias || workerCliLabel}</span>
                                 <span className="ad-worker-cli">{workerCliLabel}</span>
                                 {worker.workerModel && (
-                                  <span className="ad-worker-model kx-mono">{worker.workerModel}</span>
+                                  <span
+                                    className="ad-worker-model kx-mono"
+                                    title={formatDispatchModelLabel(worker.workerModel) || worker.workerModel}
+                                  >
+                                    {formatDispatchModelLabel(worker.workerModel) || worker.workerModel}
+                                  </span>
                                 )}
                                 <span className={`ad-tier-chip ${tierToneClass(worker.inheritedTier)}`}>
                                   {copy.tierLabels[worker.inheritedTier]}

@@ -1780,18 +1780,18 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 20px;
+  padding: max(20px, calc(env(titlebar-area-height, 0px) + 12px)) 20px 20px;
   animation: wl-fade-in 0.14s ease;
 }
 
 .wl-overlay-drawer {
   justify-content: flex-end;
-  padding: 10px;
+  padding: calc(env(titlebar-area-height, 0px) + 10px) 10px 10px;
 }
 
 .wl-modal {
   width: 100%;
-  max-height: calc(100vh - 40px);
+  max-height: min(calc(100vh - 40px), calc(100vh - env(titlebar-area-height, 0px) - 32px));
   display: flex;
   flex-direction: column;
   background: var(--th-modal-bg, var(--surface-elev, var(--mx-panel)));
@@ -1813,7 +1813,8 @@
 .wl-drawer {
   width: 100%;
   max-width: 480px;
-  height: calc(100vh - 20px);
+  height: calc(100vh - env(titlebar-area-height, 0px) - 20px);
+  max-height: 100%;
   display: flex;
   flex-direction: column;
   background: var(--th-modal-bg, var(--surface-elev, var(--mx-panel)));

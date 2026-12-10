@@ -31,7 +31,7 @@ import type { PortalSettings, ServerInfo } from '../shared/types';
 
 const SMOKE = process.env.KITSUNE_SMOKE === '1';
 const DEV_URL = process.env.VITE_DEV_SERVER_URL ?? '';
-const PRODUCT_VERSION = '1.2.5';
+const PRODUCT_VERSION = '1.2.6';
 const WEBVIEW_PARTITION = 'persist:jay-browser';
 
 let uiVariant: 'rebuilt' | 'original' = 'original';

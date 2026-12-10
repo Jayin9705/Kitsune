@@ -257,10 +257,10 @@ button { font-family: inherit; }
 .checkrow input { margin-top: 2px; accent-color: var(--gold); }
 
 /* ------------------------------------------------------------------ modal / log */
-.modal { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center; padding: 28px; -webkit-app-region: no-drag; }
+.modal { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center; padding: max(28px, calc(env(titlebar-area-height, 0px) + 12px)) 28px 28px; -webkit-app-region: no-drag; }
 .modal__backdrop { position: absolute; inset: 0; background: rgba(0, 0, 0, .55); }
 .modal__panel {
-  position: relative; z-index: 1; width: min(980px, 100%); max-height: 82vh; display: flex; flex-direction: column;
+  position: relative; z-index: 1; width: min(980px, 100%); max-height: min(82vh, calc(100vh - env(titlebar-area-height, 0px) - 40px)); display: flex; flex-direction: column;
   background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: hidden;
   box-shadow: 0 24px 60px rgba(0, 0, 0, .45);
 }

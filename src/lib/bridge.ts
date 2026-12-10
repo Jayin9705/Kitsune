@@ -36,7 +36,7 @@ const MOCK_SERVER: ServerInfo = {
 const MOCK_APP: AppInfo = {
   name: 'Kitsune · mock',
   isPackaged: false,
-  productVersion: '1.2.5',
+  productVersion: '1.2.6',
   electron: '—',
   chrome: '—',
   node: '—',

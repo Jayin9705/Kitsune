@@ -2,7 +2,7 @@
  * Public entry point for Kitsune UI extras (`vendor/renderer/assets/kitsune-extras-ui.js`).
  * Exports `RailUpdateBadge`, `SystemExtras`, `ModelShareCardAction`, `ModelShareHubAction`,
  * `ModelShareModal`, `ModelShareSection`, `AgentDispatchStage`, `AgentDispatchPickerBadge`,
- * and `AgentDispatchToolbarControl` wrapped in safe React error boundaries.
+ * `AgentDispatchToolbarControl`, and `AgentDispatchResultCard` wrapped in safe React error boundaries.
  */
 
 import React from 'react';
@@ -19,6 +19,11 @@ import {
   type AgentDispatchStageProps,
 } from './AgentDispatchStage';
 import {
+  AgentDispatchResultCard as AgentDispatchResultCardInner,
+  type AgentDispatchResultCardProps,
+  type NativeMarkdownProps,
+} from './AgentDispatchResultCard';
+import {
   ModelShareCardAction as ModelShareCardActionInner,
   ModelShareHubAction as ModelShareHubActionInner,
   ModelShareModal as ModelShareModalInner,
@@ -33,6 +38,7 @@ import { SystemExtras as SystemExtrasInner, type SystemExtrasProps } from './Sys
 
 interface BoundaryProps {
   silent?: boolean;
+  fallback?: React.ReactNode;
   children: React.ReactNode;
 }
 
@@ -52,6 +58,7 @@ class ExtrasErrorBoundary extends React.Component<BoundaryProps, BoundaryState> 
 
   render(): React.ReactNode {
     if (this.state.error) {
+      if (this.props.fallback !== undefined) return this.props.fallback;
       if (this.props.silent) return null;
       return (
         <div className="kx-card kx-error-fallback" role="alert">
@@ -147,8 +154,17 @@ export function AgentDispatchToolbarControl(props: AgentDispatchToolbarControlPr
   );
 }
 
+export function AgentDispatchResultCard(props: AgentDispatchResultCardProps): React.ReactElement {
+  return (
+    <ExtrasErrorBoundary silent fallback={props.fallback}>
+      <AgentDispatchResultCardInner {...props} />
+    </ExtrasErrorBoundary>
+  );
+}
+
 export type {
   AgentDispatchPickerBadgeProps,
+  AgentDispatchResultCardProps,
   AgentDispatchStageProps,
   AgentDispatchToolbarControlProps,
   ModelShareCardActionProps,
@@ -157,6 +173,7 @@ export type {
   ModelShareSectionProps,
   NativeBrandIconComponent,
   NativeBrandIconProps,
+  NativeMarkdownProps,
   RailUpdateBadgeProps,
   SystemExtrasProps,
 };

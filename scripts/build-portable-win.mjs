@@ -378,6 +378,10 @@ function verifyInputs() {
       'globalThis["__kitsuneAgentDispatch"]?.["handlesTool"]?.(af)',
     ],
     [
+      'agent-dispatch host.deleteSession cleanup hook',
+      'globalThis["__kitsuneAgentDispatch"]?.["onSessionDeleted"]?.(b10)',
+    ],
+    [
       'telemetry unconditional TTFT capture (Runner bB)',
       'if(this["firstByteAt"]===null&&this["snapshot"]["startedAt"]&&((a10["type"]==="text"&&a10["delta"])||(a10["type"]==="reasoning"&&a10["delta"])||a10["type"]==="tool"))',
     ],

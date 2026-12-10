@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   PERMISSION_TIERS,
   PERMISSION_TIER_RANK,
+  formatDispatchModelLabel,
   type DispatchStateResponse,
 } from '../shared/dispatch-types';
 import {
@@ -135,6 +136,7 @@ function createMockHost(
   const agentModeOverrides = new Map<string, string>();
   const titleOverrides = new Map<string, string>();
   const userStoppedTurns = new Map<string, string>();
+  const oneShotSessions = new Set<string>();
   const liveTaskIds = new Map<string, string>();
   const recentPrompts = new Map<string, { sessionKey: string; taskId: string; queued: boolean }>();
   const promptCalls: Array<{ req: Record<string, unknown>; opts?: { presetSessionId?: string } }> = [];
@@ -160,6 +162,7 @@ function createMockHost(
     agentModeOverrides,
     titleOverrides,
     userStoppedTurns,
+    oneShotSessions,
     lastSettledByKey: lastSettled,
     liveTaskId: (key) => liveTaskIds.get(key) ?? null,
     snapshotFor: (key) => (snapshots.has(key) ? { snapshot: snapshots.get(key) } : null),
@@ -243,6 +246,7 @@ function createMockHost(
     lastSettled,
     liveTaskIds,
     userStoppedTurns,
+    oneShotSessions,
     agentModeOverrides,
     settledListeners,
     getSessionsChangedCount: () => sessionsChangedCount,
@@ -734,7 +738,8 @@ describe('Agent Dispatch Execution: Subagent Async Dispatch, Reuse, Live Permiss
       expect(req1.opts?.presetSessionId).toBeTruthy();
       expect(req1.req.sessionKey).toBeUndefined();
       expect(req1.req.agentMode).toBe('auto-approve'); // inherited full-access!
-      expect(req1.req.naming).toEqual({ title: 'vibe-deepseek' }); // clean title, NO ⚡ prefix!
+      // Native two-stage naming: placeholder title + clean raw task opening (NO context/permission prefixes!)
+      expect(req1.req.naming).toEqual({ title: 'vibe-deepseek', opening: 'Implement feature A' });
       expect(String(req1.req.clientRef)).toMatch(/^dispatch:vibe-fast:[0-9a-f-]{36}$/);
 
       const workerKey1 = `vibe:${req1.opts!.presetSessionId}`;
@@ -762,7 +767,8 @@ describe('Agent Dispatch Execution: Subagent Async Dispatch, Reuse, Live Permiss
       expect(mock.getSessionsChangedCount()).toBe(1);
       expect(mock.adoptedCalls).toHaveLength(0);
 
-      expect(suppressed).toContain(workerKey1);
+      // Native session auto-naming is NOT suppressed for dispatched worker sessions
+      expect(suppressed).toEqual([]);
       expect(svc.isDelegatedWorker(workerKey1)).toBe(true);
       expect(svc.getPermissionTier('vibe', req1.opts!.presetSessionId)).toBe('full-access');
       expect(svc.getVibeMode(req1.opts!.presetSessionId)).toBe('auto-approve');
@@ -835,6 +841,7 @@ describe('Agent Dispatch Execution: Subagent Async Dispatch, Reuse, Live Permiss
       const req2 = mock.promptCalls[2];
       expect(req2.opts?.presetSessionId).toBeUndefined();
       expect(req2.req.sessionKey).toBe(workerKey1);
+      expect(req2.req.naming).toBeUndefined(); // Reused turn does not overwrite existing session title
       expect(req2.req.clientRef).not.toBe(req1.req.clientRef); // Bug 1 fix: unique clientRef!
       expect(req2.req.agentMode).toBe('plan'); // live re-evaluated downgrade!
       expect(svc.getPermissionTier('vibe', workerKey1)).toBe('read-only');
@@ -958,11 +965,11 @@ describe('Agent Dispatch Execution: Subagent Async Dispatch, Reuse, Live Permiss
       const r1 = await svc.callTool(DISPATCH_TOOL_NAME, { task: 'Step 1' }, 'antigravity:p-rec');
       expect(r1.ok).toBe(true);
       expect(JSON.parse(r1.message).workerSessionKey).toBe('vibe:host-assigned-1');
-      // ZERO ghost key in listWorkers!
+      // ZERO ghost key in listWorkers, and native auto-naming is NOT suppressed!
       expect(svc.listWorkers('antigravity:p-rec').map((w) => w.workerSessionKey)).toEqual([
         'vibe:host-assigned-1',
       ]);
-      expect(suppressed).toContain('vibe:host-assigned-1');
+      expect(suppressed).toEqual([]);
       expect(mock.originNotes[0]).toMatchObject({ sessionKey: 'vibe:host-assigned-1', taskId: 't-fresh-1' });
       expect(mock.spawnedPromptCalls[0]).toMatchObject({ sessionKey: 'vibe:host-assigned-1', taskId: 't-fresh-1' });
 
@@ -1064,8 +1071,14 @@ describe('Agent Dispatch Execution: Subagent Async Dispatch, Reuse, Live Permiss
       // Parent is still busy -> ZERO wakeup calls fired yet!
       expect(mock.promptCalls.filter((c) => c.req.sessionKey === pBusy)).toHaveLength(0);
 
-      // Parent settles normally -> ONE combined coalesced wakeup turn containing BOTH d1 & d2 + running="1" for d3!
+      // Parent settles while d3 is STILL running -> Wait-All Barrier HOLDS [d1, d2] until d3 also settles!
       mock.emitSettled(pBusy, 'p-turn-1', { text: 'Waiting for workers...' });
+      await new Promise((r) => setTimeout(r, 110));
+      expect(mock.promptCalls.filter((c) => c.req.sessionKey === pBusy)).toHaveLength(0);
+
+      // Now d3 settles -> ONE single combined coalesced wakeup containing d1, d2, AND d3 (zero intermediate wakeups!),
+      // and parallel d3 auto-evicts without clobbering d1's reusable slot!
+      mock.emitSettled(d3.workerSessionKey, d3.taskId, { text: 'Audit complete' });
       await vi.waitFor(() =>
         expect(mock.promptCalls.filter((c) => c.req.sessionKey === pBusy)).toHaveLength(1),
       );
@@ -1075,14 +1088,8 @@ describe('Agent Dispatch Execution: Subagent Async Dispatch, Reuse, Live Permiss
       expect(combinedText).toContain('Store written');
       expect(combinedText).toContain('target="Vibe"');
       expect(combinedText).toContain('Tests written');
-      expect(combinedText).toContain('<dispatch-pending running="1">');
-
-      // Finish parent's wakeup turn, then settle parallel d3 -> d3 auto-evicts without clobbering d1's reusable slot!
-      mock.emitSettled(pBusy, `t-${mock.promptCalls.length}`, { text: 'Got first 2.' });
-      mock.emitSettled(d3.workerSessionKey, d3.taskId, { text: 'Audit complete' });
-      await vi.waitFor(() =>
-        expect(mock.promptCalls.filter((c) => c.req.sessionKey === pBusy)).toHaveLength(2),
-      );
+      expect(combinedText).toContain('Audit complete');
+      expect(combinedText).not.toContain('<dispatch-pending');
       expect(svc.listWorkers(pBusy).map((w) => w.workerSessionKey).sort()).toEqual(
         [d1.workerSessionKey, d2.workerSessionKey].sort(),
       );
@@ -1639,6 +1646,7 @@ describe('purify-server.mjs: 100% Idempotency, All 8 Mistral Vibe Bug Fixes & Ag
       'dispatchAgyHandshakeFacts',
       'dispatchPiEnv',
       'dispatchDshEnv',
+      'dispatchDeleteSession',
       // Telemetry fixes
       'ttfbExpose',
       'telemetryRunnerTtfbField',
@@ -1916,6 +1924,9 @@ describe('purify-server.mjs: 100% Idempotency, All 8 Mistral Vibe Bug Fixes & Ag
     );
     expect(patchedSrc).toContain(
       '_dp=globalThis["__kitsuneAgentDispatch"]?.["getPolicyPrompt"]?.(q5,z6,!F10||S5["freshNative"]),_dps=typeof _dp=="string"?(q5==="claude"?_dp:""):(_dp?.["system"]||""),_dpp=typeof _dp=="string"?(q5!=="claude"?_dp:""):(_dp?.["prefix"]||"")',
+    );
+    expect(patchedSrc).toContain(
+      'TZs(b10),this["forgetMessagingTarget"](b10),globalThis["__kitsuneAgentDispatch"]?.["onSessionDeleted"]?.(b10);',
     );
   });
 
@@ -2264,5 +2275,560 @@ describe('purify-server.mjs: 100% Idempotency, All 8 Mistral Vibe Bug Fixes & Ag
     runnerNow = 53_000;
     runnerObj.applyEvent({ type: 'text', delta: 'Hello' });
     expect(runnerObj.snapshot.ttfbMs).toBe(750);
+  });
+});
+
+// ============================================================================
+// 5. Optimizations #1-#3 & Proactive Latent Bug Fixes
+// ============================================================================
+
+describe('Agent Dispatch Optimizations: Strict Reuse, Auto-Naming, Wait-All Barrier, Lifecycle & Internal Guards', () => {
+  it('formats model labels cleanly while preserving raw internal model IDs for host.prompt execution', async () => {
+    // Pure formatDispatchModelLabel checks
+    expect(formatDispatchModelLabel('profile:share:vibe-mxcruo37sqc:deepseek-v4-1-flash-1017')).toBe(
+      'deepseek-v4-1-flash-1017',
+    );
+    expect(formatDispatchModelLabel('share:acct-42:gpt-5.4')).toBe('gpt-5.4');
+    expect(formatDispatchModelLabel('profile:custom-1:claude-opus-4-6:200k')).toBe('claude-opus-4-6:200k');
+    expect(formatDispatchModelLabel('claude-sonnet-4-6')).toBe('claude-sonnet-4-6');
+    expect(formatDispatchModelLabel(null)).toBe('');
+    expect(formatDispatchModelLabel(undefined)).toBe('');
+    expect(formatDispatchModelLabel('   ')).toBe('');
+
+    const homeDir = makeTmpDir('kitsune-ad-model-label-');
+    const mock = createMockHost();
+    const svc = createAgentDispatchService({ host: mock.host, homeDir });
+    const rawSharedModel = 'profile:share:vibe-mxcruo37sqc:deepseek-v4-1-flash-1017';
+    try {
+      await svc.saveConfig({
+        agent: 'antigravity',
+        config: {
+          enabled: true,
+          triggerMode: 'active',
+          reuseSession: true,
+          customPrompt: '',
+          targets: [
+            {
+              id: 'vibe-shared',
+              alias: 'Vibe Shared',
+              agent: 'vibe',
+              model: rawSharedModel,
+              effort: 'high',
+              roleNote: 'Shared model coding',
+              enabled: true,
+            },
+          ],
+        },
+      });
+
+      const parentKey = 'antigravity:p-model';
+      const prompt = svc.getPolicyPrompt('antigravity', parentKey, true);
+      expect(prompt.prefix).toContain('model="deepseek-v4-1-flash-1017"');
+      expect(prompt.prefix).not.toContain('profile:share:');
+
+      const tools = svc.getTools(parentKey);
+      expect(tools[0].description).toContain('model=deepseek-v4-1-flash-1017');
+      expect(tools[0].description).not.toContain('profile:share:');
+
+      // Strict single-slot reuse wording: NEVER encourages fresh: true for "unrelated work"
+      expect(prompt.prefix.toLowerCase()).not.toContain('unrelated work');
+      const freshDesc = String(
+        ((tools[0].inputSchema.properties as Record<string, Record<string, unknown>>).fresh || {}).description,
+      );
+      expect(freshDesc.toLowerCase()).not.toContain('unrelated work');
+      expect(freshDesc).toContain('concurrent parallel instances');
+
+      const res = await svc.callTool(
+        DISPATCH_TOOL_NAME,
+        { target: 'Vibe Shared', task: 'Build dashboard widget' },
+        parentKey,
+      );
+      expect(res.ok).toBe(true);
+      const parsed = JSON.parse(res.message);
+      expect(parsed.model).toBe('deepseek-v4-1-flash-1017');
+      // Raw internal model ID MUST still be sent to host.prompt!
+      expect(mock.promptCalls[0].req.model).toBe(rawSharedModel);
+
+      mock.emitSettled(parsed.workerSessionKey, parsed.taskId, { text: 'Widget built.' });
+      await vi.waitFor(() => expect(mock.promptCalls).toHaveLength(2));
+      const wakeupPrompt = String(mock.promptCalls[1].req.prompt);
+      expect(wakeupPrompt).toContain('model="deepseek-v4-1-flash-1017"');
+      expect(wakeupPrompt).not.toContain('profile:share:');
+    } finally {
+      svc.dispose();
+    }
+  });
+
+  it('passes clean raw task in naming.opening (without permission prefix or context) and never calls suppressTitle', async () => {
+    const homeDir = makeTmpDir('kitsune-ad-naming-');
+    const suppressed: string[] = [];
+    const mock = createMockHost({
+      agentCards: [
+        { id: 'antigravity', label: 'Antigravity', installed: true, capabilities: { resume: true } },
+        { id: 'pi', label: 'Pi', installed: true, capabilities: { resume: true } },
+      ],
+    });
+    const svc = createAgentDispatchService({
+      host: mock.host,
+      homeDir,
+      suppressTitle: (k) => suppressed.push(k),
+      getPermissionContext: () => ({ agentMode: 'plan' }), // Forces READ_ONLY_PROMPT_CONSTRAINT on `pi`!
+    });
+
+    try {
+      await svc.saveConfig({
+        agent: 'antigravity',
+        config: {
+          enabled: true,
+          triggerMode: 'active',
+          reuseSession: true,
+          customPrompt: '',
+          targets: [
+            { id: 'pi-1', alias: 'Pi Auditor', agent: 'pi', model: null, effort: null, roleNote: '', enabled: true },
+          ],
+        },
+      });
+
+      const res = await svc.callTool(
+        DISPATCH_TOOL_NAME,
+        {
+          target: 'Pi Auditor',
+          task: 'Audit authentication token expiry logic',
+          context: 'Extra context that must not pollute naming.opening',
+        },
+        'antigravity:p-name',
+      );
+      expect(res.ok).toBe(true);
+      expect(suppressed).toEqual([]);
+      expect(mock.promptCalls).toHaveLength(1);
+      const req = mock.promptCalls[0].req;
+      expect(String(req.prompt)).toContain('[Permission Policy: READ-ONLY]');
+      expect(String(req.prompt)).toContain('## Context');
+      expect(req.naming).toEqual({
+        title: 'Pi Auditor',
+        opening: 'Audit authentication token expiry logic',
+      });
+    } finally {
+      svc.dispose();
+    }
+  });
+
+  it('evicts idle cached worker slots when reuseSession toggles true -> false in saveConfig', async () => {
+    const homeDir = makeTmpDir('kitsune-ad-reuse-toggle-');
+    const mock = createMockHost();
+    const svc = createAgentDispatchService({ host: mock.host, homeDir });
+
+    try {
+      await svc.saveConfig({
+        agent: 'antigravity',
+        config: {
+          enabled: true,
+          triggerMode: 'active',
+          reuseSession: true,
+          customPrompt: '',
+          targets: [
+            { id: 'vibe-1', alias: 'Vibe', agent: 'vibe', model: null, effort: null, roleNote: '', enabled: true },
+            { id: 'claude-1', alias: 'Claude', agent: 'claude', model: null, effort: null, roleNote: '', enabled: true },
+          ],
+        },
+      });
+
+      const parentKey = 'antigravity:p-reuse-toggle';
+      const d1 = JSON.parse((await svc.callTool(DISPATCH_TOOL_NAME, { target: 'Vibe', task: 'Idle task' }, parentKey)).message);
+      const d2 = JSON.parse((await svc.callTool(DISPATCH_TOOL_NAME, { target: 'Claude', task: 'Running task' }, parentKey)).message);
+      mock.emitSettled(d1.workerSessionKey, d1.taskId, { text: 'Idle done' });
+      await vi.waitFor(() =>
+        expect(svc.listWorkers(parentKey).find((w) => w.workerSessionKey === d1.workerSessionKey)?.status).toBe('idle'),
+      );
+      expect(svc.listWorkers(parentKey)).toHaveLength(2);
+
+      // Toggle reuseSession true -> false: idle d1 is immediately evicted; running d2 remains visible until settled
+      const nextState = await svc.saveConfig({
+        agent: 'antigravity',
+        config: {
+          enabled: true,
+          triggerMode: 'active',
+          reuseSession: false,
+          customPrompt: '',
+          targets: [
+            { id: 'vibe-1', alias: 'Vibe', agent: 'vibe', model: null, effort: null, roleNote: '', enabled: true },
+            { id: 'claude-1', alias: 'Claude', agent: 'claude', model: null, effort: null, roleNote: '', enabled: true },
+          ],
+        },
+      });
+      expect(nextState.workers.map((w) => w.workerSessionKey)).toEqual([d2.workerSessionKey]);
+      expect(svc.isDelegatedWorker(d1.workerSessionKey)).toBe(true);
+
+      // Once d2 settles under reuseSession: false, it is also auto-evicted cleanly!
+      mock.emitSettled(d2.workerSessionKey, d2.taskId, { text: 'Running done' });
+      await vi.waitFor(() => expect(svc.listWorkers(parentKey)).toEqual([]));
+      expect(svc.isDelegatedWorker(d2.workerSessionKey)).toBe(true);
+    } finally {
+      svc.dispose();
+    }
+  });
+
+  it('implements Wait-All Batch Barrier: 3 parallel workers produce 1 single combined wakeup with zero intermediate wakeups', async () => {
+    const homeDir = makeTmpDir('kitsune-ad-waitall-');
+    const mock = createMockHost({
+      agentCards: [
+        { id: 'antigravity', label: 'Antigravity', installed: true, capabilities: { resume: true } },
+        { id: 'claude', label: 'Claude Code', installed: true, capabilities: { resume: true } },
+        { id: 'codex', label: 'Codex', installed: true, capabilities: { resume: true } },
+        { id: 'vibe', label: 'Mistral Vibe', installed: true, capabilities: { resume: true } },
+      ],
+    });
+    const svc = createAgentDispatchService({ host: mock.host, homeDir });
+
+    try {
+      await svc.saveConfig({
+        agent: 'antigravity',
+        config: {
+          enabled: true,
+          triggerMode: 'active',
+          reuseSession: true,
+          customPrompt: '',
+          targets: [
+            { id: 'claude-1', alias: 'Claude Code', agent: 'claude', model: null, effort: null, roleNote: '', enabled: true },
+            { id: 'codex-1', alias: 'Codex', agent: 'codex', model: null, effort: null, roleNote: '', enabled: true },
+            { id: 'vibe-1', alias: 'Mistral Vibe', agent: 'vibe', model: null, effort: null, roleNote: '', enabled: true },
+          ],
+        },
+      });
+
+      const parentKey = 'antigravity:p-waitall';
+      const w1 = JSON.parse((await svc.callTool(DISPATCH_TOOL_NAME, { target: 'Claude Code', task: 'Part 1' }, parentKey)).message);
+      const w2 = JSON.parse((await svc.callTool(DISPATCH_TOOL_NAME, { target: 'Codex', task: 'Part 2' }, parentKey)).message);
+      const w3 = JSON.parse((await svc.callTool(DISPATCH_TOOL_NAME, { target: 'Mistral Vibe', task: 'Part 3' }, parentKey)).message);
+
+      // Worker 1 finishes -> held! Zero parent wakeups!
+      mock.emitSettled(w1.workerSessionKey, w1.taskId, { text: 'Part 1 complete' });
+      await new Promise((r) => setTimeout(r, 110));
+      expect(mock.promptCalls.filter((c) => c.req.sessionKey === parentKey)).toHaveLength(0);
+
+      // Worker 2 finishes -> still held! Zero parent wakeups!
+      mock.emitSettled(w2.workerSessionKey, w2.taskId, { text: 'Part 2 complete' });
+      await new Promise((r) => setTimeout(r, 110));
+      expect(mock.promptCalls.filter((c) => c.req.sessionKey === parentKey)).toHaveLength(0);
+
+      // Worker 3 finishes -> ONE single coalesced wakeup with ALL 3 reports and NO <dispatch-pending>!
+      mock.emitSettled(w3.workerSessionKey, w3.taskId, { text: 'Part 3 complete' });
+      await vi.waitFor(() =>
+        expect(mock.promptCalls.filter((c) => c.req.sessionKey === parentKey)).toHaveLength(1),
+      );
+      const wakePrompt = String(mock.promptCalls.find((c) => c.req.sessionKey === parentKey)!.req.prompt);
+      expect(wakePrompt.match(/<dispatch-result /g)).toHaveLength(3);
+      expect(wakePrompt).toContain('Part 1 complete');
+      expect(wakePrompt).toContain('Part 2 complete');
+      expect(wakePrompt).toContain('Part 3 complete');
+      expect(wakePrompt).not.toContain('<dispatch-pending');
+    } finally {
+      svc.dispose();
+    }
+  });
+
+  it('wakes parent immediately on worker error (smart error escape hatch) and delivers remaining sibling follow-up cleanly', async () => {
+    const homeDir = makeTmpDir('kitsune-ad-error-wake-');
+    const mock = createMockHost();
+    const svc = createAgentDispatchService({ host: mock.host, homeDir });
+
+    try {
+      await svc.saveConfig({
+        agent: 'antigravity',
+        config: {
+          enabled: true,
+          triggerMode: 'active',
+          reuseSession: true,
+          customPrompt: '',
+          targets: [
+            { id: 'claude-1', alias: 'Claude', agent: 'claude', model: null, effort: null, roleNote: '', enabled: true },
+            { id: 'vibe-1', alias: 'Vibe', agent: 'vibe', model: null, effort: null, roleNote: '', enabled: true },
+          ],
+        },
+      });
+
+      const parentKey = 'antigravity:p-err-escape';
+      const wA = JSON.parse((await svc.callTool(DISPATCH_TOOL_NAME, { target: 'Claude', task: 'Task A' }, parentKey)).message);
+      const wB = JSON.parse((await svc.callTool(DISPATCH_TOOL_NAME, { target: 'Vibe', task: 'Task B' }, parentKey)).message);
+      const wC = JSON.parse((await svc.callTool(DISPATCH_TOOL_NAME, { target: 'Vibe', task: 'Task C', fresh: true }, parentKey)).message);
+
+      // wA completes cleanly -> held because wB & wC are still running
+      mock.emitSettled(wA.workerSessionKey, wA.taskId, { text: 'A succeeded' });
+      await new Promise((r) => setTimeout(r, 100));
+      expect(mock.promptCalls.filter((c) => c.req.sessionKey === parentKey)).toHaveLength(0);
+
+      // wB fails -> smart error escape hatch wakes parent IMMEDIATELY with [wA, wB] + running="1"!
+      mock.emitSettled(wB.workerSessionKey, wB.taskId, { text: '' }, { error: 'Provider 503' });
+      await vi.waitFor(() =>
+        expect(mock.promptCalls.filter((c) => c.req.sessionKey === parentKey)).toHaveLength(1),
+      );
+      const firstWake = mock.promptCalls.filter((c) => c.req.sessionKey === parentKey)[0];
+      const firstText = String(firstWake.req.prompt);
+      expect(firstText).toContain('A succeeded');
+      expect(firstText).toContain('status="error"');
+      expect(firstText).toContain('Error: Provider 503');
+      expect(firstText).toContain('<dispatch-pending running="1">');
+
+      // Parent settles its error-handling turn, then slow sibling wC finishes -> clean follow-up wakeup!
+      const parentTaskId = mock.liveTaskIds.get(parentKey)!;
+      mock.emitSettled(parentKey, parentTaskId, { text: 'Noted B error, waiting on C.' });
+      mock.emitSettled(wC.workerSessionKey, wC.taskId, { text: 'C finished late' });
+      await vi.waitFor(() =>
+        expect(mock.promptCalls.filter((c) => c.req.sessionKey === parentKey)).toHaveLength(2),
+      );
+      const secondText = String(mock.promptCalls.filter((c) => c.req.sessionKey === parentKey)[1].req.prompt);
+      expect(secondText).toContain('C finished late');
+      expect(secondText).not.toContain('<dispatch-pending');
+    } finally {
+      svc.dispose();
+    }
+  });
+
+  it('guards concurrent dispatch launches with pendingLaunchCountByParent and unblocks on launch failure', async () => {
+    const homeDir = makeTmpDir('kitsune-ad-launch-race-');
+    let failSecondLaunch = false;
+    let releaseSlowWorkdir: (() => void) | null = null;
+    let workdirCalls = 0;
+
+    const mock = createMockHost({
+      workdirForSession: async () => {
+        workdirCalls += 1;
+        if (workdirCalls === 2 || workdirCalls === 4) {
+          await new Promise<void>((resolve) => {
+            releaseSlowWorkdir = resolve;
+          });
+        }
+        return 'D:\\repo\\demo';
+      },
+      prompt: async (req, opts) => {
+        if (failSecondLaunch && String(req.prompt || '').includes('SLOW_FAIL')) {
+          throw new Error('Spawn failure');
+        }
+        mock.promptCalls.push({ req, opts });
+        const agent = String(req.agent || String(req.sessionKey || 'vibe').split(':')[0]);
+        const sessionKey =
+          typeof req.sessionKey === 'string' && req.sessionKey
+            ? req.sessionKey
+            : `${agent}:${opts?.presetSessionId || 'auto'}`;
+        const taskId = `lt-${mock.promptCalls.length}`;
+        if (String(req.prompt || '').includes('FAST_SIBLING')) {
+          mock.snapshots.set(sessionKey, { taskId, phase: 'done', text: 'Fast sibling done' });
+          mock.lastSettled.set(sessionKey, { taskId, phase: 'done', text: 'Fast sibling done' });
+          return { sessionKey, taskId };
+        }
+        mock.snapshots.set(sessionKey, { taskId, phase: 'streaming', text: '' });
+        mock.liveTaskIds.set(sessionKey, taskId);
+        return { sessionKey, taskId };
+      },
+    });
+    const svc = createAgentDispatchService({ host: mock.host, homeDir });
+
+    try {
+      await svc.saveConfig({
+        agent: 'antigravity',
+        config: {
+          enabled: true,
+          triggerMode: 'active',
+          reuseSession: true,
+          customPrompt: '',
+          targets: [
+            { id: 'claude-1', alias: 'Claude', agent: 'claude', model: null, effort: null, roleNote: '', enabled: true },
+            { id: 'vibe-1', alias: 'Vibe', agent: 'vibe', model: null, effort: null, roleNote: '', enabled: true },
+          ],
+        },
+      });
+
+      // (a) Fast sibling finishes while slow sibling is still awaiting workdirForSession -> held until BOTH finish!
+      const p1 = 'antigravity:p-race-ok';
+      const fastPromise = svc.callTool(DISPATCH_TOOL_NAME, { target: 'Claude', task: 'FAST_SIBLING A' }, p1);
+      const slowPromise = svc.callTool(DISPATCH_TOOL_NAME, { target: 'Vibe', task: 'Slow sibling B' }, p1);
+      await fastPromise;
+      await new Promise((r) => setTimeout(r, 110));
+      // Still 0 parent wakeups while slow sibling is launching!
+      expect(mock.promptCalls.filter((c) => c.req.sessionKey === p1)).toHaveLength(0);
+
+      releaseSlowWorkdir!();
+      const slowRes = JSON.parse((await slowPromise).message);
+      await new Promise((r) => setTimeout(r, 100));
+      // Still 0 parent wakeups while slow sibling is running!
+      expect(mock.promptCalls.filter((c) => c.req.sessionKey === p1)).toHaveLength(0);
+
+      mock.emitSettled(slowRes.workerSessionKey, slowRes.taskId, { text: 'Slow sibling done' });
+      await vi.waitFor(() => expect(mock.promptCalls.filter((c) => c.req.sessionKey === p1)).toHaveLength(1));
+      const raceWake = String(mock.promptCalls.find((c) => c.req.sessionKey === p1)!.req.prompt);
+      expect(raceWake).toContain('Fast sibling done');
+      expect(raceWake).toContain('Slow sibling done');
+
+      // (b) Slow sibling FAILS during host.prompt -> finally decrements pendingLaunchCount and immediately unblocks fast sibling!
+      failSecondLaunch = true;
+      const p2 = 'antigravity:p-race-fail';
+      const fastPromise2 = svc.callTool(DISPATCH_TOOL_NAME, { target: 'Claude', task: 'FAST_SIBLING C' }, p2);
+      const slowPromise2 = svc.callTool(DISPATCH_TOOL_NAME, { target: 'Vibe', task: 'SLOW_FAIL D' }, p2);
+      await fastPromise2;
+      await new Promise((r) => setTimeout(r, 100));
+      expect(mock.promptCalls.filter((c) => c.req.sessionKey === p2)).toHaveLength(0);
+
+      releaseSlowWorkdir!();
+      const failRes = await slowPromise2;
+      expect(failRes.ok).toBe(false);
+      await vi.waitFor(() => expect(mock.promptCalls.filter((c) => c.req.sessionKey === p2)).toHaveLength(1));
+      expect(String(mock.promptCalls.find((c) => c.req.sessionKey === p2)!.req.prompt)).toContain('Fast sibling done');
+    } finally {
+      svc.dispose();
+    }
+  });
+
+  it('prevents Wait-All deadlocks in resetWorker and handles onSessionDeleted for child, parent, and sibling unblock', async () => {
+    const homeDir = makeTmpDir('kitsune-ad-lifecycle-');
+    const mock = createMockHost();
+    const svc = createAgentDispatchService({ host: mock.host, homeDir });
+
+    try {
+      await svc.saveConfig({
+        agent: 'antigravity',
+        config: {
+          enabled: true,
+          triggerMode: 'active',
+          reuseSession: true,
+          customPrompt: '',
+          targets: [
+            { id: 'claude-1', alias: 'Claude', agent: 'claude', model: null, effort: null, roleNote: '', enabled: true },
+            { id: 'vibe-1', alias: 'Vibe', agent: 'vibe', model: null, effort: null, roleNote: '', enabled: true },
+          ],
+        },
+      });
+
+      // 1) resetWorker deadlock prevention: A completes (buffered), B is reset -> parent immediately wakes with A!
+      const pReset = 'antigravity:p-reset-unblock';
+      const rA = JSON.parse((await svc.callTool(DISPATCH_TOOL_NAME, { target: 'Claude', task: 'A work' }, pReset)).message);
+      const rB = JSON.parse((await svc.callTool(DISPATCH_TOOL_NAME, { target: 'Vibe', task: 'B stuck' }, pReset)).message);
+      mock.emitSettled(rA.workerSessionKey, rA.taskId, { text: 'A buffered result' });
+      await new Promise((r) => setTimeout(r, 100));
+      expect(mock.promptCalls.filter((c) => c.req.sessionKey === pReset)).toHaveLength(0);
+
+      await svc.resetWorker({ workerSessionKey: rB.workerSessionKey });
+      await vi.waitFor(() =>
+        expect(mock.promptCalls.filter((c) => c.req.sessionKey === pReset)).toHaveLength(1),
+      );
+      const resetWakeText = String(mock.promptCalls.find((c) => c.req.sessionKey === pReset)!.req.prompt);
+      expect(resetWakeText).toContain('A buffered result');
+      expect(resetWakeText).not.toContain('B stuck');
+
+      // 2) onSessionDeleted(idleWorker): evicts zombie cached slot so next dispatch creates a fresh session!
+      const pZombie = 'antigravity:p-zombie';
+      const z1 = JSON.parse((await svc.callTool(DISPATCH_TOOL_NAME, { target: 'Vibe', task: 'First run' }, pZombie)).message);
+      mock.emitSettled(z1.workerSessionKey, z1.taskId, { text: 'Done 1' });
+      await vi.waitFor(() => expect(mock.promptCalls.filter((c) => c.req.sessionKey === pZombie)).toHaveLength(1));
+      mock.emitSettled(pZombie, mock.liveTaskIds.get(pZombie)!, { text: 'ack' });
+      expect(svc.listWorkers(pZombie)).toHaveLength(1);
+
+      globalThis.__kitsuneAgentDispatch!.onSessionDeleted(z1.workerSessionKey);
+      expect(svc.listWorkers(pZombie)).toEqual([]);
+      expect(svc.isDelegatedWorker(z1.workerSessionKey)).toBe(true); // Anti-recursion preserved
+
+      const z2 = JSON.parse((await svc.callTool(DISPATCH_TOOL_NAME, { target: 'Vibe', task: 'Second run' }, pZombie)).message);
+      expect(z2.reused).toBe(false);
+      expect(z2.workerSessionKey).not.toBe(z1.workerSessionKey);
+
+      // 3) onSessionDeleted(runningChild): cancels without spurious wakeup AND unblocks buffered sibling!
+      const pChildDel = 'antigravity:p-child-del';
+      const cA = JSON.parse((await svc.callTool(DISPATCH_TOOL_NAME, { target: 'Claude', task: 'Sibling A' }, pChildDel)).message);
+      const cB = JSON.parse((await svc.callTool(DISPATCH_TOOL_NAME, { target: 'Vibe', task: 'Sibling B deleted' }, pChildDel)).message);
+      mock.emitSettled(cA.workerSessionKey, cA.taskId, { text: 'Sibling A buffered' });
+      await new Promise((r) => setTimeout(r, 100));
+      expect(mock.promptCalls.filter((c) => c.req.sessionKey === pChildDel)).toHaveLength(0);
+
+      svc.onSessionDeleted(cB.workerSessionKey);
+      // Late settlement from stopTurnAndAwaitExit on deleted cB must NOT produce spurious report!
+      mock.emitSettled(cB.workerSessionKey, cB.taskId, { error: 'Interrupted by user' });
+      await vi.waitFor(() =>
+        expect(mock.promptCalls.filter((c) => c.req.sessionKey === pChildDel)).toHaveLength(1),
+      );
+      const childDelWake = String(mock.promptCalls.find((c) => c.req.sessionKey === pChildDel)!.req.prompt);
+      expect(childDelWake).toContain('Sibling A buffered');
+      expect(childDelWake).not.toContain('Interrupted by user');
+
+      // 4) onSessionDeleted(parentSession): evicts child workers, stops running children, drops pending reports!
+      const pDel = 'antigravity:p-parent-del';
+      const dRun = JSON.parse((await svc.callTool(DISPATCH_TOOL_NAME, { target: 'Claude', task: 'Orphan worker' }, pDel)).message);
+      const dDone = JSON.parse((await svc.callTool(DISPATCH_TOOL_NAME, { target: 'Vibe', task: 'Buffered worker' }, pDel)).message);
+      mock.emitSettled(dDone.workerSessionKey, dDone.taskId, { text: 'Buffered before parent deleted' });
+      await vi.waitFor(() =>
+        expect(svc.listWorkers(pDel).find((w) => w.workerSessionKey === dDone.workerSessionKey)?.status).toBe('idle'),
+      );
+
+      svc.onSessionDeleted(pDel);
+      expect(svc.listWorkers(pDel)).toEqual([]);
+      expect(mock.stoppedKeys).toContain(dRun.workerSessionKey);
+
+      // Late settlement of orphaned worker must NEVER wake deleted parent!
+      mock.emitSettled(dRun.workerSessionKey, dRun.taskId, { text: 'Late orphan reply' });
+      await new Promise((r) => setTimeout(r, 120));
+      expect(mock.promptCalls.filter((c) => c.req.sessionKey === pDel)).toHaveLength(0);
+    } finally {
+      svc.dispose();
+    }
+  });
+
+  it('guards internal background sessions (oneShotSessions, sideQuestion, judgement) from prompt & MCP tool injection', async () => {
+    const homeDir = makeTmpDir('kitsune-ad-internal-guard-');
+    const mock = createMockHost();
+    const svc = createAgentDispatchService({
+      host: mock.host,
+      homeDir,
+      getPermissionContext: (_agent, sessionId) => {
+        if (sessionId === 'side-1') return { sideQuestion: true };
+        if (sessionId === 'judge-1') return { judgement: true };
+        return {};
+      },
+    });
+
+    try {
+      await svc.saveConfig({
+        agent: 'antigravity',
+        config: {
+          enabled: true,
+          triggerMode: 'active',
+          reuseSession: true,
+          customPrompt: '',
+          targets: [
+            { id: 'vibe-1', alias: 'Vibe', agent: 'vibe', model: null, effort: null, roleNote: '', enabled: true },
+          ],
+        },
+      });
+
+      // Normal user session receives tools, policy prompt, and active MCP signature
+      const normalKey = 'antigravity:normal-1';
+      expect(svc.getTools(normalKey)).toHaveLength(2);
+      expect(svc.getPolicyPrompt('antigravity', normalKey, true).prefix).toContain('<agent-dispatch mode="active">');
+      expect(svc.getMcpSignature('antigravity', normalKey)).toMatch(/^1-[0-9a-f]{8}$/);
+
+      // 1) oneShotSessions (会话自动起名 / 工作日志 AI 总结)
+      const oneShotKey = 'antigravity:oneshot-title-1';
+      mock.oneShotSessions.add(oneShotKey);
+      expect(svc.getTools(oneShotKey)).toEqual([]);
+      expect(svc.getPolicyPrompt('antigravity', oneShotKey, true)).toEqual({ system: '', prefix: '' });
+      expect(svc.getMcpSignature('antigravity', oneShotKey)).toBe('0');
+      expect(svc.getMcpSignature('antigravity', 'oneshot-title-1')).toBe('0');
+      expect((await svc.callTool(DISPATCH_TOOL_NAME, { task: 'nope' }, oneShotKey)).ok).toBe(false);
+
+      // 2) sideQuestion
+      const sideKey = 'antigravity:side-1';
+      expect(svc.getTools(sideKey)).toEqual([]);
+      expect(svc.getPolicyPrompt('antigravity', sideKey, true)).toEqual({ system: '', prefix: '' });
+      expect(svc.getMcpSignature('antigravity', sideKey)).toBe('0');
+      expect(svc.getMcpSignature('antigravity', 'side-1')).toBe('0');
+      expect((await svc.callTool(DISPATCH_TOOL_NAME, { task: 'nope' }, sideKey)).ok).toBe(false);
+
+      // 3) judgement
+      const judgeKey = 'antigravity:judge-1';
+      expect(svc.getTools(judgeKey)).toEqual([]);
+      expect(svc.getPolicyPrompt('antigravity', judgeKey, true)).toEqual({ system: '', prefix: '' });
+      expect(svc.getMcpSignature('antigravity', judgeKey)).toBe('0');
+      expect(svc.getMcpSignature('antigravity', 'judge-1')).toBe('0');
+      expect((await svc.callTool(RESET_WORKER_TOOL_NAME, {}, judgeKey)).ok).toBe(false);
+    } finally {
+      svc.dispose();
+    }
   });
 });

@@ -144,8 +144,11 @@ function patchOnce(src, fileLabel, { label, find, replace, already }) {
   throw new Error(`[patch-ui] anchor not found in ${fileLabel}: ${label}`);
 }
 
-function editRendererFile(relPath, fn) {
+function editRendererFile(relPath, fn, { optionalInSandbox = false } = {}) {
   const full = path.join(rendererDir, relPath);
+  if (optionalInSandbox && customVendorEnv && !fs.existsSync(full)) {
+    return;
+  }
   const before = fs.readFileSync(full, 'utf8');
   const after = fn(before, relPath);
   if (after !== before) {
@@ -739,8 +742,46 @@ editRendererFile('assets/triage-pending-lCQ0IVcJ.js', (s, f) => {
     replace: '"hub.keyOrigin.account-share":"跨智能体共享","hub.keyOrigin.manual":"自己添加"',
     already: '"hub.keyOrigin.account-share":"跨智能体共享"',
   });
+  s = patchOnce(s, f, {
+    label: 'bypass dead grantFile webview branch in L_n so artifact/workspace HTML previews render via /api/page (Xit/g2)',
+    find: 'pe=$&&!!ne&&!Re&&A0(e)&&(b?!dI(b.content):!!v),',
+    replace: 'pe=!1,/*kitsune-html-preview-ln-v1*/',
+    already: '/*kitsune-html-preview-ln-v1*/',
+  });
   return s;
 });
+
+// ---------------------------------------------------------------------------
+// 1b. Fix local HTML file preview (browser-shell-ySQ-EQV8.js + media-stream-jQAMA3zy.js)
+//     1) Guard null grantFile IPC results defensively in browser-shell.
+//     2) Bypass dead jay-file:// grantFile webview branch in right-hand doc preview (rc)
+//        so full HTML documents fall through cleanly to Kitsune's built-in /api/page (Xit/g2)
+//        sandboxed iframe previewer (preserving relative CSS/JS/img inlining + doc notes).
+// ---------------------------------------------------------------------------
+editRendererFile(
+  'assets/browser-shell-ySQ-EQV8.js',
+  (s, f) =>
+    patchOnce(s, f, {
+      label: 'guard null grantFile IPC response in browser-shell',
+      find: 'const n=await o.grantFile({root:r,path:e,remote:!!t});return"error"in n?null:',
+      replace: 'const n=await o.grantFile({root:r,path:e,remote:!!t});return!n||"error"in n?null:',
+      already: 'return!n||"error"in n?null:',
+    }),
+  { optionalInSandbox: true },
+);
+
+editRendererFile(
+  'assets/media-stream-jQAMA3zy.js',
+  (s, f) =>
+    patchOnce(s, f, {
+      label: 'bypass dead grantFile webview branch in rc right-hand doc tile HTML preview',
+      find: 'if(p&&me&&i==="preview"&&Ut(e)&&!(_&&Ja(M)))return t.jsx(Za,{path:e,fileName:s,text:_?M:"",browser:me,reloadKey:V+o});',
+      replace:
+        'if(!1&&p&&me&&i==="preview"&&Ut(e)&&!(_&&Ja(M)))return t.jsx(Za,{path:e,fileName:s,text:_?M:"",browser:me,reloadKey:V+o});',
+      already: 'if(!1&&p&&me&&i==="preview"&&Ut(e)&&!(_&&Ja(M)))return t.jsx(Za,',
+    }),
+  { optionalInSandbox: true },
+);
 
 // ---------------------------------------------------------------------------
 // 2. Patch desktop-app-CxaLn7oG.js (remove right-rail quota + WorklogStage HR + RailUpdateBadge Ij)
@@ -1404,6 +1445,17 @@ editRendererFile('assets/back-link-CjrrYOzb.js', (s, f) => {
     already: '/*kitsune-dispatch-toolbar-v1*/',
   });
 
+  // 3h2. Native Left-Aligned Collapsible <dispatch-result> Card in u2 (covers both live & settled turns).
+  //      Calls Mk() and oe(...) inside a dedicated hook-safe wrapper component `kitsuneDispatchResultWrap`
+  //      so u2 NEVER violates Rules of Hooks when switching between txe, lxe, and our card.
+  s = patchOnce(s, f, {
+    label: 'render <dispatch-result> wakeups via lazy AgentDispatchResultCard in u2',
+    find: 'function u2(e){const n=pw(e.text);return n?t.jsx(txe,{action:n,t:e.t}):t.jsx(lxe,{...e})}',
+    replace:
+      '/*kitsune-dispatch-result-v1*/const kitsuneDispatchResultLazy=d.lazy(()=>import("./kitsune-extras-ui.js").then(m=>({default:m.AgentDispatchResultCard})));function kitsuneDispatchResultWrap(e){const n=Mk(),s=oe(a=>a.locale),a=d.useCallback(r=>Dw(r,e.t||(o=>o)),[e.t]),r=t.jsx(lxe,{...e});return t.jsx(d.Suspense,{fallback:r,children:t.jsx(kitsuneDispatchResultLazy,{text:e.text,locale:s,BrandIcon:qt,Markdown:Ed,formatDuration:Pf,copyText:a,liveTitles:n,onOpenSession:e.onOpenSession,fallback:r})})}function u2(e){const n=pw(e.text);return n?t.jsx(txe,{action:n,t:e.t}):typeof e.text=="string"&&/<dispatch-result\\b/.test(e.text)?t.jsx(kitsuneDispatchResultWrap,{...e}):t.jsx(lxe,{...e})}',
+    already: '/*kitsune-dispatch-result-v1*/',
+  });
+
   // 3i. Fork-Style Sidebar Session Tree for Dispatched Child Sessions (`WP`, `sje`, `Ki`):
   //     1) `WP`: expose `running` live indicator & auto-open once when a child starts running (respecting manual collapse)
   //     2) `sje`: CSS curved L-elbow fork connectors (`kx-tree-kids`, `kx-tree-kid`, `data-last`, `--kx-tree-y`)
@@ -1460,6 +1512,13 @@ editRendererFile('assets/back-link-CjrrYOzb.js', (s, f) => {
     replace:
       'i&&t.jsxs("span",{"data-session-tree-count":"","data-tree-open":i.open?"":void 0,"data-tree-running":i.running?"":void 0,title:Ne?`${le} · ${Ne}`:fe||le,className:M("kx-tree-pill",i.open&&"is-open",i.running&&"is-running",i.alert&&`is-${i.alert}`),children:[ke&&t.jsx(gC,{alert:ke}),i.segs>1&&t.jsxs("span",{"aria-hidden":"true","data-session-tree-segs":"",className:"flex items-center gap-1",children:[t.jsx("span",{className:"flex items-center gap-[3px]",children:i.agents.map(ce=>t.jsx(qt,{brand:ce,size:11,className:"max-w-none shrink-0 opacity-85"},ce))}),i.segs]}),i.segs>1&&(i.subs>0||i.forks>0)&&t.jsx("span",{"aria-hidden":"true",className:"opacity-45",children:"·"}),Ie&&t.jsx(gC,{alert:Ie}),!Ie&&!ke&&i.running&&t.jsx("span",{"aria-hidden":"true",className:"kx-tree-pill-dot"}),i.segs>1?(i.subs>0||i.forks>0)&&t.jsxs("span",{"aria-hidden":"true","data-session-tree-kids-count":"",className:"inline-flex items-center gap-[2.5px]",children:[t.jsx(J7,{size:10,strokeWidth:2.1}),i.subs+i.forks]}):t.jsxs("span",{"aria-hidden":"true","data-session-tree-kids-count":"",className:"inline-flex items-center gap-[2.5px]",children:[t.jsx(J7,{size:10,strokeWidth:2.1}),i.kids]}),t.jsx(tn,{"aria-hidden":"true",size:9,strokeWidth:2.3,className:M("kx-tree-pill-chev",i.open&&"rotate-90")}),t.jsx("span",{className:"sr-only",children:Ne?`${le} · ${Ne}`:fe||le})]}),/*kitsune-tree-pill-v1*/',
     already: '/*kitsune-tree-pill-v1*/',
+  });
+  s = patchOnce(s, f, {
+    label: 'show quiet inline multi-turn badge for reused spawned sub-sessions in Ki before timestamp',
+    find: '/*kitsune-tree-pill-v1*/r?t.jsx("span",{className:M("font-sans text-meta",P),children:r}):pe&&t.jsx("span",{title:ee,className:M("font-mono text-meta tabular-nums",P),children:ie}),',
+    replace:
+      '/*kitsune-tree-pill-v1*/_isSub&&(e.numTurns??0)>1&&t.jsx("span",{"data-sub-turns":e.numTurns,title:x("hub.turnsN").replace("{n}",String(e.numTurns)),className:"kx-sub-turns text-[10px] font-mono text-fg-5 tabular-nums shrink-0",children:oe.getState().locale==="zh-CN"?`${e.numTurns}轮`:`${e.numTurns}t`}),/*kitsune-tree-turns-v1*/r?t.jsx("span",{className:M("font-sans text-meta",P),children:r}):pe&&t.jsx("span",{title:ee,className:M("font-mono text-meta tabular-nums",P),children:ie}),',
+    already: '/*kitsune-tree-turns-v1*/',
   });
 
   return s;
@@ -1630,6 +1689,10 @@ ${CSS_MARKER}
 .kitsune-hud-seg.is-ctx{border-left:none}
 .kitsune-lq-tag{display:none}
 }
+:root{--kitsune-titlebar-h:env(titlebar-area-height,0px)}
+html[data-os="win"] body>:is([data-modal-viewport],[data-spaces-dialog],[data-table-viewer="desk"],[data-visual-viewer],[data-chat-dl-viewer],.fixed.inset-0:has(>[role="dialog"]),.fixed.inset-0:has(>[role="alertdialog"])){padding-top:max(16px,calc(var(--kitsune-titlebar-h) + 10px))!important;padding-bottom:max(16px,0px)}
+html[data-os="win"] body>:is([data-modal-viewport],[data-spaces-dialog],[data-table-viewer="desk"],[data-visual-viewer],[data-chat-dl-viewer],.fixed.inset-0:has(>[role="dialog"]),.fixed.inset-0:has(>[role="alertdialog"]))>:is([role="dialog"],[role="alertdialog"]){max-height:calc(100vh - var(--kitsune-titlebar-h) - 26px)!important}
+html[data-os="win"] body>:is([data-vault-panel],[data-card-compare]){padding-top:var(--kitsune-titlebar-h)!important}
 `;
 
 const worklogCss = readWorklogCss();

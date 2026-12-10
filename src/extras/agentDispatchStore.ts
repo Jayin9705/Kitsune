@@ -13,6 +13,7 @@ import {
   MAX_DISPATCH_CUSTOM_PROMPT_CHARS,
   PERMISSION_TIERS,
   createDefaultCliDispatchConfig,
+  formatDispatchModelLabel,
   type AgentDispatchConfigFile,
   type CliDispatchConfig,
   type DispatchAgentOption,
@@ -771,6 +772,6 @@ export function formatDispatchTargetTag(
 ): string {
   const cliName = agentLabels[target.agent] || target.agent;
   const head = target.alias.trim() && target.alias.trim() !== cliName ? target.alias.trim() : cliName;
-  const modelPart = target.model ? target.model : defaultModelWord;
+  const modelPart = target.model ? formatDispatchModelLabel(target.model) || target.model : defaultModelWord;
   return `${head} · ${modelPart}`;
 }
