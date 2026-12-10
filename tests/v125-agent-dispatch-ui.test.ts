@@ -9,10 +9,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DispatchAgentOption, DispatchStateResponse } from '../shared/dispatch-types';
 import { resetExtrasServerCache } from '../src/extras/api';
 import {
-  DISPATCH_TIMEOUT_PRESETS,
   agentDispatchApi,
   agentDispatchStore,
-  clampTimeoutSec,
   createNewDispatchTarget,
   formatDispatchTargetTag,
   getAgentDispatchSummary,
@@ -49,7 +47,6 @@ function makeSampleState(): DispatchStateResponse {
           enabled: true,
           triggerMode: 'active',
           reuseSession: true,
-          timeoutSec: 180,
           customPrompt: '',
           targets: [
             {
@@ -76,7 +73,6 @@ function makeSampleState(): DispatchStateResponse {
           enabled: false,
           triggerMode: 'active',
           reuseSession: true,
-          timeoutSec: 180,
           customPrompt: '',
           targets: [
             {
@@ -250,7 +246,6 @@ describe('v1.2.5 agentDispatchStore & simple-CORS HTTP client', () => {
       enabled: true,
       triggerMode: 'active',
       reuseSession: true,
-      timeoutSec: 300,
       customPrompt: 'Prefer Codex for large refactors.',
       targets: [
         {
@@ -265,7 +260,6 @@ describe('v1.2.5 agentDispatchStore & simple-CORS HTTP client', () => {
       ],
     });
     expect(updated.enabledCount).toBe(2);
-    expect(agentDispatchStore.getSnapshot().state?.config.byAgent.claude?.timeoutSec).toBe(300);
     expect(agentDispatchStore.getSnapshot().state?.config.byAgent.claude?.customPrompt).toBe(
       'Prefer Codex for large refactors.',
     );
@@ -372,18 +366,14 @@ describe('v1.2.5 agentDispatchStore & simple-CORS HTTP client', () => {
     off();
   });
 
-  it('normalizes malformed payloads and computes accurate picker/stage summaries & target drafts', () => {
+  it('normalizes malformed payloads, silently ignores legacy timeoutSec, and computes accurate picker/stage summaries & target drafts', () => {
     expect(normalizePermissionTier('full-access')).toBe('full-access');
     expect(normalizePermissionTier('bogus', 'read-only')).toBe('read-only');
-    expect(clampTimeoutSec(5)).toBe(15);
-    expect(clampTimeoutSec(9999)).toBe(1800);
-    expect(clampTimeoutSec('bad')).toBe(180);
-    expect([...DISPATCH_TIMEOUT_PRESETS]).toEqual([90, 180, 300, 600]);
 
     const normCfg = normalizeCliDispatchConfig({
       enabled: true,
       reuseSession: false,
-      timeoutSec: 300,
+      timeoutSec: 300, // legacy field must be silently ignored
       customPrompt: `  ${'A'.repeat(2500)}  `,
       targets: [
         { id: 't1', alias: 'Fast', agent: 'vibe', model: 'deepseek-chat', effort: '', roleNote: 'code', enabled: true },
@@ -395,6 +385,7 @@ describe('v1.2.5 agentDispatchStore & simple-CORS HTTP client', () => {
     expect(normCfg.targets[0].effort).toBeNull();
     expect(normCfg.triggerMode).toBe('active');
     expect(normCfg.customPrompt).toHaveLength(2000);
+    expect('timeoutSec' in normCfg).toBe(false);
     expect(normalizeCustomPrompt('  hello  ')).toBe('hello');
     expect(normalizeCustomPrompt(null)).toBe('');
 
@@ -462,21 +453,31 @@ describe('v1.2.5 Agent Dispatch UI component & CSS structure', () => {
     expect(stageSrc).toContain('<BrandIcon brand={selectedAgent.id} size={22} />');
     expect(stageSrc).toContain('<BrandIcon brand={target.agent} size={15} />');
     expect(stageSrc).toContain('<BrandIcon brand={worker.workerAgent} size={14} />');
-    // Active dispatch wording (Item #1)
+    // Streamlined stage copy & controls (callout grid, timeout row, and redundant subtitles removed)
     expect(stageSrc).toContain('启用协同调度');
-    expect(stageSrc).toContain('开启后自动生效：大脑思考规划后将主动调用下方执行器干活，关闭时零注入零调用');
-    expect(stageSrc).not.toContain('绝不擅自触发');
-    expect(stageSrc).not.toContain('启用按需协同调度');
-    // Custom dispatch prompt editor (Item #1)
+    expect(stageSrc).toContain('data-dispatch-brain-tier={selectedAgent.currentPermissionTier}');
     expect(stageSrc).toContain('自定义派遣提示词（可选）');
     expect(stageSrc).toContain('恢复默认');
     expect(stageSrc).toContain('data-dispatch-custom-prompt');
     expect(stageSrc).toContain('MAX_DISPATCH_CUSTOM_PROMPT_CHARS');
-    expect(stageSrc).toContain('权限继承');
+    expect(stageSrc).toContain('rows={2}');
     expect(stageSrc).toContain('同会话复用执行器');
+    expect(stageSrc).toContain('同一对话内复用执行器上下文与缓存');
     expect(stageSrc).toContain('添加执行器');
     expect(stageSrc).toContain('查看子会话');
     expect(stageSrc).toContain('重置上下文');
+    expect(stageSrc).toContain('暂无复用中的执行器会话');
+    expect(stageSrc).not.toContain('ad-info-grid');
+    expect(stageSrc).not.toContain('单次委派等待超时');
+    expect(stageSrc).not.toContain('ad-seg-btn');
+    expect(stageSrc).not.toContain('ad-head-sub');
+    expect(stageSrc).not.toContain('ad-brain-sub');
+    expect(stageSrc).not.toContain('ShieldIcon');
+    expect(stageSrc).not.toContain('SparkIcon');
+    expect(stageSrc).not.toContain('DISPATCH_TIMEOUT_PRESETS');
+    expect(stageSrc).not.toContain('timeoutSec');
+    expect(stageSrc).not.toContain('绝不擅自触发');
+    expect(stageSrc).not.toContain('启用按需协同调度');
 
     const pickerSrc = fs.readFileSync(path.join(root, 'src', 'extras', 'AgentDispatchPicker.tsx'), 'utf8');
     // Non-colliding Lucide bidirectional relay icon (Item #3)
@@ -505,10 +506,23 @@ describe('v1.2.5 Agent Dispatch UI component & CSS structure', () => {
     expect(cssSrc).toContain('.ad-shell');
     expect(cssSrc).toContain('.ad-brand-box');
     expect(cssSrc).toContain('.ad-textarea');
+    expect(cssSrc).toContain('min-height: 54px;');
     expect(cssSrc).toContain('.ad-picker-badge');
     expect(cssSrc).toContain('.ad-tb-pill');
     expect(cssSrc).toContain('.ad-tb-cfg');
     expect(cssSrc).not.toContain('.ad-picker-bar');
+    expect(cssSrc).not.toContain('.ad-info-grid');
+    expect(cssSrc).not.toContain('.ad-seg');
+    expect(cssSrc).not.toContain('.ad-head-sub');
+    expect(cssSrc).not.toContain('.ad-brain-sub');
+    // Fork-style sidebar session tree CSS
+    expect(cssSrc).toContain('.kx-tree-kids');
+    expect(cssSrc).toContain('.kx-tree-kid');
+    expect(cssSrc).toContain('.kx-sub-brand');
+    expect(cssSrc).toContain('.kx-sub-dot');
+    expect(cssSrc).toContain('.kx-tree-toggle');
+    expect(cssSrc).toContain('.kx-tree-pill');
+    expect(cssSrc).toContain('var(--th-sidebar');
     expect(cssSrc).toContain('var(--mx-panel');
     expect(cssSrc).toContain('var(--surface-2)');
     expect(cssSrc).toContain('var(--th-badge-ok-bg');
@@ -629,8 +643,30 @@ describe('v1.2.5 sandboxed patch-ui.mjs integration (rail tab, stage mount, pick
       expect(blSrc).toContain(
         't.jsx(Une,{current:g,options:v,onSelect:k,label:n("hub.selectEffort"),t:n,speed:Ji}),p&&t.jsx(d.Suspense,{fallback:null,children:t.jsx(kitsuneDispatchToolbarLazy,{agentId:p,locale:li,BrandIcon:qt,onOpenDispatch:()=>{St("dispatch.open",p)}})}),/*kitsune-dispatch-toolbar-v1*/',
       );
+      // 5b) Fork-style sidebar session tree patches in back-link-CjrrYOzb.js
+      expect(blSrc).toContain('/*kitsune-tree-wp-v1*/');
+      expect(blSrc).toContain('kitsuneTreeAutoOpen');
+      expect(blSrc).toContain('/*kitsune-tree-sje-v1*/');
+      expect(blSrc).toContain('className:"kx-tree-kids"');
+      expect(blSrc).toContain('className:M("relative kx-tree-kid",s)');
+      expect(blSrc).toContain('"data-last":p?"":void 0');
+      expect(blSrc).toContain('/*kitsune-tree-title-v1*/');
+      expect(blSrc).toContain('_isSub=!!(e.spawned||e.spawnedFrom)');
+      expect(blSrc).toContain('.replace(/^⚡\\s*/,"")');
+      expect(blSrc).toContain('/*kitsune-tree-eco-v1*/');
+      expect(blSrc).toContain('_eco=wo(ce=>ce.sleeping.has(e.sessionKey)),se=!_isSub&&_eco');
+      expect(blSrc).toContain('/*kitsune-tree-toggle-v1*/');
+      expect(blSrc).toContain('className:"kx-tree-toggle pointer-events-auto');
+      expect(blSrc).toContain('/*kitsune-tree-brand-v1*/');
+      expect(blSrc).toContain('className:"kx-sub-brand"');
+      expect(blSrc).toContain('t.jsx(qt,{brand:e.agent,size:13');
+      expect(blSrc).toContain('className:M("kx-sub-dot",vh[X])');
+      expect(blSrc).toContain('/*kitsune-tree-pill-v1*/');
+      expect(blSrc).toContain('className:M("kx-tree-pill",');
+      expect(blSrc).toContain('t.jsx(J7,{size:10');
+      expect(blSrc).toContain('kx-tree-pill-chev');
 
-      // 6) index-Y0VoBNNF.css: ad-* styles spliced inside extras block (with toolbar pill & custom prompt, without obsolete picker bar)
+      // 6) index-Y0VoBNNF.css: streamlined ad-* + fork-tree kx-tree-* styles spliced inside extras block
       const cssSrc = fs.readFileSync(path.join(sandboxAssets, 'index-Y0VoBNNF.css'), 'utf8');
       const extStart = cssSrc.indexOf('/*kitsune-extras-css-start*/');
       const extEnd = cssSrc.indexOf('/*kitsune-extras-css-end*/');
@@ -640,7 +676,15 @@ describe('v1.2.5 sandboxed patch-ui.mjs integration (rail tab, stage mount, pick
       expect(extBlock).toContain('.ad-picker-badge');
       expect(extBlock).toContain('.ad-tb-pill');
       expect(extBlock).toContain('.ad-textarea');
+      expect(extBlock).toContain('.kx-tree-kids');
+      expect(extBlock).toContain('.kx-tree-kid');
+      expect(extBlock).toContain('.kx-sub-brand');
+      expect(extBlock).toContain('.kx-sub-dot');
+      expect(extBlock).toContain('.kx-tree-toggle');
+      expect(extBlock).toContain('.kx-tree-pill');
       expect(extBlock).not.toContain('.ad-picker-bar');
+      expect(extBlock).not.toContain('.ad-info-grid');
+      expect(extBlock).not.toContain('.ad-seg-btn');
 
       // 7) Syntax check every modified bundle with esbuild
       expect(() => transformSync(extrasUiSrc, { loader: 'js', format: 'esm' })).not.toThrow();

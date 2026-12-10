@@ -43,7 +43,6 @@ export interface CliDispatchConfig {
   enabled: boolean;
   triggerMode: DispatchTriggerMode;
   reuseSession: boolean;
-  timeoutSec: number;
   targets: DispatchTargetConfig[];
   /** Optional custom dispatch instructions appended to the active policy prompt (trimmed, max 2000 chars). */
   customPrompt: string;
@@ -133,16 +132,12 @@ export interface DispatchResetWorkerResponse {
   workers: DispatchWorkerBinding[];
 }
 
-export const DEFAULT_DISPATCH_TIMEOUT_SEC = 180;
-export const MIN_DISPATCH_TIMEOUT_SEC = 15;
-export const MAX_DISPATCH_TIMEOUT_SEC = 1800;
 export const MAX_DISPATCH_CUSTOM_PROMPT_CHARS = 2000;
 
 export const DEFAULT_CLI_DISPATCH_CONFIG: Readonly<CliDispatchConfig> = Object.freeze({
   enabled: false,
   triggerMode: 'active',
   reuseSession: true,
-  timeoutSec: DEFAULT_DISPATCH_TIMEOUT_SEC,
   targets: [],
   customPrompt: '',
 });
@@ -152,7 +147,6 @@ export function createDefaultCliDispatchConfig(): CliDispatchConfig {
     enabled: false,
     triggerMode: 'active',
     reuseSession: true,
-    timeoutSec: DEFAULT_DISPATCH_TIMEOUT_SEC,
     targets: [],
     customPrompt: '',
   };

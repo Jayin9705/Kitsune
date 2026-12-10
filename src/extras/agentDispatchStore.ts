@@ -10,10 +10,7 @@
  */
 
 import {
-  DEFAULT_DISPATCH_TIMEOUT_SEC,
   MAX_DISPATCH_CUSTOM_PROMPT_CHARS,
-  MAX_DISPATCH_TIMEOUT_SEC,
-  MIN_DISPATCH_TIMEOUT_SEC,
   PERMISSION_TIERS,
   createDefaultCliDispatchConfig,
   type AgentDispatchConfigFile,
@@ -34,8 +31,6 @@ import {
   type PermissionTier,
 } from '../../shared/dispatch-types';
 import { resetExtrasServerCache, resolveServerInfo } from './api';
-
-export const DISPATCH_TIMEOUT_PRESETS = [90, 180, 300, 600] as const;
 
 const VALID_TIERS = new Set<string>(PERMISSION_TIERS);
 const VALID_WORKER_STATUSES = new Set<DispatchWorkerStatus>(['idle', 'running', 'error']);
@@ -138,12 +133,6 @@ export function normalizePermissionTier(raw: unknown, fallback: PermissionTier =
   return fallback;
 }
 
-export function clampTimeoutSec(raw: unknown): number {
-  const num = typeof raw === 'number' ? raw : Number(raw);
-  if (!Number.isFinite(num)) return DEFAULT_DISPATCH_TIMEOUT_SEC;
-  return Math.max(MIN_DISPATCH_TIMEOUT_SEC, Math.min(MAX_DISPATCH_TIMEOUT_SEC, Math.round(num)));
-}
-
 export function normalizeDispatchTarget(raw: unknown, fallbackIdx = 0): DispatchTargetConfig | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
@@ -209,7 +198,6 @@ export function normalizeCliDispatchConfig(raw: unknown): CliDispatchConfig {
     enabled: Boolean(obj.enabled),
     triggerMode,
     reuseSession: typeof obj.reuseSession === 'boolean' ? obj.reuseSession : true,
-    timeoutSec: clampTimeoutSec(obj.timeoutSec ?? DEFAULT_DISPATCH_TIMEOUT_SEC),
     targets,
     customPrompt,
     ...(permissionCap ? { permissionCap } : {}),

@@ -38,6 +38,10 @@
 //      3. Lazy-mounts `AgentDispatchPickerBadge` (left agent row) and `AgentDispatchToolbarControl`
 //         (Composer toolbar right next to Thinking Effort `Une`, with native `BrandIcon: qt`)
 //         in `back-link-CjrrYOzb.js`.
+//      4. Upgrades sidebar session trees (`WP`, `sje`, `Ki` in `back-link-CjrrYOzb.js`) to fork-style
+//         curved connectors, native CLI `BrandIcon` + corner status dot on dispatched sub-sessions,
+//         ecoReleased suppression & legacy `⚡ ` title strip, always-visible parent disclosure chevron,
+//         and a compact clickable fork-count + chevron pill visible in both collapsed and expanded states.
 //
 // Safe to run repeatedly (`node scripts/patch-ui.mjs` or `--verify`).
 
@@ -1398,6 +1402,64 @@ editRendererFile('assets/back-link-CjrrYOzb.js', (s, f) => {
     replace:
       't.jsx(Une,{current:g,options:v,onSelect:k,label:n("hub.selectEffort"),t:n,speed:Ji}),p&&t.jsx(d.Suspense,{fallback:null,children:t.jsx(kitsuneDispatchToolbarLazy,{agentId:p,locale:li,BrandIcon:qt,onOpenDispatch:()=>{St("dispatch.open",p)}})}),/*kitsune-dispatch-toolbar-v1*/',
     already: '/*kitsune-dispatch-toolbar-v1*/',
+  });
+
+  // 3i. Fork-Style Sidebar Session Tree for Dispatched Child Sessions (`WP`, `sje`, `Ki`):
+  //     1) `WP`: expose `running` live indicator & auto-open once when a child starts running (respecting manual collapse)
+  //     2) `sje`: CSS curved L-elbow fork connectors (`kx-tree-kids`, `kx-tree-kid`, `data-last`, `--kx-tree-y`)
+  //     3) `Ki`: suppress misleading `已释放` & strip legacy leading `⚡ ` on spawned sub-sessions (`_isSub`),
+  //        preserving invariant React hook call order on `wo(...)`
+  //     4) `Ki`: native CLI `BrandIcon` (`qt`, size 13) + live corner status dot (`kx-sub-brand` / `kx-sub-dot`),
+  //        always-visible parent disclosure chevron (`kx-tree-toggle`, zero overlap with status dot),
+  //        and compact clickable fork-count + chevron pill (`kx-tree-pill`) visible in BOTH collapsed & expanded states.
+  s = patchOnce(s, f, {
+    label: 'upgrade WP tree node with live running signal and 1-time auto-expand',
+    find: 'function WP({list:e,section:n,row:s,kids:a,renderHead:r,renderKid:o,fork:i,forceOpen:l=!1,depth:c,t:u}){const h=_7(e,s.sessionKey)||l,f=z7(e,n),m=d.useMemo(()=>$m(a),[a]),x=d.useMemo(()=>F7(s,a),[s,a]),b=d.useMemo(()=>K7(s,a,x),[s,a,x]),v=d.useMemo(()=>$m(a.filter(N=>x.has(N.sessionKey))),[a,x]),g=d.useMemo(()=>$m(a.filter(N=>!x.has(N.sessionKey))),[a,x]),k=x.size+1,y=d.useMemo(()=>i?a.filter(N=>i.branched.has(N.sessionKey)).length:0,[i,a]),w=d.useMemo(()=>VM(i?B7(i,s.sessionKey):a),[i,s.sessionKey,a]),j={open:h,kids:a.length,alert:m,segs:k,agents:b,subs:a.length-x.size-y,forks:y,segAlert:v,subAlert:g,along:w,onToggle:()=>f(s.sessionKey,a.length,m,k,"arrow",c)},R=i?i.under.get(s.sessionKey)??[]:a;return t.jsxs(t.Fragment,{children:[r(s,j,c>0),h&&t.jsx(sje,{kids:R,segments:x,step:c<tje?"ml-[21px]":nje,renderKid:(N,S)=>{const A=i?.below.get(N.sessionKey);return!i||!A||S?o(N,S):t.jsx(WP,{list:e,section:n,row:N,kids:A,renderHead:r,renderKid:o,fork:i,forceOpen:l,depth:c+1,t:u})},t:u})]})}',
+    replace:
+      '/*kitsune-tree-wp-v1*/const kitsuneTreeAutoOpen=new Set;function WP({list:e,section:n,row:s,kids:a,renderHead:r,renderKid:o,fork:i,forceOpen:l=!1,depth:c,t:u}){const h=_7(e,s.sessionKey)||l,f=z7(e,n),m=d.useMemo(()=>$m(a),[a]),x=d.useMemo(()=>F7(s,a),[s,a]),b=d.useMemo(()=>K7(s,a,x),[s,a,x]),v=d.useMemo(()=>$m(a.filter(N=>x.has(N.sessionKey))),[a,x]),g=d.useMemo(()=>$m(a.filter(N=>!x.has(N.sessionKey))),[a,x]),k=x.size+1,y=d.useMemo(()=>i?a.filter(N=>i.branched.has(N.sessionKey)).length:0,[i,a]),w=d.useMemo(()=>VM(i?B7(i,s.sessionKey):a),[i,s.sessionKey,a]),_kxRun=d.useMemo(()=>a.some(N=>{const _st=Xo(N);return _st==="running"||_st==="starting"}),[a]);d.useEffect(()=>{if(!_kxRun||h)return;const _ak=`${e}\\0${s.sessionKey}`;if(kitsuneTreeAutoOpen.has(_ak))return;kitsuneTreeAutoOpen.add(_ak),f(s.sessionKey,a.length,m,k,"auto",c)},[_kxRun,h,e,s.sessionKey,f,a.length,m,k,c]);const j={open:h,kids:a.length,alert:m,running:_kxRun,segs:k,agents:b,subs:a.length-x.size-y,forks:y,segAlert:v,subAlert:g,along:w,onToggle:()=>{kitsuneTreeAutoOpen.add(`${e}\\0${s.sessionKey}`),f(s.sessionKey,a.length,m,k,"arrow",c)}},R=i?i.under.get(s.sessionKey)??[]:a;return t.jsxs(t.Fragment,{children:[r(s,j,c>0),h&&t.jsx(sje,{kids:R,segments:x,step:c<tje?"ml-[21px]":nje,renderKid:(N,S)=>{const A=i?.below.get(N.sessionKey);return!i||!A||S?o(N,S):t.jsx(WP,{list:e,section:n,row:N,kids:A,renderHead:r,renderKid:o,fork:i,forceOpen:l,depth:c+1,t:u})},t:u})]})}',
+    already: '/*kitsune-tree-wp-v1*/',
+  });
+  s = patchOnce(s, f, {
+    label: 'upgrade sje tree kids container to CSS curved fork-style connectors',
+    find: 'function sje({kids:e,segments:n,step:s,renderKid:a,t:r}){const o=JA(e,eje),l=oe(c=>c.density)==="simple"?19:16;return t.jsxs("div",{role:"group","data-session-tree-kids":"",children:[o.visible.map((c,u)=>{const p=u===o.visible.length-1&&o.remaining===0;return t.jsxs("div",{"data-session-tree-kid":"",className:M("relative",s),children:[t.jsx("span",{"aria-hidden":"true",className:M("pointer-events-none absolute left-[-7px] top-0 w-px bg-[var(--edge-default)]",!p&&"bottom-0"),style:p?{height:l}:void 0}),t.jsx("span",{"aria-hidden":"true",className:"pointer-events-none absolute left-[-7px] h-px w-3 bg-[var(--edge-default)]",style:{top:l}}),a(c,n.has(c.sessionKey))]},c.sessionKey)}),(o.remaining>0||o.expanded)&&t.jsx("div",{className:s,children:t.jsx(Zl,{remaining:o.remaining,expanded:o.expanded,onMore:o.showMore,onCollapse:o.collapse,t:r})})]})}',
+    replace:
+      '/*kitsune-tree-sje-v1*/function sje({kids:e,segments:n,step:s,renderKid:a,t:r}){const o=JA(e,eje),l=oe(c=>c.density)==="simple"?19:16;return t.jsxs("div",{role:"group","data-session-tree-kids":"",className:"kx-tree-kids",style:{"--kx-tree-y":`${l}px`},children:[o.visible.map((c,u)=>{const p=u===o.visible.length-1&&o.remaining===0;return t.jsx("div",{"data-session-tree-kid":"","data-last":p?"":void 0,className:M("relative kx-tree-kid",s),children:a(c,n.has(c.sessionKey))},c.sessionKey)}),(o.remaining>0||o.expanded)&&t.jsx("div",{className:s,children:t.jsx(Zl,{remaining:o.remaining,expanded:o.expanded,onMore:o.showMore,onCollapse:o.collapse,t:r})})]})}',
+    already: '/*kitsune-tree-sje-v1*/',
+  });
+  s = patchOnce(s, f, {
+    label: 'detect spawned sub-session (_isSub) and strip legacy bolt prefix from title in Ki',
+    find: 'I=!!e.forkedFrom,T=A||e.sessionKey.split(":")[1]?.slice(0,16)||"",$=l?Nt(e.agent).shortLabel:null,',
+    replace:
+      'I=!!e.forkedFrom,_isSub=!!(e.spawned||e.spawnedFrom),_rawT=A||e.sessionKey.split(":")[1]?.slice(0,16)||"",T=_isSub?_rawT.replace(/^⚡\\s*/,"")||_rawT:_rawT,$=l?Nt(e.agent).shortLabel:null,/*kitsune-tree-title-v1*/',
+    already: '/*kitsune-tree-title-v1*/',
+  });
+  s = patchOnce(s, f, {
+    label: 'suppress ecoReleased label on spawned sub-sessions in Ki without altering hook order',
+    find: 'se=wo(ce=>ce.sleeping.has(e.sessionKey))&&(X==null||X==="done"),ie=se?x("session.ecoReleased"):Yo(e.updatedAt),ee=se?x("session.ecoReleasedHint"):void 0,',
+    replace:
+      '_eco=wo(ce=>ce.sleeping.has(e.sessionKey)),se=!_isSub&&_eco&&(X==null||X==="done"),ie=se?x("session.ecoReleased"):Yo(e.updatedAt),ee=se?x("session.ecoReleasedHint"):void 0,/*kitsune-tree-eco-v1*/',
+    already: '/*kitsune-tree-eco-v1*/',
+  });
+  s = patchOnce(s, f, {
+    label: 'make parent tree disclosure chevron always visible and clickable in Ki',
+    find: 'i&&!V&&t.jsx("button",{type:"button","data-session-tree-toggle":"","aria-expanded":i.open,"aria-label":fe,title:fe,className:"pointer-events-none absolute left-[3px] top-[var(--row-lead)] z-[1] flex h-[calc(var(--row-py)*2+18px)] w-4 items-center justify-center rounded text-fg-4 opacity-0 transition-opacity duration-[var(--session-actions-duration)] hover:text-fg-1 group-hover:opacity-100 group-data-[actions-ready=true]:pointer-events-auto focus-visible:pointer-events-auto focus-visible:opacity-100 focus-visible:duration-0",onClick:ce=>{ce.stopPropagation(),i.onToggle()},children:t.jsx(tn,{size:11,strokeWidth:2.4,"aria-hidden":"true",className:M("transition-transform duration-150",i.open&&"rotate-90")})})',
+    replace:
+      'i&&!V&&t.jsx("button",{type:"button","data-session-tree-toggle":"","aria-expanded":i.open,"aria-label":fe,title:fe,className:"kx-tree-toggle pointer-events-auto absolute left-[3px] top-[var(--row-lead)] z-[1] flex h-[calc(var(--row-py)*2+18px)] w-4 items-center justify-center rounded text-fg-4 opacity-55 transition-[opacity,color,background-color] duration-150 hover:text-fg-1 hover:opacity-100 focus-visible:opacity-100",onClick:ce=>{ce.stopPropagation(),i.onToggle()},children:t.jsx(tn,{size:11,strokeWidth:2.3,"aria-hidden":"true",className:M("transition-transform duration-150",i.open&&"rotate-90")})})/*kitsune-tree-toggle-v1*/',
+    already: '/*kitsune-tree-toggle-v1*/',
+  });
+  s = patchOnce(s, f, {
+    label: 'render bare native CLI BrandIcon + active-only corner dot for spawned sub-sessions in Ki without overlapping parent chevron',
+    find: '!V&&t.jsx("span",{className:M("-ml-[14px] flex w-1.5 shrink-0 justify-center",i&&"transition-opacity duration-[var(--session-actions-duration)] group-hover:opacity-0 group-has-[[data-session-tree-toggle]:focus-visible]:opacity-0"),children:l&&!te?t.jsx(qt,{brand:e.agent,size:11,className:"max-w-none shrink-0 opacity-85"}):t.jsx(Fye,{row:e,tone:X,stateLabel:te?.label??null,dotClass:te?.className??null,t:x})})',
+    replace:
+      '!V&&(i?_isSub?t.jsxs("span",{className:"kx-sub-brand","data-sub-tone":X&&X!=="done"?X:"idle",title:te?`${Nt(e.agent).label} · ${te.label}`:Nt(e.agent).label,children:[t.jsx(qt,{brand:e.agent,size:13,className:"max-w-none shrink-0 opacity-90"}),X&&X!=="done"&&t.jsx("span",{className:M("kx-sub-dot",vh[X]),"aria-hidden":"true"})]}):te?t.jsx("span",{role:"img","aria-label":te.label,title:te.label,className:M("size-[6px] shrink-0 rounded-full",te.className)}):null:_isSub?t.jsx("span",{className:"-ml-[14px] flex w-[13px] shrink-0 items-center justify-center",children:t.jsxs("span",{className:"kx-sub-brand","data-sub-tone":X&&X!=="done"?X:"idle",title:te?`${Nt(e.agent).label} · ${te.label}`:Nt(e.agent).label,children:[t.jsx(qt,{brand:e.agent,size:13,className:"max-w-none shrink-0 opacity-90"}),X&&X!=="done"&&t.jsx("span",{className:M("kx-sub-dot",vh[X]),"aria-hidden":"true"})]})}):t.jsx("span",{className:"-ml-[14px] flex w-1.5 shrink-0 justify-center",children:l&&!te?t.jsx(qt,{brand:e.agent,size:11,className:"max-w-none shrink-0 opacity-85"}):t.jsx(Fye,{row:e,tone:X,stateLabel:te?.label??null,dotClass:te?.className??null,t:x})}))/*kitsune-tree-brand-v1*/',
+    already: '/*kitsune-tree-brand-v1*/',
+  });
+  s = patchOnce(s, f, {
+    label: 'render understated clickable fork-count + chevron toggle in both collapsed and expanded tree states in Ki',
+    find: 'i&&!i.open&&t.jsxs("span",{"data-session-tree-count":"",title:Ne?`${le} · ${Ne}`:le,className:M("flex items-center gap-1 font-sans text-meta whitespace-nowrap tabular-nums",P),children:[ke&&t.jsx(gC,{alert:ke}),i.segs>1&&t.jsxs("span",{"aria-hidden":"true","data-session-tree-segs":"",className:"flex items-center gap-1",children:[t.jsx("span",{className:"flex items-center gap-[3px]",children:i.agents.map(ce=>t.jsx(qt,{brand:ce,size:11,className:"max-w-none shrink-0 opacity-85"},ce))}),i.segs]}),i.segs>1&&(i.subs>0||i.forks>0)&&t.jsx("span",{"aria-hidden":"true",className:"text-fg-6",children:"·"}),Ie&&t.jsx(gC,{alert:Ie}),i.subs>0&&t.jsxs("span",{"aria-hidden":"true","data-session-tree-kids-count":"",className:"flex items-center gap-[2px]",children:[t.jsx(nc,{size:11,strokeWidth:2.2}),i.subs]}),i.forks>0&&t.jsxs("span",{"aria-hidden":"true","data-session-tree-forks-count":"",className:"flex items-center gap-[2px]",children:[t.jsx(J7,{size:11,strokeWidth:2.2}),i.forks]}),t.jsx(Dt,{"aria-hidden":"true",size:12,className:"hidden shrink-0 pointer-coarse:block"}),t.jsx("span",{className:"sr-only",children:Ne?`${le} · ${Ne}`:le})]}),i&&i.open&&t.jsx("span",{"data-session-tree-count":"","aria-hidden":"true",className:M("hidden items-center pointer-coarse:flex",P),children:t.jsx(Ck,{size:12})}),',
+    replace:
+      'i&&t.jsxs("span",{"data-session-tree-count":"","data-tree-open":i.open?"":void 0,"data-tree-running":i.running?"":void 0,title:Ne?`${le} · ${Ne}`:fe||le,className:M("kx-tree-pill",i.open&&"is-open",i.running&&"is-running",i.alert&&`is-${i.alert}`),children:[ke&&t.jsx(gC,{alert:ke}),i.segs>1&&t.jsxs("span",{"aria-hidden":"true","data-session-tree-segs":"",className:"flex items-center gap-1",children:[t.jsx("span",{className:"flex items-center gap-[3px]",children:i.agents.map(ce=>t.jsx(qt,{brand:ce,size:11,className:"max-w-none shrink-0 opacity-85"},ce))}),i.segs]}),i.segs>1&&(i.subs>0||i.forks>0)&&t.jsx("span",{"aria-hidden":"true",className:"opacity-45",children:"·"}),Ie&&t.jsx(gC,{alert:Ie}),!Ie&&!ke&&i.running&&t.jsx("span",{"aria-hidden":"true",className:"kx-tree-pill-dot"}),i.segs>1?(i.subs>0||i.forks>0)&&t.jsxs("span",{"aria-hidden":"true","data-session-tree-kids-count":"",className:"inline-flex items-center gap-[2.5px]",children:[t.jsx(J7,{size:10,strokeWidth:2.1}),i.subs+i.forks]}):t.jsxs("span",{"aria-hidden":"true","data-session-tree-kids-count":"",className:"inline-flex items-center gap-[2.5px]",children:[t.jsx(J7,{size:10,strokeWidth:2.1}),i.kids]}),t.jsx(tn,{"aria-hidden":"true",size:9,strokeWidth:2.3,className:M("kx-tree-pill-chev",i.open&&"rotate-90")}),t.jsx("span",{className:"sr-only",children:Ne?`${le} · ${Ne}`:fe||le})]}),/*kitsune-tree-pill-v1*/',
+    already: '/*kitsune-tree-pill-v1*/',
   });
 
   return s;

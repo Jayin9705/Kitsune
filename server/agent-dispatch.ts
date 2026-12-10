@@ -3,10 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import fallbackAgentsCatalog from '../shared/agents.json';
 import {
-  DEFAULT_DISPATCH_TIMEOUT_SEC,
   MAX_DISPATCH_CUSTOM_PROMPT_CHARS,
-  MAX_DISPATCH_TIMEOUT_SEC,
-  MIN_DISPATCH_TIMEOUT_SEC,
   PERMISSION_TIERS,
   PERMISSION_TIER_RANK,
   createDefaultCliDispatchConfig,
@@ -147,19 +144,32 @@ export interface DispatchChangedFile {
   binary?: boolean;
 }
 
+export interface DispatchToolCallLike {
+  id?: string;
+  name?: string;
+  status?: string;
+  summary?: string;
+  input?: Record<string, unknown> | string | null;
+  result?: string | null;
+  stat?: {
+    added?: number;
+    removed?: number;
+    binary?: boolean;
+    files?: Array<{ path?: string; added?: number; removed?: number; binary?: boolean }>;
+  };
+}
+
 export interface DispatchTurnSnapshotLike {
   taskId?: string;
   phase?: string;
   text?: string;
   error?: string | null;
+  incomplete?: boolean;
   usage?: Record<string, unknown> | null;
   interactions?: Array<{ promptId?: string; kind?: string; title?: string }>;
-  toolCalls?: Array<{
-    name?: string;
-    input?: Record<string, unknown>;
-    stat?: {
-      files?: Array<{ path?: string; added?: number; removed?: number; binary?: boolean }>;
-    };
+  toolCalls?: DispatchToolCallLike[];
+  subAgents?: Array<{
+    tools?: DispatchToolCallLike[];
   }>;
 }
 
@@ -192,8 +202,10 @@ export interface AgentDispatchHostLike {
   };
   agentModeOverrides?: Map<string, string>;
   titleOverrides?: Map<string, string>;
+  userStoppedTurns?: Map<string, string>;
   workdirForSession?: (sessionKey: string) => Promise<string>;
   syncWorkdirForSession?: (sessionKey: string) => string;
+  liveTaskId?: (sessionKey: string) => string | null;
   snapshotFor?: (
     sessionKey: string,
   ) => { snapshot?: DispatchTurnSnapshotLike } | null | undefined;
@@ -217,6 +229,8 @@ export interface AgentDispatchHostLike {
     taskId: string,
     origin: Record<string, unknown>,
   ) => void;
+  noteSpawnedPrompt?: (req: Record<string, unknown>) => Promise<unknown>;
+  scheduleSessionsChanged?: () => void;
   stopSession?: (sessionKey: string) => void;
   deleteSession?: (sessionKey: string) => Promise<void>;
   messaging?: () => {
@@ -260,8 +274,6 @@ export interface AgentDispatchServiceOptions {
   atomRunner?: AgentDispatchAtomRunnerLike | null;
   getPermissionContext?: (agent: string, sessionId: string | null) => BrainPermissionContext | null;
   registerGlobalBridge?: boolean;
-  /** Optional lower bound in ms for wait timeouts (primarily for fast unit tests). */
-  minWaitTimeoutMs?: number;
 }
 
 export interface AgentDispatchMountContext extends AgentDispatchServiceOptions {
@@ -752,12 +764,6 @@ function getAgentDisplayLabel(agentId: string, host?: AgentDispatchHostLike | nu
   return FALLBACK_LABELS[agentId] || agentId;
 }
 
-function clampTimeoutSec(raw: unknown): number {
-  const n = Number(raw);
-  if (!Number.isFinite(n)) return DEFAULT_DISPATCH_TIMEOUT_SEC;
-  return Math.max(MIN_DISPATCH_TIMEOUT_SEC, Math.min(MAX_DISPATCH_TIMEOUT_SEC, Math.floor(n)));
-}
-
 function sanitizeIdToken(raw: unknown, maxLen = 64): string {
   return String(raw ?? '')
     .trim()
@@ -820,7 +826,8 @@ export function sanitizeCliDispatchConfig(raw: unknown): CliDispatchConfig {
       targets.push(uniqueId === t.id ? t : { ...t, id: uniqueId });
     }
   }
-  // Backwards-compatible: accept legacy 'on-demand' in persisted JSON and upgrade to 'active'.
+  // Backwards-compatible: accept legacy 'on-demand' in persisted JSON and upgrade to 'active';
+  // silently ignore legacy `timeoutSec` if present in persisted JSON.
   const triggerMode: DispatchTriggerMode =
     rec.triggerMode === 'on-demand' || rec.triggerMode === 'active' ? 'active' : 'active';
   const customPrompt = sanitizeCustomPrompt(rec.customPrompt);
@@ -829,7 +836,6 @@ export function sanitizeCliDispatchConfig(raw: unknown): CliDispatchConfig {
     enabled: rec.enabled === true,
     triggerMode,
     reuseSession: rec.reuseSession !== false,
-    timeoutSec: clampTimeoutSec(rec.timeoutSec),
     targets,
     customPrompt,
     ...(permissionCap ? { permissionCap } : {}),
@@ -863,7 +869,7 @@ export function buildDispatchPolicyPrompt(
 
   const lines = [
     '<agent-dispatch mode="active">',
-    'Agent dispatch is ACTIVE. You are the coordinator/brain with local executor agent(s) available via the `dispatch_agent` MCP tool (and `reset_dispatched_worker` to clear a worker\'s cached session):',
+    'Executors via `dispatch_agent` (reset: `reset_dispatched_worker`):',
   ];
   for (const t of active) {
     const parts = [`alias="${t.alias}"`, `agent="${t.agent}"`, `model="${t.model || 'default'}"`];
@@ -873,11 +879,10 @@ export function buildDispatchPolicyPrompt(
   }
   lines.push(
     'Rules:',
-    '1. PROACTIVE AUTONOMOUS DISPATCH: Once you finish analyzing requirements and planning implementation, coding, refactoring, file modification, or testing tasks, PROACTIVELY call `dispatch_agent` to delegate execution to the configured executor instead of slowly performing bulk edits yourself. Then verify the returned result and deliver the final answer.',
-    '2. WHEN TO HANDLE DIRECTLY: Handle directly without calling `dispatch_agent` only for pure Q&A, explanations, quick read-only inspection, trivial 1-line edits, or if the user explicitly asks you not to delegate.',
-    '3. SELF-CONTAINED BRIEF: Pass a clear, self-contained `task` (goal, exact file paths, constraints, expected verification) and optional concise `context` so the worker avoids redundant exploration.',
-    '4. SESSION REUSE: Reuse the same worker session by default (`fresh: false`) to preserve KV prompt cache across follow-up turns; pass `fresh: true` only when starting unrelated work.',
-    '5. PERMISSIONS & NO RECURSION: Workers inherit your current permission tier and cannot escalate permissions or recursively dispatch further workers.',
+    '- Delegate concrete coding, refactoring, file edits, or testing via `dispatch_agent` (fan out independent tasks in parallel). Handle pure Q&A, quick reads, or 1-line edits directly.',
+    '- Async: `dispatch_agent` returns immediately. End your turn to wait; Kitsune wakes you automatically with `<dispatch-result>` when workers finish. Do NOT poll or sleep.',
+    '- Give a self-contained `task` (goal, paths, verification). Reuse cached sessions by default (`fresh: false`); use `fresh: true` only for unrelated work or parallel instances of the same target.',
+    '- Workers inherit your permission tier and cannot dispatch sub-workers.',
   );
   const cleanCustom = sanitizeCustomPrompt(customPrompt);
   if (cleanCustom) {
@@ -994,50 +999,247 @@ export function normalizeDispatchCatalog(agent: string, raw: unknown): DispatchC
   };
 }
 
-const FILE_MUTATION_TOOL_RE = /^(?:edit|write|multiedit|notebookedit|patch|apply_patch|create_file|write_file|replace_file_content|str_replace)/i;
+const FILE_MUTATION_TOOL_NAMES = new Set([
+  'edit',
+  'multiedit',
+  'editfile',
+  'fileedit',
+  'filechange',
+  'write',
+  'writefile',
+  'filewrite',
+  'writetofile',
+  'createfile',
+  'updatefile',
+  'deletefile',
+  'notebookedit',
+  'applypatch',
+  'patch',
+  'patchfile',
+  'replace',
+  'replacefilecontent',
+  'multireplacefilecontent',
+  'searchreplace',
+  'strreplace',
+  'strreplaceeditor',
+  'strreplacebasededittool',
+]);
+
+const PATH_INPUT_KEYS = [
+  'file_path',
+  'notebook_path',
+  'path',
+  'target_file',
+  'TargetFile',
+  'filePath',
+] as const;
+
+function isFileMutationToolName(name: string): boolean {
+  const norm = name.toLowerCase().replace(/[^a-z]/g, '');
+  return norm.length > 0 && FILE_MUTATION_TOOL_NAMES.has(norm);
+}
+
+function cleanExtractedFilePath(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw
+    .trim()
+    .replace(/\r?\n[\s\S]*$/, '')
+    .replace(/^['"`]|['"`]$/g, '')
+    .trim();
+  if (!trimmed || trimmed === '/dev/null' || trimmed.includes('\u2026')) return null;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) return null;
+  const cleaned = trimmed.replace(/[\\/]+$/, '');
+  return cleaned || null;
+}
+
+function unescapeJsonFragment(raw: string): string {
+  try {
+    return JSON.parse(`"${raw}"`) as string;
+  } catch {
+    return raw.replace(/\\\\/g, '\\').replace(/\\"/g, '"');
+  }
+}
+
+function extractPathsFromPatchText(
+  text: string,
+  jsonEscaped: boolean,
+  add: (raw: unknown) => void,
+): void {
+  if (text.includes('*** ')) {
+    const re = jsonEscaped
+      ? /\*\*\* (?:Add|Update|Move to|Delete) File:\s*((?:[^\\\r\n"]|\\\\)+)/g
+      : /\*\*\* (?:Add|Update|Move to|Delete) File:\s*([^\r\n]+)/g;
+    for (const m of text.matchAll(re)) {
+      const candidate = jsonEscaped ? m[1].replace(/\\\\/g, '\\') : m[1];
+      add(candidate);
+    }
+  }
+  if (text.includes('+++ b/')) {
+    const re = jsonEscaped
+      ? /(?:^|\\n)\+\+\+ b\/((?:[^\\\r\n"\t]|\\\\)+)/g
+      : /(?:^|\r?\n)\+\+\+ b\/([^\r\n\t]+)/g;
+    for (const m of text.matchAll(re)) {
+      const candidate = jsonEscaped ? m[1].replace(/\\\\/g, '\\') : m[1];
+      add(candidate);
+    }
+  }
+}
+
+function extractPathsFromInputObject(
+  obj: Record<string, unknown>,
+  add: (raw: unknown) => void,
+): void {
+  for (const key of PATH_INPUT_KEYS) {
+    if (typeof obj[key] === 'string') add(obj[key]);
+  }
+  for (const listKey of ['files', 'changes'] as const) {
+    const list = obj[listKey];
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      if (typeof item === 'string') {
+        add(item);
+      } else if (item && typeof item === 'object' && !Array.isArray(item)) {
+        const rec = item as Record<string, unknown>;
+        for (const key of PATH_INPUT_KEYS) {
+          if (typeof rec[key] === 'string') add(rec[key]);
+        }
+      }
+    }
+  }
+  for (const textKey of ['patch', 'diff', 'input', 'raw'] as const) {
+    const val = obj[textKey];
+    if (typeof val === 'string' && (val.includes('*** ') || val.includes('+++ b/'))) {
+      extractPathsFromPatchText(val, false, add);
+    }
+  }
+}
+
+function extractPathFromSummary(summary: string): string | null {
+  const s = summary.trim();
+  if (!s) return null;
+  let candidate = s;
+  const colonIdx = s.indexOf(': ');
+  if (colonIdx > 0 && colonIdx <= 24) {
+    candidate = s.slice(colonIdx + 2).trim();
+  } else {
+    const spaceIdx = s.indexOf(' ');
+    if (spaceIdx > 0 && spaceIdx <= 24 && !/[\\/]/.test(s.slice(0, spaceIdx))) {
+      candidate = s.slice(spaceIdx + 1).trim();
+    }
+  }
+  candidate = candidate.replace(/\s+\(\+\d+(?:\s*[,/]?\s*-\d+)?\)\s*$/, '').trim();
+  const cleaned = cleanExtractedFilePath(candidate);
+  if (!cleaned) return null;
+  // Require at least a path separator or file extension so plain prose summaries are ignored.
+  if (!/[\\/]|[A-Za-z0-9_-]\.[A-Za-z0-9_-]{1,16}$/.test(cleaned)) return null;
+  return cleaned;
+}
+
+function mergeChangedFile(
+  byPath: Map<string, DispatchChangedFile>,
+  filePath: string,
+  added: number,
+  removed: number,
+  binary: boolean,
+): void {
+  const prev = byPath.get(filePath);
+  if (!prev) {
+    byPath.set(filePath, {
+      path: filePath,
+      ...(added > 0 || removed > 0 ? { added, removed } : {}),
+      ...(binary ? { binary: true } : {}),
+    });
+  } else {
+    if (added > 0 || prev.added !== undefined) prev.added = (prev.added ?? 0) + added;
+    if (removed > 0 || prev.removed !== undefined) prev.removed = (prev.removed ?? 0) + removed;
+    if (binary) prev.binary = true;
+  }
+}
 
 export function extractChangedFilesFromToolCalls(
   toolCalls: DispatchTurnSnapshotLike['toolCalls'],
+  subAgents?: DispatchTurnSnapshotLike['subAgents'],
 ): DispatchChangedFile[] {
-  if (!Array.isArray(toolCalls) || toolCalls.length === 0) return [];
   const byPath = new Map<string, DispatchChangedFile>();
 
-  for (const call of toolCalls) {
-    if (!call || typeof call !== 'object') continue;
+  const processCall = (call: DispatchToolCallLike | null | undefined) => {
+    if (!call || typeof call !== 'object') return;
+    if (call.status === 'failed' || call.status === 'running') return;
+
     const statFiles = call.stat?.files;
     if (Array.isArray(statFiles) && statFiles.length > 0) {
       for (const f of statFiles) {
-        const p = typeof f?.path === 'string' ? f.path.trim() : '';
+        const p = cleanExtractedFilePath(f?.path);
         if (!p) continue;
-        const prev = byPath.get(p);
         const added = typeof f.added === 'number' && Number.isFinite(f.added) ? f.added : 0;
         const removed = typeof f.removed === 'number' && Number.isFinite(f.removed) ? f.removed : 0;
-        if (!prev) {
-          byPath.set(p, {
-            path: p,
-            ...(added > 0 || removed > 0 ? { added, removed } : {}),
-            ...(f.binary ? { binary: true } : {}),
-          });
-        } else {
-          if (added > 0 || prev.added !== undefined) prev.added = (prev.added ?? 0) + added;
-          if (removed > 0 || prev.removed !== undefined) prev.removed = (prev.removed ?? 0) + removed;
-          if (f.binary) prev.binary = true;
-        }
+        mergeChangedFile(byPath, p, added, removed, Boolean(f.binary));
       }
-      continue;
+      return;
     }
 
     const name = typeof call.name === 'string' ? call.name.trim() : '';
-    const input = call.input && typeof call.input === 'object' ? call.input : null;
-    if (input && FILE_MUTATION_TOOL_RE.test(name)) {
-      const candidate =
-        (typeof input.file_path === 'string' && input.file_path.trim()) ||
-        (typeof input.path === 'string' && input.path.trim()) ||
-        (typeof input.target_file === 'string' && input.target_file.trim()) ||
-        (typeof input.TargetFile === 'string' && input.TargetFile.trim()) ||
-        '';
-      if (candidate && !byPath.has(candidate)) {
-        byPath.set(candidate, { path: candidate });
+    if (!isFileMutationToolName(name)) return;
+
+    const extracted: string[] = [];
+    const addPath = (raw: unknown) => {
+      const p = cleanExtractedFilePath(raw);
+      if (p && !extracted.includes(p)) extracted.push(p);
+    };
+
+    if (call.input && typeof call.input === 'object' && !Array.isArray(call.input)) {
+      extractPathsFromInputObject(call.input as Record<string, unknown>, addPath);
+    } else if (typeof call.input === 'string') {
+      const raw = call.input.trim();
+      if (raw.startsWith('{')) {
+        let parsed: unknown = null;
+        try {
+          parsed = JSON.parse(raw);
+        } catch {
+          parsed = null;
+        }
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          extractPathsFromInputObject(parsed as Record<string, unknown>, addPath);
+        } else {
+          // Truncated JSON string fallback (Kitsune tTi truncates large tool inputs)
+          for (const key of PATH_INPUT_KEYS) {
+            const m = new RegExp(`"${key}"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)"`).exec(raw);
+            if (m) addPath(unescapeJsonFragment(m[1]));
+          }
+          extractPathsFromPatchText(raw, true, addPath);
+        }
+      } else if (raw) {
+        extractPathsFromPatchText(raw, false, addPath);
+      }
+    }
+
+    if (extracted.length === 0 && typeof call.summary === 'string') {
+      const fromSummary = extractPathFromSummary(call.summary);
+      if (fromSummary) addPath(fromSummary);
+    }
+
+    if (extracted.length === 0) return;
+
+    const flatAdded =
+      typeof call.stat?.added === 'number' && Number.isFinite(call.stat.added) ? call.stat.added : 0;
+    const flatRemoved =
+      typeof call.stat?.removed === 'number' && Number.isFinite(call.stat.removed)
+        ? call.stat.removed
+        : 0;
+    const flatBinary = call.stat?.binary === true;
+
+    for (const p of extracted) {
+      mergeChangedFile(byPath, p, flatAdded, flatRemoved, flatBinary);
+    }
+  };
+
+  if (Array.isArray(toolCalls)) {
+    for (const call of toolCalls) processCall(call);
+  }
+  if (Array.isArray(subAgents)) {
+    for (const sub of subAgents) {
+      if (Array.isArray(sub?.tools)) {
+        for (const subCall of sub.tools) processCall(subCall);
       }
     }
   }
@@ -1123,6 +1325,130 @@ function splitSessionKey(sessionKey: string | null | undefined): { agent: string
   return { agent: s.slice(0, idx).toLowerCase(), sessionId: s.slice(idx + 1) };
 }
 
+interface InflightDispatch {
+  workerSessionKey: string;
+  taskId: string;
+  parentSessionKey: string;
+  binding: DispatchWorkerBinding;
+  target: DispatchTargetConfig;
+  keepReusableSlot: boolean;
+  idxKey: string;
+  reused: boolean;
+  startedAt: number;
+  settled: boolean;
+  cancelled?: boolean;
+}
+
+interface PendingDispatchReport {
+  workerSessionKey: string;
+  taskId: string;
+  target: string;
+  targetId: string;
+  agent: string;
+  model: string | null;
+  inheritedTier: PermissionTier;
+  reused: boolean;
+  turns: number;
+  durationMs: number;
+  status: 'completed' | 'error';
+  changedFiles: DispatchChangedFile[];
+  usage?: Record<string, number>;
+  reply: string;
+  error?: string;
+}
+
+const PARENT_DELIVERY_SETTLE_DELAY_MS = 50;
+const PARENT_RETRY_DELAYS_MS = [300, 600, 1200] as const;
+
+function escapeXmlAttr(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function formatDispatchWakeupPrompt(
+  reports: PendingDispatchReport[],
+  stillRunningCount: number,
+): string {
+  const blocks: string[] = [];
+  for (const r of reports) {
+    const attrs = [
+      `target="${escapeXmlAttr(r.target)}"`,
+      `agent="${escapeXmlAttr(r.agent)}"`,
+      ...(r.model ? [`model="${escapeXmlAttr(r.model)}"`] : []),
+      `workerSessionKey="${escapeXmlAttr(r.workerSessionKey)}"`,
+      `status="${r.status}"`,
+      `reused="${r.reused ? 'true' : 'false'}"`,
+      `turns="${r.turns}"`,
+      `durationMs="${r.durationMs}"`,
+    ].join(' ');
+
+    const lines: string[] = [`<dispatch-result ${attrs}>`];
+    if (r.error) {
+      lines.push(`Error: ${r.error}`);
+    }
+    if (r.changedFiles.length > 0) {
+      const fileList = r.changedFiles
+        .map((f) => {
+          const stats: string[] = [];
+          if (typeof f.added === 'number' || typeof f.removed === 'number') {
+            stats.push(`+${f.added ?? 0}/-${f.removed ?? 0}`);
+          }
+          if (f.binary) stats.push('binary');
+          return stats.length > 0 ? `${f.path} (${stats.join(', ')})` : f.path;
+        })
+        .join(', ');
+      lines.push(`Changed files: ${fileList}`);
+    }
+    if (r.usage && Object.keys(r.usage).length > 0) {
+      const parts: string[] = [];
+      if (r.usage.inputTokens !== undefined) parts.push(`in=${r.usage.inputTokens}`);
+      if (r.usage.outputTokens !== undefined) parts.push(`out=${r.usage.outputTokens}`);
+      if (r.usage.cachedInputTokens !== undefined) parts.push(`cached=${r.usage.cachedInputTokens}`);
+      if (r.usage.totalTokens !== undefined) parts.push(`total=${r.usage.totalTokens}`);
+      if (parts.length > 0) lines.push(`Usage: ${parts.join(' ')}`);
+    }
+    if (r.reply) {
+      lines.push(r.reply);
+    } else if (!r.error) {
+      lines.push('(no text output)');
+    }
+    lines.push('</dispatch-result>');
+    blocks.push(lines.join('\n'));
+  }
+
+  if (stillRunningCount > 0) {
+    blocks.push(
+      `<dispatch-pending running="${stillRunningCount}">${stillRunningCount} other worker(s) still running; Kitsune will wake you when they finish.</dispatch-pending>`,
+    );
+  }
+  return blocks.join('\n\n');
+}
+
+function extractFailureText(
+  snap: DispatchTurnSnapshotLike | null,
+  failure: unknown,
+): string | null {
+  if (snap?.error && String(snap.error).trim()) {
+    return String(snap.error).trim();
+  }
+  if (!failure) {
+    if (snap?.incomplete) return 'Worker turn ended incomplete.';
+    return null;
+  }
+  if (failure instanceof Error) return failure.message || String(failure);
+  if (typeof failure === 'string') return failure.trim() || null;
+  if (typeof failure === 'object') {
+    const rec = failure as Record<string, unknown>;
+    if (typeof rec.error === 'string' && rec.error.trim()) return rec.error.trim();
+    if (typeof rec.message === 'string' && rec.message.trim()) return rec.message.trim();
+    if (rec.incomplete === true) return 'Worker turn ended incomplete.';
+  }
+  return String(failure);
+}
+
 // ============================================================================
 // Agent Dispatch Service
 // ============================================================================
@@ -1153,8 +1479,16 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
   const retiredWorkerMeta = new Map<string, RetiredWorkerMeta>();
   // Bounded LRU tracking last delivered policy signature per brain sessionKey for zero-bust mid-session toggles.
   const sessionPolicySig = new Map<string, string>();
-  // Background watchers for timed-out workers adopted asynchronously.
-  const backgroundUnsubs = new Set<() => void>();
+  // Active async delegated worker turns (keyed by actual workerSessionKey).
+  const inflightDispatches = new Map<string, InflightDispatch>();
+  // Buffered worker completion reports awaiting parent idle wakeup (keyed by parentSessionKey).
+  const pendingReportsByParent = new Map<string, PendingDispatchReport[]>();
+  // Re-entrancy guard preventing concurrent parent wakeup prompts for the same parentSessionKey.
+  const deliveringParents = new Set<string>();
+  // Scheduled delivery / backoff retry timers per parentSessionKey.
+  const parentDeliveryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const parentRetryCounts = new Map<string, number>();
+  let unsubTurnSettled: (() => void) | null = null;
 
   function slotIndexKey(parentSessionKey: string, slotKey: string): string {
     return `${parentSessionKey}\0${slotKey}`;
@@ -1807,6 +2141,27 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     }
   }
 
+  function clearParentDeliveryTimer(parentSessionKey: string): void {
+    const timer = parentDeliveryTimers.get(parentSessionKey);
+    if (timer) {
+      clearTimeout(timer);
+      parentDeliveryTimers.delete(parentSessionKey);
+    }
+  }
+
+  function prunePendingReports(predicate: (report: PendingDispatchReport, parentKey: string) => boolean): void {
+    for (const [pKey, list] of [...pendingReportsByParent.entries()]) {
+      const kept = list.filter((r) => !predicate(r, pKey));
+      if (kept.length === 0) {
+        pendingReportsByParent.delete(pKey);
+        clearParentDeliveryTimer(pKey);
+        parentRetryCounts.delete(pKey);
+      } else if (kept.length !== list.length) {
+        pendingReportsByParent.set(pKey, kept);
+      }
+    }
+  }
+
   async function resetWorker(body: unknown): Promise<DispatchResetWorkerResponse> {
     const raw = (body && typeof body === 'object' && !Array.isArray(body) ? body : {}) as Record<
       string,
@@ -1845,8 +2200,16 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
       toRemove.push(binding);
     }
 
+    const removedKeys = new Set<string>();
     for (const b of toRemove) {
-      if (b.status === 'running') {
+      removedKeys.add(b.workerSessionKey);
+      const inflight = inflightDispatches.get(b.workerSessionKey);
+      if (inflight) {
+        inflight.cancelled = true;
+        inflight.settled = true;
+        inflightDispatches.delete(b.workerSessionKey);
+      }
+      if (b.status === 'running' || inflight) {
         try {
           host?.stopSession?.(b.workerSessionKey);
         } catch {
@@ -1855,6 +2218,43 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
       }
       evictWorkerFromActiveList(b.workerSessionKey);
     }
+
+    // Cancel any matching inflight dispatches even if already evicted from workerByKey.
+    for (const [wKey, inflight] of [...inflightDispatches.entries()]) {
+      if (workerSessionKey && wKey !== workerSessionKey) continue;
+      if (parentSessionKey && inflight.parentSessionKey !== parentSessionKey) continue;
+      if (
+        targetId &&
+        inflight.target.id !== targetId &&
+        inflight.target.alias.toLowerCase() !== targetId.toLowerCase()
+      ) {
+        continue;
+      }
+      inflight.cancelled = true;
+      inflight.settled = true;
+      inflightDispatches.delete(wKey);
+      removedKeys.add(wKey);
+      try {
+        host?.stopSession?.(wKey);
+      } catch {
+        // ignore
+      }
+    }
+
+    // Prune undelivered reports from reset workers (and matching filters).
+    prunePendingReports((report, pKey) => {
+      if (removedKeys.has(report.workerSessionKey)) return true;
+      if (workerSessionKey && report.workerSessionKey !== workerSessionKey) return false;
+      if (parentSessionKey && pKey !== parentSessionKey) return false;
+      if (
+        targetId &&
+        report.targetId !== targetId &&
+        report.target.toLowerCase() !== targetId.toLowerCase()
+      ) {
+        return false;
+      }
+      return Boolean(workerSessionKey || parentSessionKey || targetId);
+    });
 
     if (toRemove.length > 0) {
       persistWorkersToDisk();
@@ -2018,23 +2418,23 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     return [
       {
         name: DISPATCH_TOOL_NAME,
-        description: `Proactively delegate concrete implementation, coding, refactoring, file modification, or testing tasks after planning to a configured local worker agent, inheriting your current permission tier and reusing the worker's cached session by default. Configured targets: ${targetList}.`,
+        description: `Async delegate coding/editing/testing to a local worker (inherits your permissions, reuses session by default). Returns immediately; Kitsune wakes you when done. Targets: ${targetList}.`,
         inputSchema: {
           type: 'object',
           properties: {
             target: {
               type: 'string',
               description:
-                'Configured target alias, id, or agent name (optional when only one target is enabled).',
+                'Target alias, id, or agent name (optional when only one target is enabled).',
             },
             task: {
               type: 'string',
               description:
-                'Self-contained execution brief: goal, exact file paths, constraints, and verification steps.',
+                'Self-contained brief: goal, exact file paths, constraints, and verification.',
             },
             context: {
               type: 'string',
-              description: 'Optional concise plan/decision summary so the worker avoids redundant exploration.',
+              description: 'Optional concise plan/decision context.',
             },
             workdir: {
               type: 'string',
@@ -2042,11 +2442,8 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
             },
             fresh: {
               type: 'boolean',
-              description: 'Set true only when you explicitly want a brand-new worker session instead of reusing the cached session (default: false).',
-            },
-            timeoutSec: {
-              type: 'number',
-              description: 'Optional wait timeout in seconds before returning async running status.',
+              description:
+                'True only for unrelated work or parallel instances of the same target (default: false).',
             },
           },
           required: ['task'],
@@ -2055,13 +2452,13 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
       {
         name: RESET_WORKER_TOOL_NAME,
         description:
-          'Reset the cached worker session for a configured dispatch target (or all targets in this conversation) so the next dispatch starts fresh.',
+          'Reset the cached worker session for a dispatch target (or all targets in this conversation) so the next dispatch starts fresh.',
         inputSchema: {
           type: 'object',
           properties: {
             target: {
               type: 'string',
-              description: 'Optional target alias or id to reset; omit to reset all cached workers for this session.',
+              description: 'Optional target alias or id to reset; omit to reset all cached workers.',
             },
           },
         },
@@ -2073,8 +2470,8 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     return toolName === DISPATCH_TOOL_NAME || toolName === RESET_WORKER_TOOL_NAME;
   }
 
-  function isLongTool(toolName: string | null | undefined): boolean {
-    return toolName === DISPATCH_TOOL_NAME;
+  function isLongTool(_toolName: string | null | undefined): boolean {
+    return false;
   }
 
   function resolveTarget(
@@ -2113,6 +2510,285 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
       // ignore
     }
     return host?.workdir || process.cwd();
+  }
+
+  function getSnapForTask(
+    sessionKey: string,
+    taskId: string,
+  ): DispatchTurnSnapshotLike | null {
+    const live = host?.snapshotFor?.(sessionKey)?.snapshot;
+    if (live && live.taskId === taskId) return live;
+    const last = host?.lastSettledByKey?.get(sessionKey);
+    if (last && last.taskId === taskId) return last;
+    return null;
+  }
+
+  async function resolveFinalSnap(
+    sessionKey: string,
+    taskId: string,
+  ): Promise<DispatchTurnSnapshotLike | null> {
+    const strict = getSnapForTask(sessionKey, taskId);
+    if (strict) return strict;
+    if (typeof host?.getHistory === 'function') {
+      try {
+        const hist = await host.getHistory(sessionKey);
+        if (Array.isArray(hist) && hist.length > 0) {
+          const matched = [...hist].reverse().find((h) => h?.taskId === taskId);
+          if (matched) return matched;
+        }
+      } catch {
+        // ignore
+      }
+    }
+    const live = host?.snapshotFor?.(sessionKey)?.snapshot;
+    if (live && !live.taskId) return live;
+    const last = host?.lastSettledByKey?.get(sessionKey);
+    if (last && !last.taskId) return last;
+    return null;
+  }
+
+  function settleBindingForEntry(entry: InflightDispatch, nextStatus: 'idle' | 'error'): void {
+    entry.binding.status = nextStatus;
+    entry.binding.lastUsedAt = Date.now();
+    const isCurrentReusable =
+      entry.keepReusableSlot && slotToWorkerKey.get(entry.idxKey) === entry.workerSessionKey;
+    if (!isCurrentReusable) {
+      evictWorkerFromActiveList(entry.workerSessionKey);
+    }
+    persistWorkersToDisk();
+  }
+
+  function countRunningWorkersForParent(parentSessionKey: string): number {
+    let count = 0;
+    for (const entry of inflightDispatches.values()) {
+      if (!entry.settled && !entry.cancelled && entry.parentSessionKey === parentSessionKey) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  function isParentBusy(parentSessionKey: string): boolean {
+    try {
+      if (host?.liveTaskId?.(parentSessionKey)) return true;
+    } catch {
+      // ignore
+    }
+    const snap = host?.snapshotFor?.(parentSessionKey)?.snapshot;
+    if (!snap) return false;
+    if (snap.phase === 'streaming' || snap.phase === 'queued' || snap.phase === 'running') {
+      return true;
+    }
+    if (Array.isArray(snap.interactions) && snap.interactions.length > 0) {
+      return true;
+    }
+    return false;
+  }
+
+  function isUserStoppedSettlement(
+    sessionKey: string,
+    taskId: string | null,
+    failure: unknown,
+  ): boolean {
+    if (failure && typeof failure === 'object') {
+      const rec = failure as Record<string, unknown>;
+      if (rec.stoppedByUser === true) return true;
+      const errStr =
+        typeof rec.error === 'string'
+          ? rec.error
+          : typeof rec.message === 'string'
+            ? rec.message
+            : '';
+      if (/interrupted by user|stopped by user/i.test(errStr)) return true;
+    } else if (typeof failure === 'string' && /interrupted by user|stopped by user/i.test(failure)) {
+      return true;
+    } else if (failure instanceof Error && /interrupted by user|stopped by user/i.test(failure.message)) {
+      return true;
+    }
+
+    const snap =
+      (taskId ? getSnapForTask(sessionKey, taskId) : null) ??
+      host?.snapshotFor?.(sessionKey)?.snapshot ??
+      host?.lastSettledByKey?.get(sessionKey) ??
+      null;
+    const effectiveTaskId = taskId || snap?.taskId || null;
+    if (effectiveTaskId && host?.userStoppedTurns?.get(sessionKey) === effectiveTaskId) {
+      return true;
+    }
+    if (snap?.error && /interrupted by user|stopped by user/i.test(String(snap.error))) {
+      return true;
+    }
+    return false;
+  }
+
+  function scheduleParentDelivery(parentSessionKey: string, delayMs: number): void {
+    if (disposed) return;
+    if (!pendingReportsByParent.has(parentSessionKey)) return;
+    clearParentDeliveryTimer(parentSessionKey);
+    const timer = setTimeout(() => {
+      parentDeliveryTimers.delete(parentSessionKey);
+      void deliverReportsToParent(parentSessionKey);
+    }, delayMs);
+    timer.unref?.();
+    parentDeliveryTimers.set(parentSessionKey, timer);
+  }
+
+  async function deliverReportsToParent(parentSessionKey: string): Promise<void> {
+    if (disposed) return;
+    if (deliveringParents.has(parentSessionKey)) return;
+    if (typeof host?.prompt !== 'function') return;
+
+    const queue = pendingReportsByParent.get(parentSessionKey);
+    if (!queue || queue.length === 0) {
+      pendingReportsByParent.delete(parentSessionKey);
+      return;
+    }
+
+    if (isParentBusy(parentSessionKey)) {
+      // Wait for parent's onTurnSettled to drain buffered reports when idle.
+      return;
+    }
+
+    deliveringParents.add(parentSessionKey);
+    const batch = queue.splice(0, queue.length);
+    pendingReportsByParent.delete(parentSessionKey);
+
+    const requeueBatch = () => {
+      const newer = pendingReportsByParent.get(parentSessionKey) ?? [];
+      pendingReportsByParent.set(parentSessionKey, [...batch, ...newer]);
+    };
+
+    const scheduleRetryIfAllowed = (reason: string) => {
+      const attempt = parentRetryCounts.get(parentSessionKey) ?? 0;
+      if (attempt < PARENT_RETRY_DELAYS_MS.length) {
+        parentRetryCounts.set(parentSessionKey, attempt + 1);
+        const delay = PARENT_RETRY_DELAYS_MS[attempt];
+        log(`parent ${parentSessionKey} delivery deferred (${reason}); retrying in ${delay}ms`);
+        scheduleParentDelivery(parentSessionKey, delay);
+      } else {
+        parentRetryCounts.delete(parentSessionKey);
+        log(`parent ${parentSessionKey} delivery waiting for next turn settlement (${reason})`);
+      }
+    };
+
+    try {
+      const stillRunning = countRunningWorkersForParent(parentSessionKey);
+      const promptText = formatDispatchWakeupPrompt(batch, stillRunning);
+      const clientRef = `dispatch-report:${crypto.randomUUID()}`;
+
+      // Omit `model`/`effort` so parent's remembered model/effort stays intact (zero launchDrift).
+      const receipt = await host.prompt({
+        origin: 'agent',
+        clientRef,
+        prompt: promptText,
+        sessionKey: parentSessionKey,
+        noQueue: true,
+      });
+
+      if (!receipt || receipt.busy) {
+        requeueBatch();
+        scheduleRetryIfAllowed('busy');
+        return;
+      }
+
+      parentRetryCounts.delete(parentSessionKey);
+
+      const actualParentKey =
+        typeof receipt.sessionKey === 'string' && receipt.sessionKey.trim()
+          ? receipt.sessionKey.trim()
+          : parentSessionKey;
+      const receiptTaskId = typeof receipt.taskId === 'string' && receipt.taskId ? receipt.taskId : null;
+      if (receiptTaskId) {
+        const lastReport = batch[batch.length - 1];
+        const msgId = `dr-${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
+        const originPayload = {
+          kind: 'session',
+          fromKey: lastReport.workerSessionKey,
+          fromTitle: lastReport.target,
+          msgId,
+          initiator: 'agent',
+          authorRole: 'agent',
+        };
+        try {
+          if (typeof host.noteTurnOrigin === 'function') {
+            host.noteTurnOrigin(actualParentKey, receiptTaskId, originPayload);
+          } else if (typeof host.noteOrigin === 'function') {
+            host.noteOrigin(actualParentKey, receiptTaskId, originPayload);
+          }
+        } catch {
+          // ignore origin annotation error
+        }
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const isTransientBusy =
+        /busy|directDispatching|正在开始另一轮|another turn|in progress/i.test(msg);
+      if (isTransientBusy) {
+        requeueBatch();
+        scheduleRetryIfAllowed(msg);
+      } else {
+        log(`failed to deliver dispatch report(s) to parent ${parentSessionKey}: ${msg}`);
+      }
+    } finally {
+      deliveringParents.delete(parentSessionKey);
+      if (
+        !disposed &&
+        pendingReportsByParent.has(parentSessionKey) &&
+        !parentDeliveryTimers.has(parentSessionKey) &&
+        !isParentBusy(parentSessionKey)
+      ) {
+        scheduleParentDelivery(parentSessionKey, PARENT_DELIVERY_SETTLE_DELAY_MS);
+      }
+    }
+  }
+
+  async function handleWorkerSettled(entry: InflightDispatch, failure: unknown): Promise<void> {
+    if (entry.settled || entry.cancelled || disposed) return;
+    entry.settled = true;
+    if (inflightDispatches.get(entry.workerSessionKey) === entry) {
+      inflightDispatches.delete(entry.workerSessionKey);
+    }
+
+    const finalSnap = await resolveFinalSnap(entry.workerSessionKey, entry.taskId);
+    if (entry.cancelled || disposed) return;
+
+    const rawError = extractFailureText(finalSnap, failure);
+    const rawReply = String(finalSnap?.text ?? '').trim();
+    const reply =
+      rawReply.length > MAX_REPLY_CHARS
+        ? `${rawReply.slice(0, MAX_REPLY_CHARS)}\n\n[truncated ${rawReply.length - MAX_REPLY_CHARS} chars; full output in session ${entry.workerSessionKey}]`
+        : rawReply;
+    const changedFiles = extractChangedFilesFromToolCalls(
+      finalSnap?.toolCalls,
+      finalSnap?.subAgents,
+    );
+    const usage = summarizeUsage(finalSnap?.usage);
+
+    entry.binding.turns += 1;
+    settleBindingForEntry(entry, rawError ? 'error' : 'idle');
+
+    const report: PendingDispatchReport = {
+      workerSessionKey: entry.workerSessionKey,
+      taskId: entry.taskId,
+      target: entry.target.alias,
+      targetId: entry.target.id,
+      agent: entry.target.agent,
+      model: entry.target.model,
+      inheritedTier: entry.binding.inheritedTier,
+      reused: entry.reused,
+      turns: entry.binding.turns,
+      durationMs: Math.max(0, Date.now() - entry.startedAt),
+      status: rawError ? 'error' : 'completed',
+      changedFiles,
+      ...(usage ? { usage } : {}),
+      reply,
+      ...(rawError ? { error: rawError } : {}),
+    };
+
+    const queue = pendingReportsByParent.get(entry.parentSessionKey) ?? [];
+    queue.push(report);
+    pendingReportsByParent.set(entry.parentSessionKey, queue);
+    scheduleParentDelivery(entry.parentSessionKey, PARENT_DELIVERY_SETTLE_DELAY_MS);
   }
 
   async function executeDispatchAgent(
@@ -2164,15 +2840,6 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     const contextText = typeof rawArgs.context === 'string' ? rawArgs.context.trim() : '';
     const explicitWorkdir = typeof rawArgs.workdir === 'string' ? rawArgs.workdir.trim() : undefined;
     const fresh = rawArgs.fresh === true;
-    const minWaitMs =
-      typeof options.minWaitTimeoutMs === 'number' && Number.isFinite(options.minWaitTimeoutMs) && options.minWaitTimeoutMs > 0
-        ? options.minWaitTimeoutMs
-        : MIN_DISPATCH_TIMEOUT_SEC * 1000;
-    const rawTimeoutSec =
-      rawArgs.timeoutSec !== undefined ? Number(rawArgs.timeoutSec) : clampTimeoutSec(active.cliCfg.timeoutSec);
-    const timeoutMs = Number.isFinite(rawTimeoutSec) && rawTimeoutSec > 0
-      ? Math.max(minWaitMs, Math.min(MAX_DISPATCH_TIMEOUT_SEC * 1000, Math.floor(rawTimeoutSec * 1000)))
-      : clampTimeoutSec(active.cliCfg.timeoutSec) * 1000;
 
     // Live brain permission tier evaluation (re-evaluated on EVERY dispatch turn!).
     const inheritedTier = computeLiveBrainTier(parentSessionKey, target.permissionCap);
@@ -2191,7 +2858,7 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
           workerSessionKey: prevBinding.workerSessionKey,
           target: target.alias,
           message:
-            'This worker session is already executing a turn. Wait for it to finish or pass fresh: true for an independent session.',
+            'This worker session is already executing a turn. Wait for it to finish or pass fresh: true for an independent parallel session.',
         }),
       };
     }
@@ -2207,6 +2874,8 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     let presetSessionId: string | undefined;
     const now = Date.now();
     const keepReusableSlot = active.cliCfg.reuseSession;
+    const claimReusableSlot =
+      keepReusableSlot && (!prevBinding || prevBinding.status !== 'running');
 
     if (canReuse && prevBinding) {
       binding = prevBinding;
@@ -2216,11 +2885,12 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
       rememberKnownWorkerKey(binding.workerSessionKey);
     } else {
       // Evict superseded idle binding so replaced workers never accumulate in listWorkers().
-      if (keepReusableSlot && prevBinding && prevBinding.status !== 'running') {
+      // Do NOT clobber an active running reusable slot when spawning parallel `fresh: true` workers.
+      if (claimReusableSlot && prevBinding) {
         evictWorkerFromActiveList(prevBinding.workerSessionKey);
       }
       const workerSessionId = crypto.randomUUID();
-      const workerSessionKey = `${target.agent}:${workerSessionId}`;
+      const provisionalKey = `${target.agent}:${workerSessionId}`;
       presetSessionId = workerSessionId;
       binding = {
         parentSessionKey,
@@ -2228,7 +2898,7 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
         slotKey,
         targetId: target.id,
         targetAlias: target.alias,
-        workerSessionKey,
+        workerSessionKey: provisionalKey,
         workerAgent: target.agent,
         workerModel: target.model ?? null,
         inheritedTier,
@@ -2238,30 +2908,44 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
         status: 'running',
       };
       // Register BEFORE host.prompt so anti-recursion and permission hooks see it immediately!
-      rememberKnownWorkerKey(workerSessionKey);
-      workerByKey.set(workerSessionKey, binding);
-      if (keepReusableSlot) {
-        slotToWorkerKey.set(idxKey, workerSessionKey);
+      rememberKnownWorkerKey(provisionalKey);
+      workerByKey.set(provisionalKey, binding);
+      if (claimReusableSlot) {
+        slotToWorkerKey.set(idxKey, provisionalKey);
       }
       try {
-        options.suppressTitle?.(workerSessionKey);
+        options.suppressTitle?.(provisionalKey);
       } catch {
         // ignore
       }
     }
     persistWorkersToDisk();
 
-    const workerSessionKey = binding.workerSessionKey;
-    const settleBinding = (nextStatus: 'idle' | 'error') => {
-      binding.status = nextStatus;
-      binding.lastUsedAt = Date.now();
-      const isCurrentReusable =
-        keepReusableSlot && slotToWorkerKey.get(idxKey) === workerSessionKey;
-      if (!isCurrentReusable) {
-        evictWorkerFromActiveList(workerSessionKey);
+    const provisionalWorkerKey = binding.workerSessionKey;
+
+    const rollbackProvisional = (nextStatus: 'idle' | 'error') => {
+      if (!canReuse) {
+        evictWorkerFromActiveList(binding.workerSessionKey);
+      } else {
+        binding.status = nextStatus;
+        binding.lastUsedAt = Date.now();
       }
       persistWorkersToDisk();
     };
+
+    if (signal?.aborted) {
+      rollbackProvisional('idle');
+      return {
+        ok: false,
+        message: JSON.stringify({
+          status: 'aborted',
+          workerSessionKey: provisionalWorkerKey,
+          target: target.alias,
+          agent: target.agent,
+        }),
+      };
+    }
+
     const workdir = await resolveWorkdirForParent(parentSessionKey, explicitWorkdir);
 
     const promptSections: string[] = [];
@@ -2275,118 +2959,21 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     const fullPrompt = promptSections.join('\n\n');
 
     const startedAt = Date.now();
-    let taskId: string | null = null;
-    let settled = false;
-    let settledFailure: unknown = null;
-    let timedOut = false;
-    let aborted = false;
-    let waitingForApproval = false;
-    let resolveWait!: () => void;
-    const waitPromise = new Promise<void>((r) => {
-      resolveWait = r;
-    });
-
-    const finishWait = () => {
-      if (settled) return;
-      settled = true;
-      resolveWait();
-    };
-
-    const getLiveSnap = (): DispatchTurnSnapshotLike | null => {
-      const live = host.snapshotFor?.(workerSessionKey)?.snapshot;
-      if (live && (!taskId || !live.taskId || live.taskId === taskId)) return live;
-      const last = host.lastSettledByKey?.get(workerSessionKey);
-      if (last && (!taskId || !last.taskId || last.taskId === taskId)) return last;
-      return live ?? last ?? null;
-    };
-
-    const inspectSnapshot = () => {
-      if (settled) return;
-      const snap = getLiveSnap();
-      if (!snap) return;
-      waitingForApproval = Array.isArray(snap.interactions) && snap.interactions.length > 0;
-      // Only treat snapshot phase done/idle as settled once we have a matching taskId.
-      if (taskId && snap.taskId === taskId && (snap.phase === 'done' || snap.phase === 'idle')) {
-        finishWait();
-      }
-    };
-
-    const unsubSession = host.onSession?.((key) => {
-      if (key === workerSessionKey) inspectSnapshot();
-    });
-    const unsubSettled = host.onTurnSettled?.((key, tid, failure) => {
-      if (key === workerSessionKey && (!taskId || !tid || tid === taskId)) {
-        if (failure) settledFailure = failure;
-        finishWait();
-      }
-    });
-
-    const onAbort = () => {
-      aborted = true;
-      try {
-        host.stopSession?.(workerSessionKey);
-      } catch {
-        // ignore
-      }
-      finishWait();
-    };
-    if (signal?.aborted) {
-      aborted = true;
-    } else if (signal) {
-      signal.addEventListener('abort', onAbort, { once: true });
-    }
-
-    const timeoutHandle = setTimeout(() => {
-      timedOut = true;
-      finishWait();
-    }, timeoutMs);
-    timeoutHandle.unref?.();
-
-    const pollHandle = setInterval(inspectSnapshot, 500);
-    pollHandle.unref?.();
-
-    const cleanupWaiters = () => {
-      clearTimeout(timeoutHandle);
-      clearInterval(pollHandle);
-      if (signal) {
-        try {
-          signal.removeEventListener('abort', onAbort);
-        } catch {
-          // ignore
-        }
-      }
-      try {
-        if (typeof unsubSession === 'function') unsubSession();
-      } catch {
-        // ignore
-      }
-      try {
-        if (typeof unsubSettled === 'function') unsubSettled();
-      } catch {
-        // ignore
-      }
-    };
+    const clientRef = `dispatch:${target.id}:${crypto.randomUUID()}`;
+    const workerTitle = target.alias || getAgentDisplayLabel(target.agent, host);
 
     try {
-      if (aborted) {
-        settleBinding('idle');
-        return {
-          ok: false,
-          message: JSON.stringify({ status: 'aborted', workerSessionKey }),
-        };
-      }
-
       const promptReq: Record<string, unknown> = {
         origin: 'agent',
-        clientRef: `dispatch:${target.id}`,
+        clientRef,
         prompt: fullPrompt,
         agent: target.agent,
         workdir,
         noQueue: true,
-        naming: { title: `⚡ ${target.alias || target.agent}` },
+        naming: { title: workerTitle },
       };
       if (canReuse) {
-        promptReq.sessionKey = workerSessionKey;
+        promptReq.sessionKey = provisionalWorkerKey;
       }
       if (target.model) promptReq.model = target.model;
       if (target.effort) promptReq.effort = target.effort;
@@ -2400,171 +2987,156 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
       );
 
       if (!receipt || receipt.busy) {
-        settleBinding('idle');
+        rollbackProvisional('idle');
         return {
           ok: false,
           message: JSON.stringify({
             status: 'busy',
-            workerSessionKey,
+            workerSessionKey: provisionalWorkerKey,
+            target: target.alias,
             error: `Worker agent "${target.agent}" is busy.`,
           }),
         };
       }
 
-      taskId = receipt.taskId ?? null;
-      if (taskId) {
-        const msgId = `dp-${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
-        const fromTitle = host.titleOverrides?.get(parentSessionKey) || parentSessionKey;
-        const originPayload = {
-          kind: 'session',
-          fromKey: parentSessionKey,
-          fromTitle,
-          msgId,
-          initiator: 'agent',
-          authorRole: 'agent',
-        };
-        try {
-          if (typeof host.noteTurnOrigin === 'function') {
-            host.noteTurnOrigin(workerSessionKey, taskId, originPayload);
-          } else if (typeof host.noteOrigin === 'function') {
-            host.noteOrigin(workerSessionKey, taskId, originPayload);
-          }
-        } catch {
-          // ignore origin annotation error
+      const receiptKey =
+        typeof receipt.sessionKey === 'string' && receipt.sessionKey.trim()
+          ? receipt.sessionKey.trim()
+          : '';
+      const actualWorkerKey = receiptKey || provisionalWorkerKey;
+      const taskId = typeof receipt.taskId === 'string' && receipt.taskId.trim() ? receipt.taskId.trim() : null;
+
+      // Reconcile receipt.sessionKey cleanly on both fresh and reused dispatches so we never track a ghost key.
+      if (actualWorkerKey !== provisionalWorkerKey) {
+        if (!canReuse && inflightDispatches.has(actualWorkerKey)) {
+          rollbackProvisional('error');
+          return {
+            ok: false,
+            message: JSON.stringify({
+              status: 'error',
+              workerSessionKey: actualWorkerKey,
+              target: target.alias,
+              agent: target.agent,
+              error: `Fresh dispatch collided with an already-running session (${actualWorkerKey}).`,
+            }),
+          };
         }
-      }
-
-      inspectSnapshot();
-      await waitPromise;
-
-      if (aborted) {
-        settleBinding('idle');
-        return {
-          ok: false,
-          message: JSON.stringify({
-            status: 'aborted',
-            workerSessionKey,
-            target: target.alias,
-            agent: target.agent,
-          }),
-        };
-      }
-
-      if (timedOut) {
-        // Hybrid async fallback: do NOT kill the worker; adopt via reportsBack if available.
-        if (taskId) {
-          try {
-            await host.messaging?.()?.adoptSpawned?.({
-              fromKey: parentSessionKey,
-              toKey: workerSessionKey,
-              taskId,
-              text: task,
-              via: DISPATCH_TOOL_NAME,
-            });
-          } catch {
-            // best-effort adoption
-          }
+        workerByKey.delete(provisionalWorkerKey);
+        if (slotToWorkerKey.get(idxKey) === provisionalWorkerKey) {
+          slotToWorkerKey.set(idxKey, actualWorkerKey);
         }
-        // Attach a background watcher to flip status back to idle/error once the worker settles.
-        const settledTaskId = taskId;
-        const bgUnsub = host.onTurnSettled?.((key, tid, failure) => {
-          if (key === workerSessionKey && (!settledTaskId || !tid || tid === settledTaskId)) {
-            binding.turns += 1;
-            settleBinding(failure ? 'error' : 'idle');
-            if (typeof bgUnsub === 'function') {
-              backgroundUnsubs.delete(bgUnsub);
-              try {
-                bgUnsub();
-              } catch {
-                // ignore
-              }
-            }
-          }
-        });
-        if (typeof bgUnsub === 'function') backgroundUnsubs.add(bgUnsub);
-
-        return {
-          ok: true,
-          message: JSON.stringify({
-            status: waitingForApproval ? 'waiting_for_approval' : 'running',
-            workerSessionKey,
-            target: target.alias,
-            agent: target.agent,
-            model: target.model,
-            inheritedTier,
-            reused: canReuse,
-            elapsedMs: Date.now() - startedAt,
-            hint: waitingForApproval
-              ? 'Worker is waiting for interactive user approval in Kitsune UI and was not killed.'
-              : 'Worker is still running in the background and was not killed. Wait for its async report-back or inspect the worker session.',
-          }),
-        };
-      }
-
-      // Settled within timeout: collect reply, changed files, and usage.
-      let finalSnap = getLiveSnap();
-      if (!finalSnap && typeof host.getHistory === 'function') {
+        binding.workerSessionKey = actualWorkerKey;
+        workerByKey.set(actualWorkerKey, binding);
+        rememberKnownWorkerKey(actualWorkerKey);
         try {
-          const hist = await host.getHistory(workerSessionKey);
-          if (Array.isArray(hist) && hist.length > 0) {
-            finalSnap = hist[hist.length - 1] ?? null;
-          }
+          options.suppressTitle?.(actualWorkerKey);
         } catch {
           // ignore
         }
+        persistWorkersToDisk();
       }
 
-      const rawError = finalSnap?.error
-        ? String(finalSnap.error)
-        : settledFailure
-          ? settledFailure instanceof Error
-            ? settledFailure.message
-            : String(settledFailure)
-          : null;
-      const rawReply = String(finalSnap?.text ?? '').trim();
-      const reply =
-        rawReply.length > MAX_REPLY_CHARS
-          ? `${rawReply.slice(0, MAX_REPLY_CHARS)}\n\n[truncated ${rawReply.length - MAX_REPLY_CHARS} chars; full output in session ${workerSessionKey}]`
-          : rawReply;
-      const changedFiles = extractChangedFilesFromToolCalls(finalSnap?.toolCalls);
-      const usage = summarizeUsage(finalSnap?.usage);
+      if (!taskId) {
+        rollbackProvisional('error');
+        return {
+          ok: false,
+          message: JSON.stringify({
+            status: 'error',
+            workerSessionKey: actualWorkerKey,
+            target: target.alias,
+            agent: target.agent,
+            error: 'Host did not return a taskId for worker turn.',
+          }),
+        };
+      }
 
-      binding.turns += 1;
-      settleBinding(rawError ? 'error' : 'idle');
+      // Register inflight BEFORE awaiting any async metadata hooks so fast turns never miss settlement.
+      const inflightEntry: InflightDispatch = {
+        workerSessionKey: actualWorkerKey,
+        taskId,
+        parentSessionKey,
+        binding,
+        target,
+        keepReusableSlot,
+        idxKey,
+        reused: canReuse,
+        startedAt,
+        settled: false,
+      };
+      inflightDispatches.set(actualWorkerKey, inflightEntry);
+
+      const msgId = `dp-${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
+      const fromTitle = host.titleOverrides?.get(parentSessionKey) || parentSessionKey;
+      const originPayload = {
+        kind: 'session',
+        fromKey: parentSessionKey,
+        fromTitle,
+        msgId,
+        initiator: 'agent',
+        authorRole: 'agent',
+      };
+      try {
+        if (typeof host.noteTurnOrigin === 'function') {
+          host.noteTurnOrigin(actualWorkerKey, taskId, originPayload);
+        } else if (typeof host.noteOrigin === 'function') {
+          host.noteOrigin(actualWorkerKey, taskId, originPayload);
+        }
+      } catch {
+        // ignore origin annotation error
+      }
+
+      // On fresh spawn, link worker under parent in Kitsune's sidebar tree WITHOUT messaging enrollment (via !== 'atom').
+      if (!canReuse && typeof host.noteSpawnedPrompt === 'function') {
+        try {
+          await host.noteSpawnedPrompt({
+            from: parentSessionKey,
+            sessionKey: actualWorkerKey,
+            taskId,
+            text: task,
+            via: 'dispatch',
+            quiet: true,
+          });
+          host.scheduleSessionsChanged?.();
+        } catch {
+          // best-effort sidebar nesting
+        }
+      }
+
+      // Fast-path race check: if the worker already settled before or during prompt return, enqueue immediately.
+      if (!inflightEntry.settled && !inflightEntry.cancelled) {
+        const alreadySnap = getSnapForTask(actualWorkerKey, taskId);
+        if (alreadySnap && (alreadySnap.phase === 'done' || alreadySnap.phase === 'idle')) {
+          void handleWorkerSettled(inflightEntry, null);
+        }
+      }
 
       return {
-        ok: !rawError,
+        ok: true,
         message: JSON.stringify({
-          status: rawError ? 'error' : 'completed',
-          workerSessionKey,
+          status: 'dispatched',
+          workerSessionKey: actualWorkerKey,
+          taskId,
           target: target.alias,
           agent: target.agent,
           model: target.model,
           inheritedTier,
           reused: canReuse,
           turns: binding.turns,
-          durationMs: Date.now() - startedAt,
-          changedFiles,
-          ...(usage ? { usage } : {}),
-          reply,
-          ...(rawError ? { error: rawError } : {}),
         }),
       };
     } catch (err) {
-      settleBinding('error');
+      rollbackProvisional('error');
       const msg = err instanceof Error ? err.message : String(err);
       return {
         ok: false,
         message: JSON.stringify({
           status: 'error',
-          workerSessionKey,
+          workerSessionKey: binding.workerSessionKey,
           target: target.alias,
           agent: target.agent,
           error: msg,
         }),
       };
-    } finally {
-      cleanupWaiters();
     }
   }
 
@@ -2614,6 +3186,30 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
   // Load persisted worker bindings so anti-recursion and session reuse survive restarts.
   loadWorkersFromDisk();
 
+  // Single persistent turn-settlement listener for async worker completion + coalesced parent wakeups.
+  const maybeUnsub = host?.onTurnSettled?.((key, tid, failure) => {
+    if (disposed) return;
+
+    const inflight = inflightDispatches.get(key);
+    if (inflight && (!tid || tid === inflight.taskId)) {
+      void handleWorkerSettled(inflight, failure);
+      return;
+    }
+
+    if (pendingReportsByParent.has(key)) {
+      if (isUserStoppedSettlement(key, tid, failure)) {
+        pendingReportsByParent.delete(key);
+        clearParentDeliveryTimer(key);
+        parentRetryCounts.delete(key);
+        log(`dropped buffered dispatch report(s) for user-stopped parent ${key}`);
+        return;
+      }
+      parentRetryCounts.delete(key);
+      scheduleParentDelivery(key, PARENT_DELIVERY_SETTLE_DELAY_MS);
+    }
+  });
+  unsubTurnSettled = typeof maybeUnsub === 'function' ? maybeUnsub : null;
+
   const runtimeBridge: AgentDispatchRuntimeBridge = {
     isDelegatedWorker,
     getPermissionTier: getPermissionTierForWorker,
@@ -2636,14 +3232,26 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     catalogCache.clear();
     catalogInflight.clear();
     sessionPolicySig.clear();
-    for (const unsub of backgroundUnsubs) {
+    if (unsubTurnSettled) {
       try {
-        unsub();
+        unsubTurnSettled();
       } catch {
         // ignore
       }
+      unsubTurnSettled = null;
     }
-    backgroundUnsubs.clear();
+    for (const timer of parentDeliveryTimers.values()) {
+      clearTimeout(timer);
+    }
+    parentDeliveryTimers.clear();
+    parentRetryCounts.clear();
+    pendingReportsByParent.clear();
+    deliveringParents.clear();
+    for (const entry of inflightDispatches.values()) {
+      entry.cancelled = true;
+      entry.settled = true;
+    }
+    inflightDispatches.clear();
     if (options.registerGlobalBridge !== false && globalThis.__kitsuneAgentDispatch === runtimeBridge) {
       delete globalThis.__kitsuneAgentDispatch;
     }

@@ -124,17 +124,25 @@ function createFakeHonoApp() {
   return { app, invoke };
 }
 
-function createMockHost(overrides: Partial<AgentDispatchHostLike> = {}) {
+function createMockHost(
+  overrides: Partial<AgentDispatchHostLike> & { enableClientRefDedup?: boolean } = {},
+) {
+  const { enableClientRefDedup = false, ...hostOverrides } = overrides;
   const settledListeners = new Set<(key: string, tid: string | null, failure: unknown) => void>();
   const sessionListeners = new Set<(key: string) => void>();
   const snapshots = new Map<string, DispatchTurnSnapshotLike>();
   const lastSettled = new Map<string, DispatchTurnSnapshotLike>();
   const agentModeOverrides = new Map<string, string>();
   const titleOverrides = new Map<string, string>();
+  const userStoppedTurns = new Map<string, string>();
+  const liveTaskIds = new Map<string, string>();
+  const recentPrompts = new Map<string, { sessionKey: string; taskId: string; queued: boolean }>();
   const promptCalls: Array<{ req: Record<string, unknown>; opts?: { presetSessionId?: string } }> = [];
   const originNotes: Array<{ sessionKey: string; taskId: string; origin: Record<string, unknown> }> = [];
+  const spawnedPromptCalls: Array<Record<string, unknown>> = [];
   const adoptedCalls: Array<Record<string, unknown>> = [];
   const stoppedKeys: string[] = [];
+  let sessionsChangedCount = 0;
 
   let taskSeq = 0;
 
@@ -151,7 +159,9 @@ function createMockHost(overrides: Partial<AgentDispatchHostLike> = {}) {
     accountPool: (agent) => (agent === 'vibe' || agent === 'antigravity' ? [{ id: 'acc-1' }] : []),
     agentModeOverrides,
     titleOverrides,
+    userStoppedTurns,
     lastSettledByKey: lastSettled,
+    liveTaskId: (key) => liveTaskIds.get(key) ?? null,
     snapshotFor: (key) => (snapshots.has(key) ? { snapshot: snapshots.get(key) } : null),
     onTurnSettled: (cb) => {
       settledListeners.add(cb);
@@ -162,18 +172,34 @@ function createMockHost(overrides: Partial<AgentDispatchHostLike> = {}) {
       return () => sessionListeners.delete(cb);
     },
     prompt: async (req, opts) => {
+      const ref = typeof req.clientRef === 'string' ? req.clientRef : '';
+      if (enableClientRefDedup && ref && recentPrompts.has(ref)) {
+        return recentPrompts.get(ref)!;
+      }
       promptCalls.push({ req, opts });
-      const agent = String(req.agent || 'vibe');
+      const agent = String(req.agent || (typeof req.sessionKey === 'string' ? req.sessionKey.split(':')[0] : 'vibe'));
       const sessionKey =
         typeof req.sessionKey === 'string' && req.sessionKey
           ? req.sessionKey
           : `${agent}:${opts?.presetSessionId || 'auto'}`;
       const taskId = `task-${++taskSeq}`;
-      snapshots.set(sessionKey, { taskId, phase: 'running', text: '' });
-      return { sessionKey, taskId };
+      const receipt = { sessionKey, taskId, queued: false };
+      if (enableClientRefDedup && ref) {
+        recentPrompts.set(ref, receipt);
+      }
+      snapshots.set(sessionKey, { taskId, phase: 'streaming', text: '' });
+      liveTaskIds.set(sessionKey, taskId);
+      return receipt;
     },
     noteTurnOrigin: (sessionKey, taskId, origin) => {
       originNotes.push({ sessionKey, taskId, origin });
+    },
+    noteSpawnedPrompt: async (req) => {
+      spawnedPromptCalls.push(req);
+      return { reports: false };
+    },
+    scheduleSessionsChanged: () => {
+      sessionsChangedCount += 1;
     },
     stopSession: (sessionKey) => {
       stoppedKeys.push(sessionKey);
@@ -184,7 +210,7 @@ function createMockHost(overrides: Partial<AgentDispatchHostLike> = {}) {
         return { ok: true };
       },
     }),
-    ...overrides,
+    ...hostOverrides,
   };
 
   function emitSettled(
@@ -199,6 +225,7 @@ function createMockHost(overrides: Partial<AgentDispatchHostLike> = {}) {
       text: '',
       ...snap,
     };
+    liveTaskIds.delete(sessionKey);
     snapshots.set(sessionKey, full);
     lastSettled.set(sessionKey, full);
     for (const cb of [...sessionListeners]) cb(sessionKey);
@@ -209,10 +236,16 @@ function createMockHost(overrides: Partial<AgentDispatchHostLike> = {}) {
     host,
     promptCalls,
     originNotes,
+    spawnedPromptCalls,
     adoptedCalls,
     stoppedKeys,
     snapshots,
+    lastSettled,
+    liveTaskIds,
+    userStoppedTurns,
     agentModeOverrides,
+    settledListeners,
+    getSessionsChangedCount: () => sessionsChangedCount,
     emitSettled,
   };
 }
@@ -414,6 +447,7 @@ describe('Agent Dispatch HTTP API, Installed-Only State & Catalog Normalization'
       expect(state.agents.find((a) => a.id === 'claude')?.signedIn).toBe(false);
 
       // Save config referencing both installed (vibe) and uninstalled (codex) target
+      // (legacy `timeoutSec` in payload is silently ignored without error)
       const saveRes = await invoke('POST', '/api/agent-dispatch/config', {
         body: {
           agent: 'antigravity',
@@ -449,6 +483,7 @@ describe('Agent Dispatch HTTP API, Installed-Only State & Catalog Normalization'
       const saved = saveRes.data as DispatchStateResponse;
       expect(saved.enabledCount).toBe(1);
       expect(saved.uninstalledReferenced).toEqual(['codex']);
+      expect('timeoutSec' in saved.config.byAgent.antigravity).toBe(false);
       expect(fs.existsSync(path.join(homeDir, 'agent-dispatch.json'))).toBe(true);
     } finally {
       mounted.dispose();
@@ -582,13 +617,14 @@ describe('Agent Dispatch HTTP API, Installed-Only State & Catalog Normalization'
 });
 
 // ============================================================================
-// 3. Session Reuse, Live Permission Inheritance, Anti-Recursion & Hybrid Timeout
+// 3. Subagent Async Dispatch, Reuse, Live Permissions, Anti-Recursion & Bug Fixes
 // ============================================================================
 
-describe('Agent Dispatch Execution: High-Cache Reuse, Live Permissions, Anti-Recursion & Hybrid Wait', () => {
-  it('enforces default-OFF, injects cache-safe policy prompt, reuses worker session, updates live permissions, and blocks recursion', async () => {
+describe('Agent Dispatch Execution: Subagent Async Dispatch, Reuse, Live Permissions & Bug Fixes', () => {
+  it('enforces default-OFF, injects ultra-crisp cache-safe policy prompt, dispatches non-blocking, reuses session with unique clientRef, updates live permissions, and blocks recursion', async () => {
     const homeDir = makeTmpDir('kitsune-ad-exec-');
-    const mock = createMockHost();
+    // Enable real Kitsune clientRef LRU dedup simulation to prove Turn 2 & post-reset NEVER collide!
+    const mock = createMockHost({ enableClientRefDedup: true });
     const permState: Record<string, BrainPermissionContext> = {
       antigravity: { agentMode: null }, // full-access initially
     };
@@ -609,14 +645,13 @@ describe('Agent Dispatch Execution: High-Cache Reuse, Live Permissions, Anti-Rec
       expect(svc.getPolicyPrompt('antigravity', parentKey, true)).toEqual({ system: '', prefix: '' });
       expect(svc.getMcpSignature('antigravity', parentKey)).toBe('0');
 
-      // Enable dispatch for antigravity -> vibe (legacy 'on-demand' input upgrades cleanly to 'active')
+      // Enable dispatch for antigravity -> vibe (legacy 'on-demand' upgrades cleanly to 'active')
       const savedAgy = await svc.saveConfig({
         agent: 'antigravity',
         config: {
           enabled: true,
           triggerMode: 'on-demand',
           reuseSession: true,
-          timeoutSec: 180,
           customPrompt: '  Prefer Vibe for TypeScript edits and test runs.  ',
           targets: [
             {
@@ -635,12 +670,14 @@ describe('Agent Dispatch Execution: High-Cache Reuse, Live Permissions, Anti-Rec
       expect(savedAgy.config.byAgent.antigravity.customPrompt).toBe(
         'Prefer Vibe for TypeScript edits and test runs.',
       );
+      expect('timeoutSec' in savedAgy.config.byAgent.antigravity).toBe(false);
 
-      // Policy prompt: turn 1 injected in prefix for ACP with active mode + customPrompt; turn 2 empty (zero cache bust!)
+      // Policy prompt: ultra-crisp async rules on turn 1; turn 2 empty (zero cache bust!)
       const p1 = svc.getPolicyPrompt('antigravity', parentKey, true);
       expect(p1.system).toBe('');
       expect(p1.prefix).toContain('<agent-dispatch mode="active">');
-      expect(p1.prefix).toContain('PROACTIVE AUTONOMOUS DISPATCH');
+      expect(p1.prefix).toContain('Async: `dispatch_agent` returns immediately.');
+      expect(p1.prefix).toContain('Do NOT poll or sleep.');
       expect(p1.prefix).toContain('alias="vibe-deepseek"');
       expect(p1.prefix).toContain('<custom-dispatch-rules>');
       expect(p1.prefix).toContain('Prefer Vibe for TypeScript edits and test runs.');
@@ -654,7 +691,6 @@ describe('Agent Dispatch Execution: High-Cache Reuse, Live Permissions, Anti-Rec
           enabled: true,
           triggerMode: 'active',
           reuseSession: true,
-          timeoutSec: 180,
           customPrompt: '',
           targets: [
             {
@@ -675,27 +711,57 @@ describe('Agent Dispatch Execution: High-Cache Reuse, Live Permissions, Anti-Rec
       expect(claudeT1.prefix).toBe('');
       expect(claudeT2).toEqual(claudeT1);
 
-      // Tools exposed to brain (proactive autonomous description)
+      // Tools exposed to brain: async description, NO timeoutSec in schema, isLongTool -> false
       const tools = svc.getTools(parentKey);
       expect(tools.map((t) => t.name)).toEqual([DISPATCH_TOOL_NAME, RESET_WORKER_TOOL_NAME]);
-      expect(tools[0].description).toContain('Proactively delegate');
+      expect(tools[0].description).toContain('Async delegate');
+      expect(tools[0].description).toContain('Returns immediately');
+      expect((tools[0].inputSchema.properties as Record<string, unknown>).timeoutSec).toBeUndefined();
       expect(svc.handlesTool(DISPATCH_TOOL_NAME)).toBe(true);
-      expect(svc.isLongTool(DISPATCH_TOOL_NAME)).toBe(true);
+      expect(svc.isLongTool(DISPATCH_TOOL_NAME)).toBe(false);
       expect(svc.isLongTool(RESET_WORKER_TOOL_NAME)).toBe(false);
 
-      // Turn 1 dispatch -> creates worker session
-      const call1Promise = svc.callTool(
+      // Turn 1 dispatch -> returns IMMEDIATELY with status: "dispatched" (non-blocking!)
+      const res1 = await svc.callTool(
         DISPATCH_TOOL_NAME,
         { target: 'vibe-deepseek', task: 'Implement feature A', context: 'Plan decided' },
         parentKey,
       );
-      await vi.waitFor(() => expect(mock.promptCalls).toHaveLength(1));
+      expect(res1.ok).toBe(true);
+      const body1 = JSON.parse(res1.message);
+      expect(mock.promptCalls).toHaveLength(1);
       const req1 = mock.promptCalls[0];
       expect(req1.opts?.presetSessionId).toBeTruthy();
       expect(req1.req.sessionKey).toBeUndefined();
       expect(req1.req.agentMode).toBe('auto-approve'); // inherited full-access!
+      expect(req1.req.naming).toEqual({ title: 'vibe-deepseek' }); // clean title, NO ⚡ prefix!
+      expect(String(req1.req.clientRef)).toMatch(/^dispatch:vibe-fast:[0-9a-f-]{36}$/);
 
       const workerKey1 = `vibe:${req1.opts!.presetSessionId}`;
+      expect(body1).toMatchObject({
+        status: 'dispatched',
+        workerSessionKey: workerKey1,
+        taskId: 'task-1',
+        target: 'vibe-deepseek',
+        agent: 'vibe',
+        model: 'deepseek-v4-1-flash-1017',
+        inheritedTier: 'full-access',
+        reused: false,
+        turns: 0,
+      });
+
+      // Fresh spawn calls noteSpawnedPrompt (sidebar nesting, via: 'dispatch', quiet: true) and NEVER adoptSpawned!
+      expect(mock.spawnedPromptCalls).toHaveLength(1);
+      expect(mock.spawnedPromptCalls[0]).toMatchObject({
+        from: parentKey,
+        sessionKey: workerKey1,
+        taskId: 'task-1',
+        via: 'dispatch',
+        quiet: true,
+      });
+      expect(mock.getSessionsChangedCount()).toBe(1);
+      expect(mock.adoptedCalls).toHaveLength(0);
+
       expect(suppressed).toContain(workerKey1);
       expect(svc.isDelegatedWorker(workerKey1)).toBe(true);
       expect(svc.getPermissionTier('vibe', req1.opts!.presetSessionId)).toBe('full-access');
@@ -709,18 +775,15 @@ describe('Agent Dispatch Execution: High-Cache Reuse, Live Permissions, Anti-Rec
       expect(recRes.ok).toBe(false);
       expect(recRes.message).toContain('recursion');
 
-      // Settle Turn 1 with toolCalls diff + usage
+      // Settle Turn 1 with realistic Kitsune JSON-string toolCalls + flat stat + usage -> wakes idle parent!
       mock.emitSettled(workerKey1, 'task-1', {
         text: 'Implemented feature A cleanly.',
         usage: { sessionTotals: { input: 1200, output: 300, cachedInput: 800 } },
         toolCalls: [
           {
             name: 'Edit',
-            stat: { files: [{ path: 'src/a.ts', added: 10, removed: 2 }] },
-          },
-          {
-            name: 'Edit',
-            stat: { files: [{ path: 'src/a.ts', added: 5, removed: 1 }] },
+            input: JSON.stringify({ file_path: 'src/a.ts' }),
+            stat: { added: 15, removed: 3 },
           },
           {
             name: 'Write',
@@ -729,50 +792,76 @@ describe('Agent Dispatch Execution: High-Cache Reuse, Live Permissions, Anti-Rec
         ],
       });
 
-      const res1 = await call1Promise;
-      expect(res1.ok).toBe(true);
-      const body1 = JSON.parse(res1.message);
-      expect(body1).toMatchObject({
-        status: 'completed',
-        workerSessionKey: workerKey1,
-        inheritedTier: 'full-access',
-        reused: false,
-        turns: 1,
-        reply: 'Implemented feature A cleanly.',
-        changedFiles: [
-          { path: 'src/a.ts', added: 15, removed: 3 },
-          { path: 'src/b.ts' },
-        ],
-        usage: { inputTokens: 1200, outputTokens: 300, cachedInputTokens: 800 },
+      // Wait for async parent wakeup turn (50ms settle delay)
+      await vi.waitFor(() => expect(mock.promptCalls).toHaveLength(2));
+      const wakeup1 = mock.promptCalls[1];
+      expect(wakeup1.req.sessionKey).toBe(parentKey);
+      expect(wakeup1.req.origin).toBe('agent');
+      expect(wakeup1.req.noQueue).toBe(true);
+      expect(wakeup1.req.model).toBeUndefined();
+      expect(wakeup1.req.effort).toBeUndefined();
+      expect(String(wakeup1.req.clientRef)).toMatch(/^dispatch-report:[0-9a-f-]{36}$/);
+      expect(String(wakeup1.req.prompt)).toContain(`workerSessionKey="${workerKey1}"`);
+      expect(String(wakeup1.req.prompt)).toContain('status="completed"');
+      expect(String(wakeup1.req.prompt)).toContain('reused="false"');
+      expect(String(wakeup1.req.prompt)).toContain('turns="1"');
+      expect(String(wakeup1.req.prompt)).toContain('src/a.ts (+15/-3), src/b.ts');
+      expect(String(wakeup1.req.prompt)).toContain('in=1200 out=300 cached=800');
+      expect(String(wakeup1.req.prompt)).toContain('Implemented feature A cleanly.');
+      // Clean noteTurnOrigin on parent wakeup (NO ⚡ prefix!)
+      const parentOrigin1 = mock.originNotes.find((o) => o.sessionKey === parentKey);
+      expect(parentOrigin1?.origin).toMatchObject({
+        kind: 'session',
+        fromKey: workerKey1,
+        fromTitle: 'vibe-deepseek',
+        initiator: 'agent',
+        authorRole: 'agent',
       });
+      // Finish parent's wakeup turn so parent returns to idle
+      mock.emitSettled(parentKey, 'task-2', { text: 'Reviewed Turn 1.' });
 
       // Live permission downgrade on brain (antigravity switches to 'plan' -> read-only!)
       permState.antigravity = { agentMode: 'plan' };
 
-      // Turn 2 dispatch -> REUSES the EXACT same workerSessionKey with UPDATED read-only tier!
-      const call2Promise = svc.callTool(
+      // Turn 2 dispatch (fresh: false) -> REUSES workerKey1 with UNIQUE clientRef & UPDATED read-only tier!
+      const res2 = await svc.callTool(
         DISPATCH_TOOL_NAME,
         { target: 'vibe-deepseek', task: 'Review feature A' },
         parentKey,
       );
-      await vi.waitFor(() => expect(mock.promptCalls).toHaveLength(2));
-      const req2 = mock.promptCalls[1];
+      expect(res2.ok).toBe(true);
+      const body2 = JSON.parse(res2.message);
+      expect(mock.promptCalls).toHaveLength(3);
+      const req2 = mock.promptCalls[2];
       expect(req2.opts?.presetSessionId).toBeUndefined();
       expect(req2.req.sessionKey).toBe(workerKey1);
+      expect(req2.req.clientRef).not.toBe(req1.req.clientRef); // Bug 1 fix: unique clientRef!
       expect(req2.req.agentMode).toBe('plan'); // live re-evaluated downgrade!
       expect(svc.getPermissionTier('vibe', workerKey1)).toBe('read-only');
       expect(svc.getVibeMode(workerKey1)).toBe('plan');
+      expect(body2).toMatchObject({
+        status: 'dispatched',
+        workerSessionKey: workerKey1,
+        taskId: 'task-3', // New taskId (NOT Turn 1's task-1!)
+        reused: true,
+        turns: 1,
+        inheritedTier: 'read-only',
+      });
+      // Reused turn does NOT re-call noteSpawnedPrompt
+      expect(mock.spawnedPromptCalls).toHaveLength(1);
 
-      mock.emitSettled(workerKey1, 'task-2', { text: 'Looks good.' });
-      const res2 = await call2Promise;
-      expect(res2.ok).toBe(true);
-      const body2 = JSON.parse(res2.message);
-      expect(body2.workerSessionKey).toBe(workerKey1);
-      expect(body2.reused).toBe(true);
-      expect(body2.turns).toBe(2);
-      expect(body2.inheritedTier).toBe('read-only');
+      // Settle Turn 2 -> parent wakes with Turn 2's reply (NOT Turn 1's reply!)
+      mock.emitSettled(workerKey1, 'task-3', { text: 'Turn 2 review: looks good.' });
+      await vi.waitFor(() => expect(mock.promptCalls).toHaveLength(4));
+      const wakeup2 = mock.promptCalls[3];
+      expect(wakeup2.req.sessionKey).toBe(parentKey);
+      expect(String(wakeup2.req.prompt)).toContain('reused="true"');
+      expect(String(wakeup2.req.prompt)).toContain('turns="2"');
+      expect(String(wakeup2.req.prompt)).toContain('Turn 2 review: looks good.');
+      expect(String(wakeup2.req.prompt)).not.toContain('Implemented feature A cleanly.');
+      mock.emitSettled(parentKey, 'task-4', { text: 'Done.' });
 
-      // Reset via MCP tool -> next call allocates a NEW workerSessionKey
+      // Reset via MCP tool -> next call allocates a NEW workerSessionKey with UNIQUE clientRef (Bug 2 fix!)
       const resetRes = await svc.callTool(
         RESET_WORKER_TOOL_NAME,
         { target: 'vibe-deepseek' },
@@ -781,17 +870,29 @@ describe('Agent Dispatch Execution: High-Cache Reuse, Live Permissions, Anti-Rec
       expect(resetRes.ok).toBe(true);
       expect(JSON.parse(resetRes.message).removed).toBe(1);
 
-      const call3Promise = svc.callTool(
+      const res3 = await svc.callTool(
         DISPATCH_TOOL_NAME,
-        { target: 'vibe-deepseek', task: 'Fresh task' },
+        { target: 'vibe-deepseek', task: 'Fresh task after reset' },
         parentKey,
       );
-      await vi.waitFor(() => expect(mock.promptCalls).toHaveLength(3));
-      const workerKey3 = `vibe:${mock.promptCalls[2].opts!.presetSessionId}`;
+      expect(res3.ok).toBe(true);
+      expect(mock.promptCalls).toHaveLength(5);
+      const req3 = mock.promptCalls[4];
+      expect(req3.req.clientRef).not.toBe(req1.req.clientRef);
+      expect(req3.req.clientRef).not.toBe(req2.req.clientRef);
+      const workerKey3 = `vibe:${req3.opts!.presetSessionId}`;
       expect(workerKey3).not.toBe(workerKey1);
-      mock.emitSettled(workerKey3, 'task-3', { text: 'Fresh done.' });
-      const res3 = await call3Promise;
-      expect(JSON.parse(res3.message).reused).toBe(false);
+      expect(JSON.parse(res3.message)).toMatchObject({
+        status: 'dispatched',
+        workerSessionKey: workerKey3,
+        taskId: 'task-5',
+        reused: false,
+      });
+      expect(mock.spawnedPromptCalls).toHaveLength(2);
+      mock.emitSettled(workerKey3, 'task-5', { text: 'Fresh done.' });
+      await vi.waitFor(() => expect(mock.promptCalls).toHaveLength(6));
+      expect(String(mock.promptCalls[5].req.prompt)).toContain('Fresh done.');
+      expect(mock.adoptedCalls).toHaveLength(0);
     } finally {
       svc.dispose();
     }
@@ -807,13 +908,36 @@ describe('Agent Dispatch Execution: High-Cache Reuse, Live Permissions, Anti-Rec
     }
   });
 
-  it('handles hybrid async timeout without killing worker and supports AbortSignal cancellation', async () => {
-    const homeDir = makeTmpDir('kitsune-ad-timeout-');
-    const mock = createMockHost();
+  it('reconciles receipt.sessionKey cleanly on both fresh and reused dispatches (never leaves ghost session keys)', async () => {
+    const homeDir = makeTmpDir('kitsune-ad-reconcile-');
+    const suppressed: string[] = [];
+    let promptIdx = 0;
+    const mock = createMockHost({
+      prompt: async (req, opts) => {
+        mock.promptCalls.push({ req, opts });
+        promptIdx += 1;
+        if (req.sessionKey === 'antigravity:p-rec') {
+          const tid = `parent-task-${promptIdx}`;
+          mock.snapshots.set('antigravity:p-rec', { taskId: tid, phase: 'streaming', text: '' });
+          mock.liveTaskIds.set('antigravity:p-rec', tid);
+          return { sessionKey: 'antigravity:p-rec', taskId: tid };
+        }
+        // Call 1 (fresh): host ignores presetSessionId and returns a different sessionKey
+        if (!req.sessionKey) {
+          const realKey = 'vibe:host-assigned-1';
+          mock.snapshots.set(realKey, { taskId: 't-fresh-1', phase: 'streaming', text: '' });
+          return { sessionKey: realKey, taskId: 't-fresh-1' };
+        }
+        // Call 2 (reused): simulate Kitsune `enr` mapping native sessionKey -> managed sessionKey
+        const managedKey = 'vibe:managed-rebound-2';
+        mock.snapshots.set(managedKey, { taskId: 't-reused-2', phase: 'streaming', text: '' });
+        return { sessionKey: managedKey, taskId: 't-reused-2' };
+      },
+    });
     const svc = createAgentDispatchService({
       host: mock.host,
       homeDir,
-      minWaitTimeoutMs: 40,
+      suppressTitle: (k) => suppressed.push(k),
     });
 
     try {
@@ -821,69 +945,357 @@ describe('Agent Dispatch Execution: High-Cache Reuse, Live Permissions, Anti-Rec
         agent: 'antigravity',
         config: {
           enabled: true,
-          triggerMode: 'on-demand',
+          triggerMode: 'active',
           reuseSession: true,
-          timeoutSec: 180,
+          customPrompt: '',
           targets: [
-            {
-              id: 'vibe-1',
-              alias: 'vibe',
-              agent: 'vibe',
-              model: 'deepseek-v4-1-flash-1017',
-              effort: null,
-              roleNote: '',
-              enabled: true,
-            },
+            { id: 'vibe-1', alias: 'Vibe', agent: 'vibe', model: null, effort: null, roleNote: '', enabled: true },
           ],
         },
       });
 
-      // 1) Timeout -> does NOT kill worker, adopts via messaging().adoptSpawned, returns status: running
-      const res = await svc.callTool(
-        DISPATCH_TOOL_NAME,
-        { target: 'vibe', task: 'Long build', timeoutSec: 0.05 },
-        'antigravity:p-timeout',
-      );
-      expect(res.ok).toBe(true);
-      const parsed = JSON.parse(res.message);
-      expect(parsed.status).toBe('running');
-      expect(mock.stoppedKeys).toEqual([]);
-      expect(mock.adoptedCalls).toHaveLength(1);
-      expect(mock.adoptedCalls[0].via).toBe(DISPATCH_TOOL_NAME);
+      // Fresh dispatch where host returns vibe:host-assigned-1 instead of vibe:<presetSessionId>
+      const r1 = await svc.callTool(DISPATCH_TOOL_NAME, { task: 'Step 1' }, 'antigravity:p-rec');
+      expect(r1.ok).toBe(true);
+      expect(JSON.parse(r1.message).workerSessionKey).toBe('vibe:host-assigned-1');
+      // ZERO ghost key in listWorkers!
+      expect(svc.listWorkers('antigravity:p-rec').map((w) => w.workerSessionKey)).toEqual([
+        'vibe:host-assigned-1',
+      ]);
+      expect(suppressed).toContain('vibe:host-assigned-1');
+      expect(mock.originNotes[0]).toMatchObject({ sessionKey: 'vibe:host-assigned-1', taskId: 't-fresh-1' });
+      expect(mock.spawnedPromptCalls[0]).toMatchObject({ sessionKey: 'vibe:host-assigned-1', taskId: 't-fresh-1' });
 
-      // Background settle later transitions worker back to idle
-      mock.emitSettled(parsed.workerSessionKey, 'task-1', { text: 'Finished later' });
-      expect(svc.listWorkers('antigravity:p-timeout')[0].status).toBe('idle');
-
-      // 2) AbortSignal -> stops worker cleanly
-      const ctrl = new AbortController();
-      const abortPromise = svc.callTool(
-        DISPATCH_TOOL_NAME,
-        { target: 'vibe', task: 'Cancel me', fresh: true, timeoutSec: 5 },
-        'antigravity:p-timeout',
-        ctrl.signal,
-      );
+      // Settle on real reconciled key
+      mock.emitSettled('vibe:host-assigned-1', 't-fresh-1', { text: 'Fresh reconciled OK' });
       await vi.waitFor(() => expect(mock.promptCalls).toHaveLength(2));
-      ctrl.abort();
-      const abortRes = await abortPromise;
-      expect(abortRes.ok).toBe(false);
-      expect(JSON.parse(abortRes.message).status).toBe('aborted');
-      expect(mock.stoppedKeys).toHaveLength(1);
+      expect(String(mock.promptCalls[1].req.prompt)).toContain('Fresh reconciled OK');
+      mock.emitSettled('antigravity:p-rec', 'parent-task-2', { text: 'ack' });
+
+      // Reused dispatch where host maps vibe:host-assigned-1 -> vibe:managed-rebound-2
+      const r2 = await svc.callTool(DISPATCH_TOOL_NAME, { task: 'Step 2' }, 'antigravity:p-rec');
+      expect(r2.ok).toBe(true);
+      expect(JSON.parse(r2.message)).toMatchObject({
+        workerSessionKey: 'vibe:managed-rebound-2',
+        reused: true,
+      });
+      expect(svc.listWorkers('antigravity:p-rec').map((w) => w.workerSessionKey)).toEqual([
+        'vibe:managed-rebound-2',
+      ]);
+      expect(svc.isDelegatedWorker('vibe:managed-rebound-2')).toBe(true);
+
+      mock.emitSettled('vibe:managed-rebound-2', 't-reused-2', { text: 'Reused reconciled OK' });
+      await vi.waitFor(() => expect(mock.promptCalls).toHaveLength(4));
+      expect(String(mock.promptCalls[3].req.prompt)).toContain('Reused reconciled OK');
     } finally {
       svc.dispose();
     }
   });
 
-  it('extracts deduplicated changed files and deterministic sorted policy prompt', () => {
-    const files = extractChangedFilesFromToolCalls([
-      { name: 'Edit', stat: { files: [{ path: 'a.ts', added: 3, removed: 1 }] } },
-      { name: 'Edit', stat: { files: [{ path: 'a.ts', added: 2, removed: 0 }] } },
-      { name: 'Write', input: { path: 'b.ts' } },
-      { name: 'Read', input: { path: 'ignored.ts' } },
-    ]);
+  it('coalesces parallel worker wakeups while parent is busy, handles retry backoff, drops reports on user-stopped parent, handles fast-path & reset cancellation, and cleans up on dispose', async () => {
+    const homeDir = makeTmpDir('kitsune-ad-async-');
+    let parentTransientFails = 0;
+    const mock = createMockHost({
+      enableClientRefDedup: true,
+      prompt: async (req, opts) => {
+        if (req.sessionKey === 'antigravity:p-retry' && parentTransientFails < 2) {
+          parentTransientFails += 1;
+          if (parentTransientFails === 1) {
+            return { sessionKey: 'antigravity:p-retry', taskId: '', busy: true };
+          }
+          throw new Error('此会话正在开始另一轮，请稍后发送。');
+        }
+        mock.promptCalls.push({ req, opts });
+        const agent = String(req.agent || String(req.sessionKey || 'vibe').split(':')[0]);
+        const sessionKey =
+          typeof req.sessionKey === 'string' && req.sessionKey
+            ? req.sessionKey
+            : `${agent}:${opts?.presetSessionId || 'auto'}`;
+        const taskId = `t-${mock.promptCalls.length}`;
+        if (String(req.prompt || '').includes('FAST_PATH_TASK')) {
+          // Simulate a sub-1ms synchronous turn settling BEFORE host.prompt resolves
+          mock.snapshots.set(sessionKey, { taskId, phase: 'done', text: 'Instant fast-path reply' });
+          mock.lastSettled.set(sessionKey, { taskId, phase: 'done', text: 'Instant fast-path reply' });
+          return { sessionKey, taskId };
+        }
+        mock.snapshots.set(sessionKey, { taskId, phase: 'streaming', text: '' });
+        mock.liveTaskIds.set(sessionKey, taskId);
+        return { sessionKey, taskId };
+      },
+    });
+    const svc = createAgentDispatchService({ host: mock.host, homeDir });
+
+    try {
+      await svc.saveConfig({
+        agent: 'antigravity',
+        config: {
+          enabled: true,
+          triggerMode: 'active',
+          reuseSession: true,
+          customPrompt: '',
+          targets: [
+            { id: 'claude-1', alias: 'Claude', agent: 'claude', model: 'sonnet', effort: null, roleNote: '', enabled: true },
+            { id: 'vibe-1', alias: 'Vibe', agent: 'vibe', model: 'deepseek', effort: null, roleNote: '', enabled: true },
+          ],
+        },
+      });
+
+      // 1) Parallel fan-out while parent is BUSY (streaming) -> reports buffer & coalesce into ONE wakeup on parent settle!
+      const pBusy = 'antigravity:p-busy';
+      mock.snapshots.set(pBusy, { taskId: 'p-turn-1', phase: 'streaming', text: '' });
+      mock.liveTaskIds.set(pBusy, 'p-turn-1');
+
+      const d1 = JSON.parse((await svc.callTool(DISPATCH_TOOL_NAME, { target: 'Claude', task: 'Write store' }, pBusy)).message);
+      const d2 = JSON.parse((await svc.callTool(DISPATCH_TOOL_NAME, { target: 'Vibe', task: 'Write tests' }, pBusy)).message);
+      // Parallel fresh: true on same target does NOT clobber running Claude reusable slot!
+      const d3 = JSON.parse((await svc.callTool(DISPATCH_TOOL_NAME, { target: 'Claude', task: 'Parallel audit', fresh: true }, pBusy)).message);
+      expect(d3.workerSessionKey).not.toBe(d1.workerSessionKey);
+      expect(svc.listWorkers(pBusy)).toHaveLength(3);
+
+      // Non-fresh call to already-running Claude returns status: 'busy'
+      const busyRes = await svc.callTool(DISPATCH_TOOL_NAME, { target: 'Claude', task: 'Blocked' }, pBusy);
+      expect(busyRes.ok).toBe(false);
+      expect(JSON.parse(busyRes.message).status).toBe('busy');
+
+      // d1 and d2 settle while parent is still busy (d3 still running!)
+      mock.emitSettled(d1.workerSessionKey, d1.taskId, { text: 'Store written' });
+      mock.emitSettled(d2.workerSessionKey, d2.taskId, { text: 'Tests written' });
+      await new Promise((r) => setTimeout(r, 90));
+      // Parent is still busy -> ZERO wakeup calls fired yet!
+      expect(mock.promptCalls.filter((c) => c.req.sessionKey === pBusy)).toHaveLength(0);
+
+      // Parent settles normally -> ONE combined coalesced wakeup turn containing BOTH d1 & d2 + running="1" for d3!
+      mock.emitSettled(pBusy, 'p-turn-1', { text: 'Waiting for workers...' });
+      await vi.waitFor(() =>
+        expect(mock.promptCalls.filter((c) => c.req.sessionKey === pBusy)).toHaveLength(1),
+      );
+      const combinedWakeup = mock.promptCalls.find((c) => c.req.sessionKey === pBusy)!;
+      const combinedText = String(combinedWakeup.req.prompt);
+      expect(combinedText).toContain('target="Claude"');
+      expect(combinedText).toContain('Store written');
+      expect(combinedText).toContain('target="Vibe"');
+      expect(combinedText).toContain('Tests written');
+      expect(combinedText).toContain('<dispatch-pending running="1">');
+
+      // Finish parent's wakeup turn, then settle parallel d3 -> d3 auto-evicts without clobbering d1's reusable slot!
+      mock.emitSettled(pBusy, `t-${mock.promptCalls.length}`, { text: 'Got first 2.' });
+      mock.emitSettled(d3.workerSessionKey, d3.taskId, { text: 'Audit complete' });
+      await vi.waitFor(() =>
+        expect(mock.promptCalls.filter((c) => c.req.sessionKey === pBusy)).toHaveLength(2),
+      );
+      expect(svc.listWorkers(pBusy).map((w) => w.workerSessionKey).sort()).toEqual(
+        [d1.workerSessionKey, d2.workerSessionKey].sort(),
+      );
+      expect(svc.isDelegatedWorker(d3.workerSessionKey)).toBe(true);
+
+      // 2) User-stopped parent: drop buffered reports so we NEVER wake a user-stopped parent!
+      //    (a) Via failure { stoppedByUser: true } / Interrupted by user
+      const pStop = 'antigravity:p-stopped';
+      mock.snapshots.set(pStop, { taskId: 'p-stop-1', phase: 'streaming', text: '' });
+      mock.liveTaskIds.set(pStop, 'p-stop-1');
+      const dStop = JSON.parse((await svc.callTool(DISPATCH_TOOL_NAME, { target: 'Vibe', task: 'Work' }, pStop)).message);
+      mock.emitSettled(dStop.workerSessionKey, dStop.taskId, { text: 'Should be dropped' });
+      await new Promise((r) => setTimeout(r, 80));
+      mock.userStoppedTurns.set(pStop, 'p-stop-1');
+      mock.emitSettled(pStop, 'p-stop-1', { error: 'Interrupted by user.' }, { stoppedByUser: true });
+      await new Promise((r) => setTimeout(r, 120));
+      expect(mock.promptCalls.filter((c) => c.req.sessionKey === pStop)).toHaveLength(0);
+
+      //    (b) Real Kitsune behavior: LDt returns failure = null when userStoppedTurns matches taskId!
+      const pStop2 = 'antigravity:p-stopped-real';
+      mock.snapshots.set(pStop2, { taskId: 'p-stop-2', phase: 'streaming', text: '' });
+      mock.liveTaskIds.set(pStop2, 'p-stop-2');
+      const dStop2 = JSON.parse((await svc.callTool(DISPATCH_TOOL_NAME, { target: 'Vibe', task: 'Work 2' }, pStop2)).message);
+      mock.emitSettled(dStop2.workerSessionKey, dStop2.taskId, { text: 'Also dropped' });
+      await new Promise((r) => setTimeout(r, 80));
+      mock.userStoppedTurns.set(pStop2, 'p-stop-2');
+      mock.emitSettled(pStop2, 'p-stop-2', { text: '' }, null);
+      await new Promise((r) => setTimeout(r, 120));
+      expect(mock.promptCalls.filter((c) => c.req.sessionKey === pStop2)).toHaveLength(0);
+
+      // 2c) Parent with active interactive approval/ask_user prompt (`interactions.length > 0`) is treated as busy
+      const pInteract = 'antigravity:p-interact';
+      mock.snapshots.set(pInteract, {
+        taskId: 'p-int-1',
+        phase: 'done',
+        text: '',
+        interactions: [{ promptId: 'ask-1', kind: 'ask_user', title: 'Confirm?' }],
+      });
+      const dInt = JSON.parse((await svc.callTool(DISPATCH_TOOL_NAME, { target: 'Vibe', task: 'Work int' }, pInteract)).message);
+      mock.emitSettled(dInt.workerSessionKey, dInt.taskId, { text: 'Wait for interaction' });
+      await new Promise((r) => setTimeout(r, 100));
+      expect(mock.promptCalls.filter((c) => c.req.sessionKey === pInteract)).toHaveLength(0);
+      // Once interaction clears and parent settles, buffered report delivers cleanly
+      mock.emitSettled(pInteract, 'p-int-1', { text: 'Answered', interactions: [] });
+      await vi.waitFor(() =>
+        expect(mock.promptCalls.filter((c) => c.req.sessionKey === pInteract)).toHaveLength(1),
+      );
+
+      // 3) resetWorker cancels running worker AND prevents late settlement from waking parent,
+      //    AND prunes already-buffered undelivered reports from reset workers!
+      const pCancel = 'antigravity:p-cancel';
+      const dCancel = JSON.parse((await svc.callTool(DISPATCH_TOOL_NAME, { target: 'Vibe', task: 'Cancel me' }, pCancel)).message);
+      await svc.resetWorker({ workerSessionKey: dCancel.workerSessionKey });
+      expect(mock.stoppedKeys).toContain(dCancel.workerSessionKey);
+      mock.emitSettled(dCancel.workerSessionKey, dCancel.taskId, { text: 'Late ghost completion' });
+      await new Promise((r) => setTimeout(r, 100));
+      expect(mock.promptCalls.filter((c) => c.req.sessionKey === pCancel)).toHaveLength(0);
+
+      // Prune buffered report while parent is busy
+      const pPrune = 'antigravity:p-prune';
+      mock.snapshots.set(pPrune, { taskId: 'p-prune-1', phase: 'streaming', text: '' });
+      mock.liveTaskIds.set(pPrune, 'p-prune-1');
+      const dPrune = JSON.parse((await svc.callTool(DISPATCH_TOOL_NAME, { target: 'Vibe', task: 'Prune buffered' }, pPrune)).message);
+      mock.emitSettled(dPrune.workerSessionKey, dPrune.taskId, { text: 'Buffered then reset' });
+      await vi.waitFor(() => expect(svc.listWorkers(pPrune)[0]?.status).toBe('idle'));
+      await svc.resetWorker({ workerSessionKey: dPrune.workerSessionKey });
+      mock.emitSettled(pPrune, 'p-prune-1', { text: 'Parent done' });
+      await new Promise((r) => setTimeout(r, 100));
+      expect(mock.promptCalls.filter((c) => c.req.sessionKey === pPrune)).toHaveLength(0);
+
+      // 3b) Worker error with Kitsune LDt failure object renders clean error text (never [object Object])
+      const pErr = 'antigravity:p-err';
+      const dErr = JSON.parse((await svc.callTool(DISPATCH_TOOL_NAME, { target: 'Vibe', task: 'Fail cleanly' }, pErr)).message);
+      mock.emitSettled(dErr.workerSessionKey, dErr.taskId, { text: '' }, { error: 'Quota exceeded', incomplete: false, text: null });
+      await vi.waitFor(() =>
+        expect(mock.promptCalls.filter((c) => c.req.sessionKey === pErr)).toHaveLength(1),
+      );
+      const errPrompt = String(mock.promptCalls.find((c) => c.req.sessionKey === pErr)!.req.prompt);
+      expect(errPrompt).toContain('status="error"');
+      expect(errPrompt).toContain('Error: Quota exceeded');
+      expect(errPrompt).not.toContain('[object Object]');
+
+      // 4) Fast-path race check: synchronous completion inside host.prompt still wakes parent!
+      const pFast = 'antigravity:p-fast';
+      await svc.callTool(DISPATCH_TOOL_NAME, { target: 'Vibe', task: 'FAST_PATH_TASK' }, pFast);
+      await vi.waitFor(() =>
+        expect(mock.promptCalls.filter((c) => c.req.sessionKey === pFast)).toHaveLength(1),
+      );
+      expect(String(mock.promptCalls.find((c) => c.req.sessionKey === pFast)!.req.prompt)).toContain(
+        'Instant fast-path reply',
+      );
+
+      // 5) Transient busy + directDispatching retry backoff (300ms -> 600ms -> succeeds!)
+      const pRetry = 'antigravity:p-retry';
+      const dRetry = JSON.parse((await svc.callTool(DISPATCH_TOOL_NAME, { target: 'Vibe', task: 'Retry me' }, pRetry)).message);
+      mock.emitSettled(dRetry.workerSessionKey, dRetry.taskId, { text: 'Delivered after backoff' });
+      await vi.waitFor(
+        () => expect(mock.promptCalls.filter((c) => c.req.sessionKey === pRetry)).toHaveLength(1),
+        { timeout: 3000 },
+      );
+      expect(parentTransientFails).toBe(2);
+      expect(String(mock.promptCalls.find((c) => c.req.sessionKey === pRetry)!.req.prompt)).toContain(
+        'Delivered after backoff',
+      );
+
+      // 6) Schedule a pending delivery right before dispose() -> timer must be cancelled and NEVER fire!
+      const pDisposed = 'antigravity:p-disposed';
+      const dDisposed = JSON.parse((await svc.callTool(DISPATCH_TOOL_NAME, { target: 'Vibe', task: 'Before dispose' }, pDisposed)).message);
+      mock.emitSettled(dDisposed.workerSessionKey, dDisposed.taskId, { text: 'Must not fire post-dispose' });
+    } finally {
+      svc.dispose();
+    }
+
+    await new Promise((r) => setTimeout(r, 120));
+    expect(mock.promptCalls.filter((c) => c.req.sessionKey === 'antigravity:p-disposed')).toHaveLength(0);
+    // dispose() unsubscribes onTurnSettled cleanly
+    expect(mock.settledListeners.size).toBe(0);
+  });
+
+  it('extracts changed files across all Kitsune toolCall formats (JSON string, truncated JSON, flat stat, apply_patch, unified diff, summary, subAgents) and ignores legacy timeoutSec', () => {
+    const files = extractChangedFilesFromToolCalls(
+      [
+        // Legacy stat.files accumulation
+        { name: 'Edit', stat: { files: [{ path: 'a.ts', added: 3, removed: 1 }] } },
+        { name: 'Edit', stat: { files: [{ path: 'a.ts', added: 2, removed: 0 }] } },
+        // Object input
+        { name: 'Write', input: { path: 'b.ts' } },
+        // Non-mutation Read ignored
+        { name: 'Read', input: { path: 'ignored.ts' } },
+        // Claude JSON-string input + flat stat.{added, removed}
+        {
+          name: 'Write',
+          status: 'done',
+          input: JSON.stringify({ file_path: 'src/store.js', content: 'export const x = 1;' }),
+          stat: { added: 42, removed: 0 },
+        },
+        // Truncated JSON string (Kitsune tTi) with Windows escaped backslashes + flat stat
+        {
+          name: 'edit_file',
+          status: 'done',
+          input: '{"file_path":"D:\\\\repo\\\\src\\\\win.ts","old_string":"a","new_string":"very long truncated...',
+          stat: { added: 5, removed: 2 },
+        },
+        // Codex fileChange / apply_patch with *** Add/Update/Move to/Delete File:
+        {
+          name: 'fileChange',
+          status: 'done',
+          input:
+            '*** Begin Patch\n*** Add File: src/cli.js\n+console.log(1)\n*** Update File: src/store.js\n@@ -1 +1 @@\n-a\n+b\n*** Move to File: src/moved.js\n*** End Patch',
+          stat: { added: 10, removed: 1 },
+        },
+        // Unified diff +++ b/ fallback (ignores /dev/null)
+        {
+          name: 'apply_patch',
+          input: '--- a/src/diff.ts\n+++ b/src/diff.ts\n@@ -1 +1 @@\n-old\n+new\n+++ /dev/null\n',
+        },
+        // call.summary fallback
+        {
+          name: 'write_to_file',
+          input: '',
+          summary: 'Write src/from-summary.ts (+8 -1)',
+          stat: { added: 8, removed: 1 },
+        },
+        // Prose summary with no file path is ignored
+        {
+          name: 'replace_file_content',
+          input: '',
+          summary: 'Updated several things',
+        },
+        // Failed & running tool calls are strictly skipped
+        {
+          name: 'Write',
+          status: 'failed',
+          input: JSON.stringify({ file_path: 'src/failed.ts' }),
+          stat: { added: 99, removed: 0 },
+        },
+        {
+          name: 'Edit',
+          status: 'running',
+          input: JSON.stringify({ file_path: 'src/running.ts' }),
+        },
+        // Normalized tool name (search_replace) with TargetFile
+        {
+          name: 'search_replace',
+          input: JSON.stringify({ TargetFile: 'src/vibe.py' }),
+          stat: { added: 3, removed: 3 },
+        },
+      ],
+      [
+        {
+          tools: [
+            {
+              name: 'multi_replace_file_content',
+              status: 'done',
+              input: JSON.stringify({ filePath: 'src/subagent.ts' }),
+              stat: { added: 7, removed: 2 },
+            },
+          ],
+        },
+      ],
+    );
+
     expect(files).toEqual([
       { path: 'a.ts', added: 5, removed: 1 },
       { path: 'b.ts' },
+      { path: 'src/store.js', added: 52, removed: 1 },
+      { path: 'D:\\repo\\src\\win.ts', added: 5, removed: 2 },
+      { path: 'src/cli.js', added: 10, removed: 1 },
+      { path: 'src/moved.js', added: 10, removed: 1 },
+      { path: 'src/diff.ts' },
+      { path: 'src/from-summary.ts', added: 8, removed: 1 },
+      { path: 'src/vibe.py', added: 3, removed: 3 },
+      { path: 'src/subagent.ts', added: 7, removed: 2 },
     ]);
 
     const pA = buildDispatchPolicyPrompt(
@@ -903,17 +1315,53 @@ describe('Agent Dispatch Execution: High-Cache Reuse, Live Permissions, Anti-Rec
     expect(pA).toBe(pB);
     expect(pA).toContain('<agent-dispatch mode="active">');
     expect(pA).toContain('<custom-dispatch-rules>\nAlways run unit tests after edits.\n</custom-dispatch-rules>');
+    const pBase = buildDispatchPolicyPrompt([
+      { id: 'a', alias: 'A', agent: 'claude', model: 'sonnet', effort: 'high', roleNote: 'Review', enabled: true },
+    ]);
+    expect(pBase).not.toContain('<custom-dispatch-rules>');
+    expect(pBase.length).toBeLessThan(820);
+    expect(pA.length).toBeLessThan(1000);
 
-    // Sanitizer upgrades legacy on-demand, trims & clamps customPrompt at 2000 chars
+    // Sanitizer upgrades legacy on-demand, trims & clamps customPrompt at 2000 chars, and silently ignores legacy timeoutSec
     const longPrompt = 'x'.repeat(2500);
     const sanitized = sanitizeCliDispatchConfig({
       enabled: true,
       triggerMode: 'on-demand',
+      timeoutSec: 600,
       customPrompt: `  ${longPrompt}  `,
       targets: [],
     });
     expect(sanitized.triggerMode).toBe('active');
     expect(sanitized.customPrompt).toHaveLength(2000);
+    expect('timeoutSec' in sanitized).toBe(false);
+
+    // Loading legacy agent-dispatch.json with timeoutSec on disk succeeds silently
+    const legacyDir = makeTmpDir('kitsune-ad-legacy-');
+    fs.writeFileSync(
+      path.join(legacyDir, 'agent-dispatch.json'),
+      JSON.stringify({
+        version: 1,
+        byAgent: {
+          antigravity: {
+            enabled: true,
+            triggerMode: 'on-demand',
+            reuseSession: true,
+            timeoutSec: 300,
+            targets: [{ id: 't1', alias: 'Claude', agent: 'claude', model: null, effort: null, roleNote: '', enabled: true }],
+          },
+        },
+      }),
+      'utf8',
+    );
+    const legacySvc = createAgentDispatchService({ homeDir: legacyDir, registerGlobalBridge: false });
+    try {
+      const loaded = legacySvc.loadConfig();
+      expect(loaded.byAgent.antigravity.enabled).toBe(true);
+      expect(loaded.byAgent.antigravity.triggerMode).toBe('active');
+      expect('timeoutSec' in loaded.byAgent.antigravity).toBe(false);
+    } finally {
+      legacySvc.dispose();
+    }
   });
 
   it('handles mid-session toggle transitions (OFF->ON->edit->OFF->ON) with zero steady-state cache busting across all drivers', async () => {
@@ -937,7 +1385,6 @@ describe('Agent Dispatch Execution: High-Cache Reuse, Live Permissions, Anti-Rec
         enabled,
         triggerMode: 'active' as const,
         reuseSession: true,
-        timeoutSec: 180,
         customPrompt,
         targets: [
           {
@@ -1038,7 +1485,6 @@ describe('Agent Dispatch Execution: High-Cache Reuse, Live Permissions, Anti-Rec
           enabled: true,
           triggerMode: 'active',
           reuseSession: true,
-          timeoutSec: 180,
           customPrompt: '',
           targets: [
             {
@@ -1055,19 +1501,17 @@ describe('Agent Dispatch Execution: High-Cache Reuse, Live Permissions, Anti-Rec
       });
 
       // 1) Parent A Turn 1 -> workerA1; fresh: true -> workerA2 evicts superseded idle workerA1 from listWorkers()
-      const pA1 = svc.callTool(DISPATCH_TOOL_NAME, { task: 'Task A1' }, 'antigravity:parent-A');
-      await vi.waitFor(() => expect(mock.promptCalls).toHaveLength(1));
-      const workerA1 = `vibe:${mock.promptCalls[0].opts!.presetSessionId}`;
-      mock.emitSettled(workerA1, 'task-1', { text: 'done A1' });
-      await pA1;
+      const rA1 = JSON.parse((await svc.callTool(DISPATCH_TOOL_NAME, { task: 'Task A1' }, 'antigravity:parent-A')).message);
+      const workerA1 = rA1.workerSessionKey;
+      mock.emitSettled(workerA1, rA1.taskId, { text: 'done A1' });
+      await vi.waitFor(() => expect(svc.listWorkers('antigravity:parent-A')[0]?.status).toBe('idle'));
       expect(svc.listWorkers()).toHaveLength(1);
 
-      const pA2 = svc.callTool(DISPATCH_TOOL_NAME, { task: 'Task A2', fresh: true }, 'antigravity:parent-A');
-      await vi.waitFor(() => expect(mock.promptCalls).toHaveLength(2));
-      const workerA2 = `vibe:${mock.promptCalls[1].opts!.presetSessionId}`;
+      const rA2 = JSON.parse((await svc.callTool(DISPATCH_TOOL_NAME, { task: 'Task A2', fresh: true }, 'antigravity:parent-A')).message);
+      const workerA2 = rA2.workerSessionKey;
       expect(workerA2).not.toBe(workerA1);
-      mock.emitSettled(workerA2, 'task-2', { text: 'done A2' });
-      await pA2;
+      mock.emitSettled(workerA2, rA2.taskId, { text: 'done A2' });
+      await vi.waitFor(() => expect(svc.listWorkers('antigravity:parent-A')[0]?.status).toBe('idle'));
 
       // Only workerA2 in listWorkers(), yet workerA1 is STILL recognized as a delegated worker!
       expect(svc.listWorkers().map((w) => w.workerSessionKey)).toEqual([workerA2]);
@@ -1075,11 +1519,10 @@ describe('Agent Dispatch Execution: High-Cache Reuse, Live Permissions, Anti-Rec
       expect(svc.getMcpSignature('vibe', workerA1)).toBe('0');
 
       // 2) Parent B creates workerB1 -> total 2 workers globally
-      const pB1 = svc.callTool(DISPATCH_TOOL_NAME, { task: 'Task B1' }, 'antigravity:parent-B');
-      await vi.waitFor(() => expect(mock.promptCalls).toHaveLength(3));
-      const workerB1 = `vibe:${mock.promptCalls[2].opts!.presetSessionId}`;
-      mock.emitSettled(workerB1, 'task-3', { text: 'done B1' });
-      await pB1;
+      const rB1 = JSON.parse((await svc.callTool(DISPATCH_TOOL_NAME, { task: 'Task B1' }, 'antigravity:parent-B')).message);
+      const workerB1 = rB1.workerSessionKey;
+      mock.emitSettled(workerB1, rB1.taskId, { text: 'done B1' });
+      await vi.waitFor(() => expect(svc.listWorkers('antigravity:parent-B')[0]?.status).toBe('idle'));
       expect(svc.listWorkers()).toHaveLength(2);
 
       // 3) POST /api/agent-dispatch/reset-worker for parent-A must return GLOBAL workers (still containing workerB1!)
@@ -1099,7 +1542,6 @@ describe('Agent Dispatch Execution: High-Cache Reuse, Live Permissions, Anti-Rec
           enabled: true,
           triggerMode: 'active',
           reuseSession: false,
-          timeoutSec: 180,
           customPrompt: '',
           targets: [
             {
@@ -1114,15 +1556,13 @@ describe('Agent Dispatch Execution: High-Cache Reuse, Live Permissions, Anti-Rec
           ],
         },
       });
-      const pEph = svc.callTool(DISPATCH_TOOL_NAME, { task: 'One-shot task' }, 'claude:parent-C');
-      await vi.waitFor(() => expect(mock.promptCalls).toHaveLength(4));
-      const workerEph = `vibe:${mock.promptCalls[3].opts!.presetSessionId}`;
+      const rEph = JSON.parse((await svc.callTool(DISPATCH_TOOL_NAME, { task: 'One-shot task' }, 'claude:parent-C')).message);
+      const workerEph = rEph.workerSessionKey;
       // Running ephemeral worker is visible in listWorkers()
       expect(svc.listWorkers('claude:parent-C').map((w) => w.workerSessionKey)).toEqual([workerEph]);
-      mock.emitSettled(workerEph, 'task-4', { text: 'one-shot done' });
-      await pEph;
+      mock.emitSettled(workerEph, rEph.taskId, { text: 'one-shot done' });
       // Once settled, non-reusable worker is evicted from listWorkers() while anti-recursion stays active!
-      expect(svc.listWorkers('claude:parent-C')).toEqual([]);
+      await vi.waitFor(() => expect(svc.listWorkers('claude:parent-C')).toEqual([]));
       expect(svc.isDelegatedWorker(workerEph)).toBe(true);
     } finally {
       mounted.dispose();

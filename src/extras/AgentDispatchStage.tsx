@@ -4,7 +4,7 @@
  * Mounted inside `.mx-lent-stage[data-mx-lent="dispatch"]` via `desktop-app-CxaLn7oG.js`.
  * Features:
  * - Installed-only CLI list on left (responds to `window.__kitsuneDispatchFocus` & `kitsune:dispatch-open`)
- * - Master on-demand switch (default OFF), live permission inheritance readout, session reuse & timeout presets
+ * - Master switch (default OFF), live permission tier chip, session reuse & optional custom dispatch prompt
  * - Executor Targets CRUD with live `/api/agent-dispatch/models` + dynamic `effortByModel`
  * - Active Cached Workers list with 1-click "View Sub-session" (`onOpenSession`) & "Reset Context"
  */
@@ -24,7 +24,6 @@ import {
 import { normalizeLocale, type ExtrasLocale } from './api';
 import { DispatchRouteIcon, type NativeBrandIconComponent } from './AgentDispatchPicker';
 import {
-  DISPATCH_TIMEOUT_PRESETS,
   agentDispatchStore,
   createNewDispatchTarget,
   getCliDispatchConfig,
@@ -44,7 +43,6 @@ export interface AgentDispatchStageProps {
 
 interface StageCopy {
   pageTitle: string;
-  pageSub: string;
   enabledSummary: (enabled: number, total: number) => string;
   refreshBtn: string;
   saving: string;
@@ -63,25 +61,14 @@ interface StageCopy {
   tierLabels: Record<PermissionTier, string>;
   // Master card
   masterSwitchTitle: string;
-  masterSwitchSub: string;
-  triggerLabel: string;
-  triggerBadge: string;
-  triggerDesc: string;
-  permLabel: string;
-  permCurrentPrefix: string;
-  permDesc: string;
   reuseTitle: string;
   reuseSub: string;
-  timeoutTitle: string;
-  timeoutSub: string;
   customPromptTitle: string;
-  customPromptSub: string;
   customPromptPlaceholder: string;
   customPromptResetBtn: string;
   customPromptCount: (len: number, max: number) => string;
   // Targets card
   targetsTitle: string;
-  targetsSub: string;
   addTargetBtn: string;
   addFirstTargetBtn: string;
   targetsEmptyTitle: string;
@@ -106,7 +93,6 @@ interface StageCopy {
   targetNumLabel: (n: number) => string;
   // Workers card
   workersTitle: string;
-  workersSub: string;
   workersEmpty: string;
   resetAllWorkersBtn: string;
   openSubSessionBtn: string;
@@ -127,8 +113,7 @@ interface StageCopy {
 const STAGE_COPY: Record<ExtrasLocale, StageCopy> = {
   'zh-CN': {
     pageTitle: '智能体协同调度',
-    pageSub: '为已安装智能体挂载协同执行器，开启后自动生效，实时继承当前大脑权限并复用同会话上下文',
-    enabledSummary: (enabled, total) => `已开启 ${enabled} / ${total} 个已安装智能体`,
+    enabledSummary: (enabled, total) => `已开启 ${enabled} / ${total}`,
     refreshBtn: '刷新状态',
     saving: '保存中…',
     saved: '已保存',
@@ -149,29 +134,17 @@ const STAGE_COPY: Record<ExtrasLocale, StageCopy> = {
       'read-only': '只读',
     },
     masterSwitchTitle: '启用协同调度',
-    masterSwitchSub: '开启后自动生效：大脑思考规划后将主动调用下方执行器干活，关闭时零注入零调用。',
-    triggerLabel: '调度方式',
-    triggerBadge: '开启即主动派遣',
-    triggerDesc: '开启后自动生效：大脑思考规划后将主动调用下方执行器干活，关闭时零注入零调用。也可在对话输入框右侧一键切换。',
-    permLabel: '权限继承',
-    permCurrentPrefix: '当前大脑：',
-    permDesc: '自动继承当前大脑实时权限（全权限 → 全权限，工作区编辑 → 工作区编辑），子执行器永不越权。',
     reuseTitle: '同会话复用执行器',
-    reuseSub: '同一对话内多次委派自动复用同一个执行器会话，保持高 Prompt Cache 命中率、不重复开新窗口。',
-    timeoutTitle: '单次委派等待超时',
-    timeoutSub: '超过等待时间后不中断子执行器，后台继续运行并返回子会话链接供查看。',
+    reuseSub: '同一对话内复用执行器上下文与缓存',
     customPromptTitle: '自定义派遣提示词（可选）',
-    customPromptSub: '留空时使用内置默认策略；填写后将作为补充规则注入大脑协同策略，细化委派偏好与分工边界。',
-    customPromptPlaceholder:
-      '默认策略：大脑思考规划后，将具体的代码编写、批量修改与测试验证主动委派给下方执行器；纯问答或极简改动直接回答。你可补充专属规则，例如：“前端样式改动优先交给 Vibe，架构设计与最终验收由主模型完成”。',
+    customPromptPlaceholder: '留空使用默认策略，例如：前端样式优先交给 Vibe，验收由主模型完成',
     customPromptResetBtn: '恢复默认',
     customPromptCount: (len, max) => `${len} / ${max}`,
     targetsTitle: '执行器目标',
-    targetsSub: '配置该大脑智能体开启协同后可主动调用的子执行器、模型、思考强度与擅长分工。',
     addTargetBtn: '添加执行器',
     addFirstTargetBtn: '添加第一个执行器',
     targetsEmptyTitle: '尚未添加执行器目标',
-    targetsEmptyDesc: '示例：在 Antigravity 下添加 Mistral Vibe · DeepSeek，开启协同后思考规划完成即可主动派活写代码与跑测试。',
+    targetsEmptyDesc: '添加已安装的 CLI 作为子执行器',
     uninstalledBanner: (names) => `部分已保存的执行器引用了未安装的 CLI（${names}），运行时将自动跳过。`,
     uninstalledBadge: '未安装',
     uninstalledOption: (id) => `${id}（未安装）`,
@@ -191,8 +164,7 @@ const STAGE_COPY: Record<ExtrasLocale, StageCopy> = {
     targetToggleAria: '启用或停用该执行器目标',
     targetNumLabel: (n) => `执行器 #${n}`,
     workersTitle: '复用中的执行器会话',
-    workersSub: '当前大脑在活跃对话中已缓存的子执行器会话，可随时查看子会话详情或一键重置上下文。',
-    workersEmpty: '当前智能体暂无复用中的执行器会话。大脑委派任务后，复用中的子会话会显示在这里。',
+    workersEmpty: '暂无复用中的执行器会话',
     resetAllWorkersBtn: '全部重置',
     openSubSessionBtn: '查看子会话',
     resetContextBtn: '重置上下文',
@@ -210,8 +182,7 @@ const STAGE_COPY: Record<ExtrasLocale, StageCopy> = {
   },
   en: {
     pageTitle: 'Agent Dispatch',
-    pageSub: 'Attach worker CLIs to any installed agent — active immediately when ON with live permission inheritance & session reuse',
-    enabledSummary: (enabled, total) => `${enabled} / ${total} installed agents enabled`,
+    enabledSummary: (enabled, total) => `${enabled}/${total} enabled`,
     refreshBtn: 'Refresh',
     saving: 'Saving…',
     saved: 'Saved',
@@ -232,29 +203,17 @@ const STAGE_COPY: Record<ExtrasLocale, StageCopy> = {
       'read-only': 'Read Only',
     },
     masterSwitchTitle: 'Enable Agent Dispatch',
-    masterSwitchSub: 'Active immediately when ON: the brain plans and proactively delegates work to the executors below; zero injection and zero calls when OFF.',
-    triggerLabel: 'Dispatch Mode',
-    triggerBadge: 'Active Dispatch',
-    triggerDesc: 'Active immediately when ON: the brain plans and proactively delegates work to executors below; zero injection and zero calls when OFF. Toggle in 1 click from the Composer toolbar.',
-    permLabel: 'Permission Inheritance',
-    permCurrentPrefix: 'Current brain: ',
-    permDesc: 'Workers automatically inherit the brain CLI’s live permission tier and can never escalate.',
     reuseTitle: 'Reuse Worker Session in Chat',
-    reuseSub: 'Reuses the same worker session across turns for high Prompt Cache hit rate without spawning new windows.',
-    timeoutTitle: 'Dispatch Wait Timeout',
-    timeoutSub: 'On timeout, the worker keeps running in the background and returns its sub-session link.',
+    reuseSub: 'Reuse worker context & cache in the same chat',
     customPromptTitle: 'Custom Dispatch Prompt (optional)',
-    customPromptSub: 'Leave blank to use the built-in default policy. Any text entered here is appended as extra delegation rules for this brain CLI.',
-    customPromptPlaceholder:
-      'Built-in default: after planning, the brain proactively delegates concrete coding, batch edits, and test runs to the executors below; pure Q&A or trivial 1-liners are answered directly. Add custom rules here, e.g. "Send UI edits to Vibe and keep final review in the brain."',
+    customPromptPlaceholder: 'Optional rules, e.g. "Send UI edits to Vibe; keep final review in the brain."',
     customPromptResetBtn: 'Reset to Default',
     customPromptCount: (len, max) => `${len} / ${max}`,
     targetsTitle: 'Executor Targets',
-    targetsSub: 'Choose installed worker CLIs, models, reasoning effort, and role hints this brain agent can proactively delegate to.',
     addTargetBtn: 'Add Executor',
     addFirstTargetBtn: 'Add First Executor',
     targetsEmptyTitle: 'No executor targets configured',
-    targetsEmptyDesc: 'Example: under Antigravity, add Mistral Vibe · DeepSeek so the brain plans first and proactively delegates coding and tests.',
+    targetsEmptyDesc: 'Add an installed CLI as an executor.',
     uninstalledBanner: (names) => `Some saved targets reference uninstalled CLIs (${names}) and will be skipped at runtime.`,
     uninstalledBadge: 'Uninstalled',
     uninstalledOption: (id) => `${id} (uninstalled)`,
@@ -274,8 +233,7 @@ const STAGE_COPY: Record<ExtrasLocale, StageCopy> = {
     targetToggleAria: 'Toggle executor target',
     targetNumLabel: (n) => `Executor #${n}`,
     workersTitle: 'Active Cached Worker Sessions',
-    workersSub: 'Reused sub-sessions currently cached for this brain agent. Inspect or reset context anytime.',
-    workersEmpty: 'No cached worker sessions for this agent yet. Reused sub-sessions appear here after delegation.',
+    workersEmpty: 'No cached worker sessions yet',
     resetAllWorkersBtn: 'Reset All',
     openSubSessionBtn: 'View Sub-session',
     resetContextBtn: 'Reset Context',
@@ -293,8 +251,7 @@ const STAGE_COPY: Record<ExtrasLocale, StageCopy> = {
   },
   ja: {
     pageTitle: 'エージェント連携',
-    pageSub: 'インストール済みエージェントへ実行先 CLI を接続。オンで自動有効化・権限自動継承・セッション再利用',
-    enabledSummary: (enabled, total) => `${enabled} / ${total} エージェント有効`,
+    enabledSummary: (enabled, total) => `${enabled}/${total} 有効`,
     refreshBtn: '更新',
     saving: '保存中…',
     saved: '保存済み',
@@ -315,29 +272,17 @@ const STAGE_COPY: Record<ExtrasLocale, StageCopy> = {
       'read-only': '読み取り専用',
     },
     masterSwitchTitle: 'エージェント連携を有効化',
-    masterSwitchSub: 'オンで自動有効化：メイン側が思考・計画した後に下の実行先へ能動的に委譲します。オフ時は注入・呼出ともにゼロ。',
-    triggerLabel: '動作方式',
-    triggerBadge: 'オンで自動派遣',
-    triggerDesc: 'オンで自動有効化：メイン側が設計・計画後に下の実行先へ能動的に作業を委譲します。オフ時はゼロ注入・ゼロ呼出。入力欄からもワンクリック切替可能。',
-    permLabel: '権限継承',
-    permCurrentPrefix: '現在の権限: ',
-    permDesc: 'メイン側の現在権限をそのまま継承し、子エージェントが権限昇格することはありません。',
     reuseTitle: '同一会話でセッション再利用',
-    reuseSub: '同じ会話内の委譲で子セッションを再利用し、Prompt Cache のヒット率を高く保ちます。',
-    timeoutTitle: '委譲待機タイムアウト',
-    timeoutSub: '時間超過時も子エージェントを停止せず継続実行し、子セッションのリンクを返します。',
+    reuseSub: '同一会話で実行先コンテキストを再利用',
     customPromptTitle: 'カスタム派遣プロンプト（任意）',
-    customPromptSub: '空欄時は内蔵の既定ポリシーを使用します。入力すると追加ルールとしてメイン側の連携ポリシーに注入されます。',
-    customPromptPlaceholder:
-      '既定動作：メイン側が思考・計画した後に、具体的なコード実装・一括編集・テスト実行を下の実行先へ能動的に委譲します（単純な質問は直接回答）。独自ルールを追記できます。',
+    customPromptPlaceholder: '空欄で既定動作。例：「UI修正はVibeへ、最終確認はメインで実施」',
     customPromptResetBtn: '既定に戻す',
     customPromptCount: (len, max) => `${len} / ${max}`,
     targetsTitle: '実行先ターゲット',
-    targetsSub: 'このエージェントが能動的に委譲できる CLI、モデル、思考強度、役割メモを設定します。',
     addTargetBtn: '実行先を追加',
     addFirstTargetBtn: '最初の実行先を追加',
     targetsEmptyTitle: '実行先がまだありません',
-    targetsEmptyDesc: '例: Antigravity 配下に Mistral Vibe · DeepSeek を追加し、設計後に実装やテストを自動で委譲。',
+    targetsEmptyDesc: '実行先となる CLI を追加してください。',
     uninstalledBanner: (names) => `未インストールの CLI（${names}）を参照するターゲットは実行時にスキップされます。`,
     uninstalledBadge: '未導入',
     uninstalledOption: (id) => `${id}（未導入）`,
@@ -357,8 +302,7 @@ const STAGE_COPY: Record<ExtrasLocale, StageCopy> = {
     targetToggleAria: 'ターゲットの有効/無効を切替',
     targetNumLabel: (n) => `ターゲット #${n}`,
     workersTitle: '再利用中の子セッション',
-    workersSub: 'キャッシュ済みの子エージェントセッション。詳細確認やコンテキスト初期化が可能です。',
-    workersEmpty: '再利用中の子セッションはまだありません。委譲後にここへ表示されます。',
+    workersEmpty: '再利用中の子セッションはありません',
     resetAllWorkersBtn: 'すべて初期化',
     openSubSessionBtn: '子セッションを開く',
     resetContextBtn: 'コンテキスト初期化',
@@ -478,44 +422,6 @@ function TrashIcon({ size = 13 }: { size?: number }): React.ReactElement {
       aria-hidden="true"
     >
       <path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
-    </svg>
-  );
-}
-
-function ShieldIcon({ size = 13 }: { size?: number }): React.ReactElement {
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={1.9}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      className="kx-ico"
-      aria-hidden="true"
-    >
-      <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
-    </svg>
-  );
-}
-
-function SparkIcon({ size = 13 }: { size?: number }): React.ReactElement {
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={1.9}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      className="kx-ico"
-      aria-hidden="true"
-    >
-      <path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z" />
     </svg>
   );
 }
@@ -891,10 +797,7 @@ export function AgentDispatchStage({
             <span className="ad-head-emblem" aria-hidden="true">
               <DispatchRouteIcon size={17} />
             </span>
-            <div className="ad-head-copy">
-              <h2 className="mx-col-title ad-head-title">{copy.pageTitle}</h2>
-              <p className="ad-head-sub">{copy.pageSub}</p>
-            </div>
+            <h2 className="mx-col-title ad-head-title">{copy.pageTitle}</h2>
           </div>
 
           <div className="ad-head-r no-drag">
@@ -1037,7 +940,7 @@ export function AgentDispatchStage({
             {/* Right Column: Selected Brain CLI Configuration */}
             {selectedAgent && (
               <section className="ad-detail" data-dispatch-selected-agent={selectedAgent.id}>
-                {/* Card 1: Master Switch, Trigger Mode, Permission Inheritance, Session Reuse & Timeout */}
+                {/* Card 1: Master Switch, Live Permission Chip, Session Reuse & Custom Dispatch Prompt */}
                 <div className="kx-card ad-card">
                   <div className="ad-brain-hd">
                     <div className="ad-brain-hd-l">
@@ -1056,8 +959,13 @@ export function AgentDispatchStage({
                           <span className={`kx-status-pill ${activeConfig.enabled ? 'is-ok' : 'is-muted'}`}>
                             {activeConfig.enabled ? copy.statusOn : copy.statusOff}
                           </span>
+                          <span
+                            className={`ad-tier-chip ${tierToneClass(selectedAgent.currentPermissionTier)}`}
+                            data-dispatch-brain-tier={selectedAgent.currentPermissionTier}
+                          >
+                            {copy.tierLabels[selectedAgent.currentPermissionTier]}
+                          </span>
                         </div>
-                        <p className="ad-brain-sub">{copy.masterSwitchSub}</p>
                       </div>
                     </div>
 
@@ -1079,38 +987,7 @@ export function AgentDispatchStage({
                     </div>
                   </div>
 
-                  {/* Trigger Mode + Live Permission Inheritance Readout */}
-                  <div className="ad-info-grid">
-                    <div className="ad-info-box">
-                      <div className="ad-info-top">
-                        <span className="ad-info-lbl">
-                          <SparkIcon size={13} />
-                          <span>{copy.triggerLabel}</span>
-                        </span>
-                        <span className="kx-status-pill is-info">{copy.triggerBadge}</span>
-                      </div>
-                      <p className="ad-info-desc">{copy.triggerDesc}</p>
-                    </div>
-
-                    <div className="ad-info-box">
-                      <div className="ad-info-top">
-                        <span className="ad-info-lbl">
-                          <ShieldIcon size={13} />
-                          <span>{copy.permLabel}</span>
-                        </span>
-                        <span
-                          className={`ad-tier-chip is-md ${tierToneClass(selectedAgent.currentPermissionTier)}`}
-                          data-dispatch-brain-tier={selectedAgent.currentPermissionTier}
-                        >
-                          {copy.permCurrentPrefix}
-                          {copy.tierLabels[selectedAgent.currentPermissionTier]}
-                        </span>
-                      </div>
-                      <p className="ad-info-desc">{copy.permDesc}</p>
-                    </div>
-                  </div>
-
-                  {/* Session Reuse + Timeout Presets */}
+                  {/* Session Reuse & Optional Custom Dispatch Prompt */}
                   <div className="kx-card-rows">
                     <div className="kx-row">
                       <div className="kx-row-copy">
@@ -1132,40 +1009,10 @@ export function AgentDispatchStage({
                       </div>
                     </div>
 
-                    <div className="kx-row">
-                      <div className="kx-row-copy">
-                        <div className="kx-row-title">{copy.timeoutTitle}</div>
-                        <div className="kx-row-sub">{copy.timeoutSub}</div>
-                      </div>
-                      <div className="kx-row-ctrl">
-                        <div className="ad-seg" role="radiogroup" aria-label={copy.timeoutTitle}>
-                          {DISPATCH_TIMEOUT_PRESETS.map((sec) => {
-                            const active = activeConfig.timeoutSec === sec;
-                            return (
-                              <button
-                                key={sec}
-                                type="button"
-                                role="radio"
-                                aria-checked={active}
-                                data-dispatch-timeout={sec}
-                                className={`ad-seg-btn${active ? ' is-active' : ''}`}
-                                onClick={() => patchConfig({ timeoutSec: sec }, true)}
-                              >
-                                {sec}s
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    </div>
-
                     {/* Optional Custom Dispatch Prompt */}
                     <div className="kx-row-block ad-prompt-block">
                       <div className="ad-prompt-hd">
-                        <div className="kx-row-copy">
-                          <div className="kx-row-title">{copy.customPromptTitle}</div>
-                          <div className="kx-row-sub">{copy.customPromptSub}</div>
-                        </div>
+                        <div className="kx-row-title">{copy.customPromptTitle}</div>
                         <div className="ad-prompt-acts">
                           <span className="ad-prompt-count" data-dispatch-custom-prompt-count="">
                             {copy.customPromptCount(activeConfig.customPrompt.length, MAX_DISPATCH_CUSTOM_PROMPT_CHARS)}
@@ -1185,7 +1032,7 @@ export function AgentDispatchStage({
                       <textarea
                         className="kx-input ad-textarea"
                         data-dispatch-custom-prompt=""
-                        rows={3}
+                        rows={2}
                         maxLength={MAX_DISPATCH_CUSTOM_PROMPT_CHARS}
                         value={activeConfig.customPrompt}
                         placeholder={copy.customPromptPlaceholder}
@@ -1209,7 +1056,6 @@ export function AgentDispatchStage({
                         <h3 className="kx-card-title">{copy.targetsTitle}</h3>
                         <span className="ad-sec-count">{activeConfig.targets.length}</span>
                       </div>
-                      <p className="kx-card-desc">{copy.targetsSub}</p>
                     </div>
                     <div className="kx-card-hd-r">
                       <button
@@ -1416,7 +1262,6 @@ export function AgentDispatchStage({
                         <h3 className="kx-card-title">{copy.workersTitle}</h3>
                         <span className="ad-sec-count">{brainWorkers.length}</span>
                       </div>
-                      <p className="kx-card-desc">{copy.workersSub}</p>
                     </div>
                     {brainWorkers.length >= 2 && (
                       <div className="kx-card-hd-r">
