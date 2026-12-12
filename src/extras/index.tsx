@@ -19,6 +19,10 @@ import {
   type AgentDispatchStageProps,
 } from './AgentDispatchStage';
 import {
+  AgentDispatchLiveBanner as AgentDispatchLiveBannerInner,
+  type AgentDispatchLiveBannerProps,
+} from './AgentDispatchLiveBanner';
+import {
   AgentDispatchResultCard as AgentDispatchResultCardInner,
   type AgentDispatchResultCardProps,
   type NativeMarkdownProps,
@@ -162,7 +166,16 @@ export function AgentDispatchResultCard(props: AgentDispatchResultCardProps): Re
   );
 }
 
+export function AgentDispatchLiveBanner(props: AgentDispatchLiveBannerProps): React.ReactElement {
+  return (
+    <ExtrasErrorBoundary silent>
+      <AgentDispatchLiveBannerInner {...props} />
+    </ExtrasErrorBoundary>
+  );
+}
+
 export type {
+  AgentDispatchLiveBannerProps,
   AgentDispatchPickerBadgeProps,
   AgentDispatchResultCardProps,
   AgentDispatchStageProps,

@@ -19,6 +19,7 @@ import {
   normalizeCliDispatchConfig,
   normalizeCustomPrompt,
   normalizeDispatchCatalog,
+  normalizeDispatchProgress,
   normalizeDispatchState,
   normalizePermissionTier,
   resolveTargetEfforts,
@@ -26,6 +27,7 @@ import {
 import { formatToolbarShortAlias } from '../src/extras/AgentDispatchPicker';
 import {
   AgentDispatchResultCard,
+  parseDispatchCheckMessage,
   parseDispatchResultMessage,
   unescapeXmlAttr,
 } from '../src/extras/AgentDispatchResultCard';
@@ -787,7 +789,7 @@ describe('v1.2.5 Agent Dispatch UI component & CSS structure', () => {
     expect(indexSrc).toContain('<ExtrasErrorBoundary silent fallback={props.fallback}>');
     expect(indexSrc).not.toContain('AgentDispatchPickerBar');
 
-    const cssSrc = fs.readFileSync(path.join(root, 'src', 'extras', 'extras.css'), 'utf8');
+    const cssSrc = fs.readFileSync(path.join(root, 'src', 'extras', 'extras.css'), 'utf8').replace(/\r\n/g, '\n');
     expect(cssSrc).toContain(':where(.ad-stage, .ad-tb-pill, .ad-picker-badge)');
     expect(cssSrc).toContain('.ad-shell');
     expect(cssSrc).toContain('.ad-brand-box');
@@ -1088,5 +1090,98 @@ describe('v1.2.5 sandboxed patch-ui.mjs integration (rail tab, stage mount, pick
     } finally {
       fs.rmSync(sandboxVendor, { recursive: true, force: true });
     }
+  });
+
+  it('parses & renders <dispatch-check> supervision cards, normalizes live progress, and mounts AgentDispatchLiveBanner', () => {
+    const checkXml = [
+      '<dispatch-check target="Vibe Coder" agent="vibe" model="deepseek-chat" workerSessionKey="vibe:w-9" reason="error_loop" elapsedMs="42000" correctionRounds="1" maxCorrectionRounds="2">',
+      'Trigger: Worker hit 3 consecutive failed tool calls.',
+      'Phase: streaming',
+      'Active tool: run_command (npx vitest run) [running]',
+      'Recent tools: edit_file:src/a.ts[done], run_command:vitest[failed]',
+      'Changed files: src/a.ts (+10/-2)',
+      'Latest output: FAIL tests/a.test.ts',
+      'Action: Verify if the worker is progressing correctly.',
+      '</dispatch-check>',
+    ].join('\n');
+
+    const parsed = parseDispatchCheckMessage(checkXml);
+    expect(parsed).not.toBeNull();
+    expect(parsed!.checks).toHaveLength(1);
+    const chk = parsed!.checks[0];
+    expect(chk.target).toBe('Vibe Coder');
+    expect(chk.reason).toBe('error_loop');
+    expect(chk.elapsedMs).toBe(42000);
+    expect(chk.correctionRounds).toBe(1);
+    expect(chk.activeTool).toContain('run_command');
+    expect(chk.changedFiles).toEqual([{ path: 'src/a.ts', added: 10, removed: 2 }]);
+    expect(chk.latestOutput).toBe('FAIL tests/a.test.ts');
+
+    // Mixed prose must return null so fallback renders safely
+    expect(parseDispatchCheckMessage(`Hello ${checkXml}`)).toBeNull();
+
+    // SSR render of AgentDispatchResultCard for <dispatch-check>
+    const html = renderToStaticMarkup(
+      React.createElement(AgentDispatchResultCard, {
+        text: checkXml,
+        locale: 'zh-CN',
+        onOpenSession: () => {},
+      }),
+    );
+    expect(html).toContain('data-dispatch-check-card=""');
+    expect(html).toContain('data-dispatch-check-reason="error_loop"');
+    expect(html).toContain('连续出错');
+    expect(html).toContain('Vibe Coder');
+    expect(html).toContain('查看子会话');
+
+    // Progress payload normalizer
+    const prog = normalizeDispatchProgress(
+      {
+        ok: true,
+        parentSessionKey: 'antigravity:p1',
+        runningCount: 1,
+        workers: [
+          {
+            workerSessionKey: 'vibe:w-9',
+            parentSessionKey: 'antigravity:p1',
+            targetId: 't1',
+            targetAlias: 'Vibe Coder',
+            workerAgent: 'vibe',
+            workerModel: 'deepseek-chat',
+            inheritedTier: 'workspace-edit',
+            status: 'running',
+            phase: 'streaming',
+            turns: 1,
+            correctionRounds: 1,
+            startedAt: 1000,
+            elapsedMs: 12000,
+            lastActivityAt: 12000,
+            activeTool: { name: 'edit_file', status: 'running', summary: 'src/a.ts' },
+            recentTools: [{ name: 'edit_file', status: 'running', summary: 'src/a.ts' }],
+            toolCallCount: 1,
+            changedFilesCount: 1,
+            changedFiles: [{ path: 'src/a.ts', added: 10, removed: 2 }],
+            textPreview: 'Editing src/a.ts',
+            pendingInteraction: null,
+            alert: 'stalled',
+            alertDetail: 'No activity for 90s',
+            error: null,
+          },
+        ],
+      },
+      'antigravity:p1',
+    );
+    expect(prog.runningCount).toBe(1);
+    expect(prog.workers[0].alert).toBe('stalled');
+    expect(prog.workers[0].activeTool?.name).toBe('edit_file');
+
+    // Exports & patch-ui wiring checks
+    const indexSrc = fs.readFileSync(path.join(root, 'src', 'extras', 'index.tsx'), 'utf8');
+    expect(indexSrc).toContain('export function AgentDispatchLiveBanner');
+    const patchSrc = fs.readFileSync(path.join(root, 'scripts', 'patch-ui.mjs'), 'utf8');
+    expect(patchSrc).toContain('kitsuneDispatchLiveLazy');
+    expect(patchSrc).toContain('/*kitsune-dispatch-live-v1*/');
+    expect(patchSrc).toContain('dispatch.openSession');
+    expect(patchSrc).toContain('/<dispatch-(?:result|check)\\\\b/');
   });
 });

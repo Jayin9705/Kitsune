@@ -3,7 +3,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import fallbackAgentsCatalog from '../shared/agents.json';
 import {
+  DEFAULT_MAX_CORRECTION_ROUNDS,
+  DEFAULT_SUPERVISION_CHECK_INTERVAL_SEC,
+  DEFAULT_SUPERVISION_MODE,
+  DISPATCH_SUPERVISION_MODES,
+  MAX_CORRECTION_ROUNDS_LIMIT,
   MAX_DISPATCH_CUSTOM_PROMPT_CHARS,
+  MAX_SUPERVISION_CHECK_INTERVAL_SEC,
+  MIN_SUPERVISION_CHECK_INTERVAL_SEC,
   PERMISSION_TIERS,
   PERMISSION_TIER_RANK,
   createDefaultCliDispatchConfig,
@@ -14,12 +21,18 @@ import {
   type DispatchAgentOption,
   type DispatchCatalogResponse,
   type DispatchEffortOption,
+  type DispatchLiveToolSummary,
   type DispatchModelOption,
+  type DispatchProgressResponse,
   type DispatchResetWorkerResponse,
   type DispatchStateResponse,
+  type DispatchStopWorkerResponse,
+  type DispatchSupervisionMode,
   type DispatchTargetConfig,
   type DispatchTriggerMode,
+  type DispatchWatchdogAlert,
   type DispatchWorkerBinding,
+  type DispatchWorkerLiveProgress,
   type DispatchWorkersResponse,
   type PermissionTier,
 } from '../shared/dispatch-types';
@@ -80,6 +93,16 @@ const MAX_REPLY_CHARS = 32_000;
 
 export const DISPATCH_TOOL_NAME = 'dispatch_agent';
 export const RESET_WORKER_TOOL_NAME = 'reset_dispatched_worker';
+export const INSPECT_WORKER_TOOL_NAME = 'inspect_dispatched_worker';
+export const STEER_WORKER_TOOL_NAME = 'steer_dispatched_worker';
+export const STOP_WORKER_TOOL_NAME = 'stop_dispatched_worker';
+
+const VALID_SUPERVISION_MODES = new Set<string>(DISPATCH_SUPERVISION_MODES);
+const DEFAULT_WATCHDOG_TICK_MS = 6_000;
+const DEFAULT_STALL_THRESHOLD_MS = 90_000;
+const DEFAULT_CHECK_COOLDOWN_MS = 45_000;
+const CONSECUTIVE_TOOL_ERROR_THRESHOLD = 3;
+const STEER_STOP_SETTLE_DELAY_MS = 40;
 
 export const DISPATCH_DISABLED_NOTICE =
   '<agent-dispatch mode="disabled">Agent dispatch is now OFF. Do not attempt to call dispatch_agent; handle tasks directly.</agent-dispatch>';
@@ -276,6 +299,12 @@ export interface AgentDispatchServiceOptions {
   atomRunner?: AgentDispatchAtomRunnerLike | null;
   getPermissionContext?: (agent: string, sessionId: string | null) => BrainPermissionContext | null;
   registerGlobalBridge?: boolean;
+  /** Optional watchdog tick interval override (ms) for testing. */
+  watchdogTickMs?: number;
+  /** Optional stall threshold override (ms) for testing. */
+  stallThresholdMs?: number;
+  /** Optional cooldown between repeated check-in wakeups per worker (ms) for testing. */
+  checkCooldownMs?: number;
 }
 
 export interface AgentDispatchMountContext extends AgentDispatchServiceOptions {
@@ -809,6 +838,28 @@ function sanitizeCustomPrompt(raw: unknown): string {
     .slice(0, MAX_DISPATCH_CUSTOM_PROMPT_CHARS);
 }
 
+export function sanitizeSupervisionMode(raw: unknown): DispatchSupervisionMode {
+  if (typeof raw === 'string' && VALID_SUPERVISION_MODES.has(raw.trim())) {
+    return raw.trim() as DispatchSupervisionMode;
+  }
+  return DEFAULT_SUPERVISION_MODE;
+}
+
+export function sanitizeCheckIntervalSec(raw: unknown): number {
+  const num = typeof raw === 'number' ? raw : Number(raw);
+  if (!Number.isFinite(num)) return DEFAULT_SUPERVISION_CHECK_INTERVAL_SEC;
+  return Math.max(
+    MIN_SUPERVISION_CHECK_INTERVAL_SEC,
+    Math.min(MAX_SUPERVISION_CHECK_INTERVAL_SEC, Math.round(num)),
+  );
+}
+
+export function sanitizeMaxCorrectionRounds(raw: unknown): number {
+  const num = typeof raw === 'number' ? raw : Number(raw);
+  if (!Number.isFinite(num)) return DEFAULT_MAX_CORRECTION_ROUNDS;
+  return Math.max(0, Math.min(MAX_CORRECTION_ROUNDS_LIMIT, Math.round(num)));
+}
+
 export function sanitizeCliDispatchConfig(raw: unknown): CliDispatchConfig {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return createDefaultCliDispatchConfig();
@@ -835,12 +886,18 @@ export function sanitizeCliDispatchConfig(raw: unknown): CliDispatchConfig {
     rec.triggerMode === 'on-demand' || rec.triggerMode === 'active' ? 'active' : 'active';
   const customPrompt = sanitizeCustomPrompt(rec.customPrompt);
   const permissionCap = isValidPermissionTier(rec.permissionCap) ? rec.permissionCap : undefined;
+  const supervisionMode = sanitizeSupervisionMode(rec.supervisionMode);
+  const checkIntervalSec = sanitizeCheckIntervalSec(rec.checkIntervalSec);
+  const maxCorrectionRounds = sanitizeMaxCorrectionRounds(rec.maxCorrectionRounds);
   return {
     enabled: rec.enabled === true,
     triggerMode,
     reuseSession: rec.reuseSession !== false,
     targets,
     customPrompt,
+    supervisionMode,
+    checkIntervalSec,
+    maxCorrectionRounds,
     ...(permissionCap ? { permissionCap } : {}),
   };
 }
@@ -872,7 +929,7 @@ export function buildDispatchPolicyPrompt(
 
   const lines = [
     '<agent-dispatch mode="active">',
-    'Executors via `dispatch_agent` (reset: `reset_dispatched_worker`):',
+    'Executors via `dispatch_agent` (inspect/steer/stop/reset: `inspect_dispatched_worker`, `steer_dispatched_worker`, `stop_dispatched_worker`, `reset_dispatched_worker`):',
   ];
   for (const t of active) {
     const displayModel = formatDispatchModelLabel(t.model) || 'default';
@@ -883,10 +940,10 @@ export function buildDispatchPolicyPrompt(
   }
   lines.push(
     'Rules:',
-    '- Delegate coding/refactoring/edits/tests via `dispatch_agent` (fan out independent tasks in parallel). Handle Q&A, quick reads, or 1-line edits directly.',
-    '- Async: `dispatch_agent` returns immediately. End your turn; Kitsune wakes you with `<dispatch-result>` once all workers finish (or on error). Do NOT poll or sleep.',
-    '- Give a self-contained `task` (goal, paths, checks). Always reuse (`fresh: false`) in this chat; use `fresh: true` ONLY for parallel instances of the same target or when the user asks.',
-    '- Workers inherit your permission tier and cannot dispatch sub-workers.',
+    '- Delegate coding/edits/tests via `dispatch_agent` (fan out in parallel). Handle Q&A, quick reads, or 1-line edits directly.',
+    '- Async: `dispatch_agent` returns immediately. End turn; Kitsune wakes you with `<dispatch-result>` (done/error) or `<dispatch-check>` (milestone/stall/error-loop). Do NOT poll or sleep.',
+    '- Supervise: on `<dispatch-check>` or `<dispatch-result>`, verify progress/files/checks; if wrong or stuck, call `steer_dispatched_worker` immediately (or `stop_dispatched_worker` if futile).',
+    '- Give a self-contained `task`. Reuse (`fresh: false`) by default; `fresh: true` only for parallel same-target runs or if asked. Workers inherit your permissions and cannot sub-dispatch.',
   );
   const cleanCustom = sanitizeCustomPrompt(customPrompt);
   if (cleanCustom) {
@@ -1339,8 +1396,31 @@ interface InflightDispatch {
   idxKey: string;
   reused: boolean;
   startedAt: number;
+  lastActivityAt: number;
+  lastProgressFingerprint: string;
+  lastCheckSentAt: number;
+  lastAlert: DispatchWatchdogAlert | null;
+  lastAlertDetail: string | null;
   settled: boolean;
   cancelled?: boolean;
+}
+
+interface PendingDispatchCheck {
+  workerSessionKey: string;
+  target: string;
+  agent: string;
+  model: string | null;
+  reason: DispatchWatchdogAlert;
+  detail: string;
+  elapsedMs: number;
+  correctionRounds: number;
+  maxCorrectionRounds: number;
+  phase: string;
+  activeTool: DispatchLiveToolSummary | null;
+  recentTools: DispatchLiveToolSummary[];
+  changedFiles: DispatchChangedFile[];
+  pendingInteraction: string | null;
+  textPreview: string;
 }
 
 interface PendingDispatchReport {
@@ -1432,6 +1512,133 @@ function formatDispatchWakeupPrompt(
   return blocks.join('\n\n');
 }
 
+function summarizeLiveTools(
+  toolCalls: DispatchTurnSnapshotLike['toolCalls'],
+): {
+  activeTool: DispatchLiveToolSummary | null;
+  recentTools: DispatchLiveToolSummary[];
+  toolCallCount: number;
+} {
+  if (!Array.isArray(toolCalls) || toolCalls.length === 0) {
+    return { activeTool: null, recentTools: [], toolCallCount: 0 };
+  }
+  let activeTool: DispatchLiveToolSummary | null = null;
+  const recent: DispatchLiveToolSummary[] = [];
+  for (let i = toolCalls.length - 1; i >= 0; i -= 1) {
+    const tc = toolCalls[i];
+    if (!tc || typeof tc !== 'object') continue;
+    const name = typeof tc.name === 'string' && tc.name.trim() ? tc.name.trim() : 'tool';
+    const status = typeof tc.status === 'string' && tc.status.trim() ? tc.status.trim() : 'done';
+    const summary =
+      typeof tc.summary === 'string' && tc.summary.trim()
+        ? tc.summary.trim().slice(0, 120)
+        : undefined;
+    const item: DispatchLiveToolSummary = { name, status, ...(summary ? { summary } : {}) };
+    if (!activeTool && (status === 'running' || status === 'pending' || status === 'in_progress')) {
+      activeTool = item;
+    }
+    if (recent.length < 4) {
+      recent.push(item);
+    }
+  }
+  recent.reverse();
+  return { activeTool, recentTools: recent, toolCallCount: toolCalls.length };
+}
+
+function extractTextPreview(raw: unknown, maxLen = 180): string {
+  if (typeof raw !== 'string' || !raw.trim()) return '';
+  const lines = raw
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return '';
+  const tail = lines[lines.length - 1];
+  return tail.length > maxLen ? `${tail.slice(0, maxLen - 1)}…` : tail;
+}
+
+function detectConsecutiveToolErrors(
+  toolCalls: DispatchTurnSnapshotLike['toolCalls'],
+): number {
+  if (!Array.isArray(toolCalls) || toolCalls.length === 0) return 0;
+  let consecutive = 0;
+  for (let i = toolCalls.length - 1; i >= 0; i -= 1) {
+    const st = String(toolCalls[i]?.status ?? '').toLowerCase();
+    if (st === 'running' || st === 'pending' || st === 'in_progress') continue;
+    if (st === 'failed' || st === 'error') {
+      consecutive += 1;
+    } else {
+      break;
+    }
+  }
+  return consecutive;
+}
+
+function computeSnapshotFingerprint(snap: DispatchTurnSnapshotLike | null): string {
+  if (!snap) return 'none';
+  const tcLen = Array.isArray(snap.toolCalls) ? snap.toolCalls.length : 0;
+  const lastTc = tcLen > 0 ? snap.toolCalls![tcLen - 1] : null;
+  const textLen = typeof snap.text === 'string' ? snap.text.length : 0;
+  const interLen = Array.isArray(snap.interactions) ? snap.interactions.length : 0;
+  return `${snap.phase ?? ''}|${tcLen}|${lastTc?.name ?? ''}:${lastTc?.status ?? ''}|${textLen}|${interLen}`;
+}
+
+export function formatDispatchCheckPrompt(checks: PendingDispatchCheck[]): string {
+  const blocks: string[] = [];
+  for (const c of checks) {
+    const displayModel = formatDispatchModelLabel(c.model);
+    const attrs = [
+      `target="${escapeXmlAttr(c.target)}"`,
+      `agent="${escapeXmlAttr(c.agent)}"`,
+      ...(displayModel ? [`model="${escapeXmlAttr(displayModel)}"`] : []),
+      `workerSessionKey="${escapeXmlAttr(c.workerSessionKey)}"`,
+      `reason="${escapeXmlAttr(c.reason)}"`,
+      `elapsedMs="${Math.max(0, Math.round(c.elapsedMs))}"`,
+      `correctionRounds="${c.correctionRounds}"`,
+      `maxCorrectionRounds="${c.maxCorrectionRounds}"`,
+    ].join(' ');
+    const lines: string[] = [`<dispatch-check ${attrs}>`];
+    lines.push(`Trigger: ${c.detail}`);
+    lines.push(`Phase: ${c.phase}`);
+    if (c.pendingInteraction) {
+      lines.push(`Pending interaction: ${c.pendingInteraction}`);
+    }
+    if (c.activeTool) {
+      lines.push(
+        `Active tool: ${c.activeTool.name}${c.activeTool.summary ? ` (${c.activeTool.summary})` : ''} [${c.activeTool.status}]`,
+      );
+    }
+    if (c.recentTools.length > 0) {
+      const toolStr = c.recentTools
+        .map((t) => `${t.name}${t.summary ? `:${t.summary}` : ''}[${t.status}]`)
+        .join(', ');
+      lines.push(`Recent tools: ${toolStr}`);
+    }
+    if (c.changedFiles.length > 0) {
+      const fileList = c.changedFiles
+        .map((f) => {
+          const stats: string[] = [];
+          if (typeof f.added === 'number' || typeof f.removed === 'number') {
+            stats.push(`+${f.added ?? 0}/-${f.removed ?? 0}`);
+          }
+          if (f.binary) stats.push('binary');
+          return stats.length > 0 ? `${f.path} (${stats.join(', ')})` : f.path;
+        })
+        .join(', ');
+      lines.push(`Changed files: ${fileList}`);
+    }
+    if (c.textPreview) {
+      lines.push(`Latest output: ${c.textPreview}`);
+    }
+    lines.push(
+      'Action: Verify if the worker is progressing correctly. If wrong, stuck, or drifting, call `steer_dispatched_worker` to correct it (or `stop_dispatched_worker` to abort). Otherwise briefly acknowledge and wait.',
+    );
+    lines.push('</dispatch-check>');
+    blocks.push(lines.join('\n'));
+  }
+  return blocks.join('\n\n');
+}
+
 function extractFailureText(
   snap: DispatchTurnSnapshotLike | null,
   failure: unknown,
@@ -1495,6 +1702,22 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
   // Scheduled delivery / backoff retry timers per parentSessionKey.
   const parentDeliveryTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const parentRetryCounts = new Map<string, number>();
+  // Tracks brain-initiated correction rounds per workerSessionKey (bounded by maxCorrectionRounds).
+  const workerCorrectionRounds = new Map<string, number>();
+  // Zero-token supervision watchdog timer (active ONLY while inflightDispatches.size > 0).
+  let watchdogTimer: ReturnType<typeof setInterval> | null = null;
+  const watchdogTickMs =
+    typeof options.watchdogTickMs === 'number' && Number.isFinite(options.watchdogTickMs) && options.watchdogTickMs > 0
+      ? Math.max(10, Math.floor(options.watchdogTickMs))
+      : DEFAULT_WATCHDOG_TICK_MS;
+  const stallThresholdMs =
+    typeof options.stallThresholdMs === 'number' && Number.isFinite(options.stallThresholdMs) && options.stallThresholdMs > 0
+      ? Math.max(20, Math.floor(options.stallThresholdMs))
+      : DEFAULT_STALL_THRESHOLD_MS;
+  const checkCooldownMs =
+    typeof options.checkCooldownMs === 'number' && Number.isFinite(options.checkCooldownMs) && options.checkCooldownMs >= 0
+      ? Math.floor(options.checkCooldownMs)
+      : DEFAULT_CHECK_COOLDOWN_MS;
   let unsubTurnSettled: (() => void) | null = null;
 
   function slotIndexKey(parentSessionKey: string, slotKey: string): string {
@@ -1529,6 +1752,7 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
 
   function evictWorkerFromActiveList(workerKey: string): void {
     const existing = workerByKey.get(workerKey);
+    workerCorrectionRounds.delete(workerKey);
     if (existing) {
       rememberKnownWorkerKey(existing.workerSessionKey);
       rememberRetiredMeta(existing);
@@ -1938,6 +2162,353 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     return out.sort((a, b) => b.lastUsedAt - a.lastUsedAt);
   }
 
+  function buildWorkerLiveProgress(
+    binding: DispatchWorkerBinding,
+    inflight: InflightDispatch | null,
+    now = Date.now(),
+  ): DispatchWorkerLiveProgress {
+    const liveSnap = host?.snapshotFor?.(binding.workerSessionKey)?.snapshot ?? null;
+    const settledSnap = host?.lastSettledByKey?.get(binding.workerSessionKey) ?? null;
+    const snap = inflight ? (liveSnap ?? settledSnap) : (liveSnap ?? settledSnap);
+    const { activeTool, recentTools, toolCallCount } = summarizeLiveTools(snap?.toolCalls);
+    const changedFiles = extractChangedFilesFromToolCalls(snap?.toolCalls, snap?.subAgents);
+    const firstInter =
+      Array.isArray(snap?.interactions) && snap.interactions.length > 0 ? snap.interactions[0] : null;
+    const pendingInteraction = firstInter
+      ? String(firstInter.title || firstInter.kind || 'Waiting for approval').trim()
+      : null;
+    const isRunning = Boolean(inflight && !inflight.settled && !inflight.cancelled) || binding.status === 'running';
+    const startedAt = inflight ? inflight.startedAt : binding.lastUsedAt || binding.createdAt;
+    const elapsedMs = isRunning && startedAt > 0 ? Math.max(0, now - startedAt) : 0;
+    const phase =
+      typeof snap?.phase === 'string' && snap.phase.trim()
+        ? snap.phase.trim()
+        : isRunning
+          ? 'running'
+          : binding.status;
+
+    return {
+      workerSessionKey: binding.workerSessionKey,
+      parentSessionKey: binding.parentSessionKey,
+      targetId: binding.targetId,
+      targetAlias: binding.targetAlias,
+      workerAgent: binding.workerAgent,
+      workerModel: binding.workerModel,
+      inheritedTier: binding.inheritedTier,
+      status: isRunning ? 'running' : binding.status,
+      phase,
+      turns: binding.turns,
+      correctionRounds: workerCorrectionRounds.get(binding.workerSessionKey) ?? 0,
+      startedAt,
+      elapsedMs,
+      lastActivityAt: inflight ? inflight.lastActivityAt : binding.lastUsedAt,
+      activeTool,
+      recentTools,
+      toolCallCount,
+      changedFilesCount: changedFiles.length,
+      changedFiles,
+      textPreview: extractTextPreview(snap?.text),
+      pendingInteraction,
+      alert: inflight?.lastAlert ?? null,
+      alertDetail: inflight?.lastAlertDetail ?? null,
+      error: snap?.error ? String(snap.error).trim() : null,
+    };
+  }
+
+  function getLiveProgress(parentSessionKey?: string): DispatchProgressResponse {
+    const filterKey =
+      typeof parentSessionKey === 'string' && parentSessionKey.trim()
+        ? parentSessionKey.trim()
+        : null;
+    const now = Date.now();
+    const seen = new Set<string>();
+    const workers: DispatchWorkerLiveProgress[] = [];
+
+    for (const inflight of inflightDispatches.values()) {
+      if (inflight.settled || inflight.cancelled) continue;
+      if (filterKey && inflight.parentSessionKey !== filterKey) continue;
+      seen.add(inflight.workerSessionKey);
+      workers.push(buildWorkerLiveProgress(inflight.binding, inflight, now));
+    }
+
+    for (const binding of listWorkers(filterKey ?? undefined)) {
+      if (seen.has(binding.workerSessionKey)) continue;
+      seen.add(binding.workerSessionKey);
+      workers.push(buildWorkerLiveProgress(binding, null, now));
+    }
+
+    // Running workers first (newest started first), then idle/error by lastUsedAt desc.
+    workers.sort((a, b) => {
+      const ar = a.status === 'running' ? 1 : 0;
+      const br = b.status === 'running' ? 1 : 0;
+      if (ar !== br) return br - ar;
+      return (b.lastActivityAt || b.startedAt) - (a.lastActivityAt || a.startedAt);
+    });
+
+    const runningCount = workers.filter((w) => w.status === 'running').length;
+    return {
+      ok: true,
+      parentSessionKey: filterKey,
+      runningCount,
+      workers,
+      updatedAt: now,
+    };
+  }
+
+  function stopWatchdogIfIdle(): void {
+    if (inflightDispatches.size === 0 && watchdogTimer) {
+      clearInterval(watchdogTimer);
+      watchdogTimer = null;
+    }
+  }
+
+  async function deliverChecksToParent(
+    parentSessionKey: string,
+    checks: PendingDispatchCheck[],
+  ): Promise<void> {
+    if (disposed || checks.length === 0) return;
+    if (typeof host?.prompt !== 'function') return;
+    if (deliveringParents.has(parentSessionKey)) return;
+    if (isParentBusy(parentSessionKey)) return;
+    // Never preempt settled worker results waiting for delivery.
+    if (pendingReportsByParent.has(parentSessionKey)) return;
+
+    deliveringParents.add(parentSessionKey);
+    try {
+      const promptText = formatDispatchCheckPrompt(checks);
+      const clientRef = `dispatch-check:${crypto.randomUUID()}`;
+      const receipt = await host.prompt({
+        origin: 'agent',
+        clientRef,
+        prompt: promptText,
+        sessionKey: parentSessionKey,
+        noQueue: true,
+      });
+
+      if (!receipt || receipt.busy) return;
+
+      const actualParentKey =
+        typeof receipt.sessionKey === 'string' && receipt.sessionKey.trim()
+          ? receipt.sessionKey.trim()
+          : parentSessionKey;
+      const receiptTaskId =
+        typeof receipt.taskId === 'string' && receipt.taskId ? receipt.taskId : null;
+      if (receiptTaskId) {
+        const firstCheck = checks[0];
+        const msgId = `dc-${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
+        const originPayload = {
+          kind: 'session',
+          fromKey: firstCheck.workerSessionKey,
+          fromTitle: firstCheck.target,
+          msgId,
+          initiator: 'agent',
+          authorRole: 'agent',
+        };
+        try {
+          if (typeof host.noteTurnOrigin === 'function') {
+            host.noteTurnOrigin(actualParentKey, receiptTaskId, originPayload);
+          } else if (typeof host.noteOrigin === 'function') {
+            host.noteOrigin(actualParentKey, receiptTaskId, originPayload);
+          }
+        } catch {
+          // ignore
+        }
+      }
+    } catch (err) {
+      log(
+        `failed to deliver dispatch check to parent ${parentSessionKey}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    } finally {
+      deliveringParents.delete(parentSessionKey);
+    }
+  }
+
+  function runWatchdogTick(): void {
+    if (disposed || inflightDispatches.size === 0) {
+      stopWatchdogIfIdle();
+      return;
+    }
+
+    const now = Date.now();
+    const checksByParent = new Map<string, PendingDispatchCheck[]>();
+
+    for (const entry of inflightDispatches.values()) {
+      if (entry.settled || entry.cancelled) continue;
+      const snap = host?.snapshotFor?.(entry.workerSessionKey)?.snapshot ?? null;
+      const fp = computeSnapshotFingerprint(snap);
+      if (fp !== entry.lastProgressFingerprint) {
+        entry.lastProgressFingerprint = fp;
+        entry.lastActivityAt = now;
+      }
+
+      const cliCfg = getCliConfig(entry.binding.parentAgent);
+      const mode: DispatchSupervisionMode = sanitizeSupervisionMode(cliCfg.supervisionMode);
+      if (mode === 'off') {
+        entry.lastAlert = null;
+        entry.lastAlertDetail = null;
+        continue;
+      }
+
+      const checkIntervalMs = sanitizeCheckIntervalSec(cliCfg.checkIntervalSec) * 1000;
+      const maxCorrectionRounds = sanitizeMaxCorrectionRounds(cliCfg.maxCorrectionRounds);
+      const firstInter =
+        Array.isArray(snap?.interactions) && snap.interactions.length > 0 ? snap.interactions[0] : null;
+      const consecutiveErrors = detectConsecutiveToolErrors(snap?.toolCalls);
+      const idleMs = Math.max(0, now - entry.lastActivityAt);
+      const sinceLastCheck = entry.lastCheckSentAt > 0 ? now - entry.lastCheckSentAt : now - entry.startedAt;
+
+      let reason: DispatchWatchdogAlert | null = null;
+      let detail = '';
+
+      if (firstInter) {
+        reason = 'blocked_interaction';
+        detail = `Worker is waiting for approval/interaction: ${String(firstInter.title || firstInter.kind || 'approval required')}`;
+      } else if (consecutiveErrors >= CONSECUTIVE_TOOL_ERROR_THRESHOLD) {
+        reason = 'error_loop';
+        detail = `Worker hit ${consecutiveErrors} consecutive failed tool calls.`;
+      } else if (idleMs >= stallThresholdMs) {
+        reason = 'stalled';
+        detail = `No worker activity for ${Math.round(idleMs / 1000)}s.`;
+      } else if (mode === 'milestone' && sinceLastCheck >= checkIntervalMs) {
+        reason = 'milestone';
+        detail = `Periodic supervision check-in (${Math.round((now - entry.startedAt) / 1000)}s elapsed).`;
+      }
+
+      entry.lastAlert = reason;
+      entry.lastAlertDetail = reason ? detail : null;
+
+      if (!reason) continue;
+
+      // Respect cooldown for anomaly checks; milestone already checked against checkIntervalMs.
+      if (
+        reason !== 'milestone' &&
+        entry.lastCheckSentAt > 0 &&
+        now - entry.lastCheckSentAt < checkCooldownMs
+      ) {
+        continue;
+      }
+
+      // Skip firing if parent is currently busy (next tick will re-evaluate fresh state).
+      if (isParentBusy(entry.parentSessionKey) || deliveringParents.has(entry.parentSessionKey)) {
+        continue;
+      }
+
+      entry.lastCheckSentAt = now;
+      const { activeTool, recentTools } = summarizeLiveTools(snap?.toolCalls);
+      const changedFiles = extractChangedFilesFromToolCalls(snap?.toolCalls, snap?.subAgents);
+      const check: PendingDispatchCheck = {
+        workerSessionKey: entry.workerSessionKey,
+        target: entry.target.alias,
+        agent: entry.target.agent,
+        model: entry.target.model,
+        reason,
+        detail,
+        elapsedMs: Math.max(0, now - entry.startedAt),
+        correctionRounds: workerCorrectionRounds.get(entry.workerSessionKey) ?? 0,
+        maxCorrectionRounds,
+        phase: typeof snap?.phase === 'string' && snap.phase.trim() ? snap.phase.trim() : 'running',
+        activeTool,
+        recentTools,
+        changedFiles,
+        pendingInteraction: firstInter
+          ? String(firstInter.title || firstInter.kind || 'approval required').trim()
+          : null,
+        textPreview: extractTextPreview(snap?.text),
+      };
+
+      const list = checksByParent.get(entry.parentSessionKey) ?? [];
+      list.push(check);
+      checksByParent.set(entry.parentSessionKey, list);
+    }
+
+    for (const [pKey, checks] of checksByParent) {
+      void deliverChecksToParent(pKey, checks);
+    }
+  }
+
+  function ensureWatchdogRunning(): void {
+    if (disposed || watchdogTimer || inflightDispatches.size === 0) return;
+    watchdogTimer = setInterval(() => {
+      runWatchdogTick();
+    }, watchdogTickMs);
+    watchdogTimer.unref?.();
+  }
+
+  async function stopWorker(body: unknown): Promise<DispatchStopWorkerResponse> {
+    const raw = (body && typeof body === 'object' && !Array.isArray(body) ? body : {}) as Record<
+      string,
+      unknown
+    >;
+    const workerSessionKey =
+      typeof raw.workerSessionKey === 'string' && raw.workerSessionKey.trim()
+        ? raw.workerSessionKey.trim()
+        : null;
+    const parentSessionKey =
+      typeof raw.parentSessionKey === 'string' && raw.parentSessionKey.trim()
+        ? raw.parentSessionKey.trim()
+        : null;
+    const targetId =
+      typeof raw.targetId === 'string' && raw.targetId.trim() ? raw.targetId.trim() : null;
+
+    if (!workerSessionKey && !parentSessionKey && !targetId) {
+      throw new AgentDispatchHttpError(
+        400,
+        'Provide workerSessionKey, parentSessionKey, or targetId to stop',
+      );
+    }
+
+    let stopped = 0;
+    const affectedParents = new Set<string>();
+    for (const [wKey, inflight] of [...inflightDispatches.entries()]) {
+      if (workerSessionKey && wKey !== workerSessionKey) continue;
+      if (parentSessionKey && inflight.parentSessionKey !== parentSessionKey) continue;
+      if (
+        targetId &&
+        inflight.target.id !== targetId &&
+        inflight.target.alias.toLowerCase() !== targetId.toLowerCase() &&
+        inflight.target.agent.toLowerCase() !== targetId.toLowerCase()
+      ) {
+        continue;
+      }
+      inflight.cancelled = true;
+      inflight.settled = true;
+      inflightDispatches.delete(wKey);
+      affectedParents.add(inflight.parentSessionKey);
+      stopped += 1;
+      try {
+        host?.stopSession?.(wKey);
+      } catch {
+        // ignore
+      }
+      // Keep reusable slot intact so worker context/history is preserved for inspection or follow-up.
+      inflight.binding.status = 'idle';
+      inflight.binding.lastUsedAt = Date.now();
+    }
+
+    if (stopped > 0) {
+      persistWorkersToDisk();
+      stopWatchdogIfIdle();
+    }
+
+    for (const pKey of affectedParents) {
+      const remainingQueue = pendingReportsByParent.get(pKey);
+      if (
+        remainingQueue &&
+        remainingQueue.length > 0 &&
+        countRunningWorkersForParent(pKey) === 0 &&
+        (pendingLaunchCountByParent.get(pKey) ?? 0) === 0
+      ) {
+        scheduleParentDelivery(pKey, PARENT_DELIVERY_SETTLE_DELAY_MS);
+      }
+    }
+
+    return {
+      ok: true,
+      stopped,
+      workers: getLiveProgress(parentSessionKey ?? undefined).workers,
+    };
+  }
+
   async function getState(): Promise<DispatchStateResponse> {
     const config = loadConfig();
     const agents = await detectInstalledRunnableAgents();
@@ -2269,6 +2840,7 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     if (toRemove.length > 0) {
       persistWorkersToDisk();
     }
+    stopWatchdogIfIdle();
 
     // Wait-All deadlock prevention: if resetting a running worker leaves a parent with
     // buffered sibling reports and 0 remaining running/launching workers, wake immediately!
@@ -2367,6 +2939,7 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     if (workersMutated) {
       persistWorkersToDisk();
     }
+    stopWatchdogIfIdle();
 
     // Deadlock prevention: if a deleted child worker was the last running sibling blocking
     // buffered reports for a surviving parent, wake the parent immediately!
@@ -2602,6 +3175,73 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
         },
       },
       {
+        name: INSPECT_WORKER_TOOL_NAME,
+        description:
+          'Inspect live progress of running or cached dispatched worker(s) in this chat (phase, active/recent tools, changed files, latest output, watchdog alerts).',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            target: {
+              type: 'string',
+              description: 'Optional target alias, id, or agent name to filter; omit to inspect all workers.',
+            },
+            workerSessionKey: {
+              type: 'string',
+              description: 'Optional exact workerSessionKey to inspect.',
+            },
+          },
+        },
+      },
+      {
+        name: STEER_WORKER_TOOL_NAME,
+        description:
+          'Correct or redirect a dispatched worker immediately. Stops its current turn if running (default) and sends a corrective instruction on the same reused worker session.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            target: {
+              type: 'string',
+              description: 'Target alias, id, or agent name (optional when only one worker exists).',
+            },
+            workerSessionKey: {
+              type: 'string',
+              description: 'Exact workerSessionKey to steer (preferred when multiple workers exist).',
+            },
+            instruction: {
+              type: 'string',
+              description: 'Concrete correction or redirection instruction explaining what was wrong and what to do instead.',
+            },
+            stopFirst: {
+              type: 'boolean',
+              description: 'Stop the worker current turn before sending the correction (default: true).',
+            },
+          },
+          required: ['instruction'],
+        },
+      },
+      {
+        name: STOP_WORKER_TOOL_NAME,
+        description:
+          'Abort a running dispatched worker turn without deleting its session history.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            target: {
+              type: 'string',
+              description: 'Optional target alias, id, or agent name; omit to stop all running workers.',
+            },
+            workerSessionKey: {
+              type: 'string',
+              description: 'Optional exact workerSessionKey to stop.',
+            },
+            reason: {
+              type: 'string',
+              description: 'Optional brief reason for stopping the worker.',
+            },
+          },
+        },
+      },
+      {
         name: RESET_WORKER_TOOL_NAME,
         description:
           'Reset the cached worker session for a dispatch target (or all targets in this conversation) so the next dispatch starts fresh.',
@@ -2619,7 +3259,13 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
   }
 
   function handlesTool(toolName: string | null | undefined): boolean {
-    return toolName === DISPATCH_TOOL_NAME || toolName === RESET_WORKER_TOOL_NAME;
+    return (
+      toolName === DISPATCH_TOOL_NAME ||
+      toolName === INSPECT_WORKER_TOOL_NAME ||
+      toolName === STEER_WORKER_TOOL_NAME ||
+      toolName === STOP_WORKER_TOOL_NAME ||
+      toolName === RESET_WORKER_TOOL_NAME
+    );
   }
 
   function isLongTool(_toolName: string | null | undefined): boolean {
@@ -2935,6 +3581,7 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     if (inflightDispatches.get(entry.workerSessionKey) === entry) {
       inflightDispatches.delete(entry.workerSessionKey);
     }
+    stopWatchdogIfIdle();
 
     const finalSnap = await resolveFinalSnap(entry.workerSessionKey, entry.taskId);
     if (entry.cancelled || disposed) return;
@@ -3235,6 +3882,7 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
       }
 
       // Register inflight BEFORE awaiting any async metadata hooks so fast turns never miss settlement.
+      const initialSnap = host?.snapshotFor?.(actualWorkerKey)?.snapshot ?? null;
       const inflightEntry: InflightDispatch = {
         workerSessionKey: actualWorkerKey,
         taskId,
@@ -3245,9 +3893,15 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
         idxKey,
         reused: canReuse,
         startedAt,
+        lastActivityAt: startedAt,
+        lastProgressFingerprint: computeSnapshotFingerprint(initialSnap),
+        lastCheckSentAt: 0,
+        lastAlert: null,
+        lastAlertDetail: null,
         settled: false,
       };
       inflightDispatches.set(actualWorkerKey, inflightEntry);
+      ensureWatchdogRunning();
 
       const msgId = `dp-${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
       const fromTitle = host.titleOverrides?.get(parentSessionKey) || parentSessionKey;
@@ -3339,6 +3993,285 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     }
   }
 
+  function resolveWorkerBindingForParent(
+    parentSessionKey: string,
+    requestedWorkerKey?: string,
+    requestedTarget?: string,
+  ): DispatchWorkerBinding | null {
+    if (requestedWorkerKey) {
+      const direct = workerByKey.get(requestedWorkerKey);
+      if (direct && direct.parentSessionKey === parentSessionKey) return direct;
+      const inflight = inflightDispatches.get(requestedWorkerKey);
+      if (inflight && inflight.parentSessionKey === parentSessionKey) return inflight.binding;
+      return null;
+    }
+
+    const candidates: DispatchWorkerBinding[] = [];
+    const seen = new Set<string>();
+    for (const inflight of inflightDispatches.values()) {
+      if (inflight.settled || inflight.cancelled) continue;
+      if (inflight.parentSessionKey !== parentSessionKey) continue;
+      seen.add(inflight.workerSessionKey);
+      candidates.push(inflight.binding);
+    }
+    for (const b of listWorkers(parentSessionKey)) {
+      if (!seen.has(b.workerSessionKey)) {
+        seen.add(b.workerSessionKey);
+        candidates.push(b);
+      }
+    }
+    if (candidates.length === 0) return null;
+    if (!requestedTarget) return candidates[0];
+    const low = requestedTarget.toLowerCase();
+    return (
+      candidates.find((b) => b.targetId === requestedTarget || b.targetAlias.toLowerCase() === low) ||
+      candidates.find((b) => b.workerAgent.toLowerCase() === low) ||
+      null
+    );
+  }
+
+  async function executeSteerWorker(
+    rawArgs: Record<string, unknown>,
+    parentSessionKey: string,
+  ): Promise<{ ok: boolean; message: string }> {
+    const active = getActiveTargetsForBrain(parentSessionKey);
+    if (!active) {
+      return {
+        ok: false,
+        message: 'Agent dispatch is disabled or has no enabled targets for this CLI.',
+      };
+    }
+    if (typeof host?.prompt !== 'function') {
+      return { ok: false, message: 'Host prompt runner is unavailable.' };
+    }
+
+    const instruction = typeof rawArgs.instruction === 'string' ? rawArgs.instruction.trim() : '';
+    if (!instruction) {
+      return { ok: false, message: 'steer_dispatched_worker requires a non-empty `instruction` string.' };
+    }
+
+    const requestedWorkerKey =
+      typeof rawArgs.workerSessionKey === 'string' && rawArgs.workerSessionKey.trim()
+        ? rawArgs.workerSessionKey.trim()
+        : undefined;
+    const requestedTarget =
+      typeof rawArgs.target === 'string' && rawArgs.target.trim() ? rawArgs.target.trim() : undefined;
+    const stopFirst = rawArgs.stopFirst !== false;
+
+    const binding = resolveWorkerBindingForParent(parentSessionKey, requestedWorkerKey, requestedTarget);
+    if (!binding) {
+      return {
+        ok: false,
+        message: JSON.stringify({
+          status: 'not_found',
+          message: 'No matching dispatched worker session found for this chat.',
+        }),
+      };
+    }
+
+    const maxCorrectionRounds = sanitizeMaxCorrectionRounds(active.cliCfg.maxCorrectionRounds);
+    const currentRounds = workerCorrectionRounds.get(binding.workerSessionKey) ?? 0;
+    if (currentRounds >= maxCorrectionRounds) {
+      return {
+        ok: false,
+        message: JSON.stringify({
+          status: 'max_corrections_reached',
+          workerSessionKey: binding.workerSessionKey,
+          target: binding.targetAlias,
+          correctionRounds: currentRounds,
+          maxCorrectionRounds,
+          message: `Reached max correction rounds (${maxCorrectionRounds}) for worker "${binding.targetAlias}". Escalate to the user or reset the worker.`,
+        }),
+      };
+    }
+
+    const target =
+      active.activeTargets.find((t) => t.id === binding.targetId) ??
+      active.activeTargets.find((t) => t.agent === binding.workerAgent) ?? {
+        id: binding.targetId,
+        alias: binding.targetAlias,
+        agent: binding.workerAgent,
+        model: binding.workerModel,
+        effort: null,
+        roleNote: '',
+        enabled: true,
+      };
+
+    const existingInflight = inflightDispatches.get(binding.workerSessionKey);
+    if (existingInflight && !existingInflight.settled && !existingInflight.cancelled) {
+      if (!stopFirst) {
+        return {
+          ok: false,
+          message: JSON.stringify({
+            status: 'busy',
+            workerSessionKey: binding.workerSessionKey,
+            target: binding.targetAlias,
+            message: 'Worker is currently running and stopFirst is false.',
+          }),
+        };
+      }
+      existingInflight.cancelled = true;
+      existingInflight.settled = true;
+      inflightDispatches.delete(binding.workerSessionKey);
+      try {
+        host.stopSession?.(binding.workerSessionKey);
+      } catch {
+        // ignore
+      }
+      binding.status = 'idle';
+      await new Promise((r) => setTimeout(r, STEER_STOP_SETTLE_DELAY_MS));
+    }
+
+    const nextRound = currentRounds + 1;
+    workerCorrectionRounds.set(binding.workerSessionKey, nextRound);
+
+    const inheritedTier = computeLiveBrainTier(parentSessionKey, target.permissionCap);
+    const policy = mapTierToDriverPolicy(target.agent, inheritedTier);
+    const idxKey = slotIndexKey(parentSessionKey, binding.slotKey);
+
+    binding.inheritedTier = inheritedTier;
+    binding.status = 'running';
+    binding.lastUsedAt = Date.now();
+    workerByKey.set(binding.workerSessionKey, binding);
+    persistWorkersToDisk();
+
+    incPendingLaunch(parentSessionKey);
+    try {
+      const workdir = await resolveWorkdirForParent(parentSessionKey);
+      const promptSections: string[] = [];
+      if (policy.promptConstraint) {
+        promptSections.push(policy.promptConstraint);
+      }
+      promptSections.push(
+        `[Supervisor Correction #${nextRound}/${maxCorrectionRounds}]\nThe coordinator reviewed your progress and found an issue to correct immediately:\n\n${instruction}`,
+      );
+      const fullPrompt = promptSections.join('\n\n');
+      const startedAt = Date.now();
+      const promptReq: Record<string, unknown> = {
+        origin: 'agent',
+        clientRef: `dispatch-steer:${target.id}:${crypto.randomUUID()}`,
+        prompt: fullPrompt,
+        agent: target.agent,
+        sessionKey: binding.workerSessionKey,
+        workdir,
+        noQueue: true,
+      };
+      if (target.model) promptReq.model = target.model;
+      if (target.effort) promptReq.effort = target.effort;
+      if (target.agent === 'vibe' && policy.mode) {
+        promptReq.agentMode = policy.mode;
+      }
+
+      const receipt = await host.prompt(promptReq);
+      if (!receipt || receipt.busy) {
+        binding.status = 'idle';
+        workerCorrectionRounds.set(binding.workerSessionKey, currentRounds);
+        persistWorkersToDisk();
+        return {
+          ok: false,
+          message: JSON.stringify({
+            status: 'busy',
+            workerSessionKey: binding.workerSessionKey,
+            target: target.alias,
+            error: `Worker agent "${target.agent}" is busy.`,
+          }),
+        };
+      }
+
+      const taskId = typeof receipt.taskId === 'string' && receipt.taskId.trim() ? receipt.taskId.trim() : null;
+      if (!taskId) {
+        binding.status = 'error';
+        workerCorrectionRounds.set(binding.workerSessionKey, currentRounds);
+        persistWorkersToDisk();
+        return {
+          ok: false,
+          message: JSON.stringify({
+            status: 'error',
+            workerSessionKey: binding.workerSessionKey,
+            target: target.alias,
+            error: 'Host did not return a taskId for steered worker turn.',
+          }),
+        };
+      }
+
+      const initialSnap = host?.snapshotFor?.(binding.workerSessionKey)?.snapshot ?? null;
+      const inflightEntry: InflightDispatch = {
+        workerSessionKey: binding.workerSessionKey,
+        taskId,
+        parentSessionKey,
+        binding,
+        target,
+        keepReusableSlot: active.cliCfg.reuseSession,
+        idxKey,
+        reused: true,
+        startedAt,
+        lastActivityAt: startedAt,
+        lastProgressFingerprint: computeSnapshotFingerprint(initialSnap),
+        lastCheckSentAt: 0,
+        lastAlert: null,
+        lastAlertDetail: null,
+        settled: false,
+      };
+      inflightDispatches.set(binding.workerSessionKey, inflightEntry);
+      ensureWatchdogRunning();
+
+      const msgId = `ds-${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
+      const fromTitle = host.titleOverrides?.get(parentSessionKey) || parentSessionKey;
+      const originPayload = {
+        kind: 'session',
+        fromKey: parentSessionKey,
+        fromTitle,
+        msgId,
+        initiator: 'agent',
+        authorRole: 'agent',
+      };
+      try {
+        if (typeof host.noteTurnOrigin === 'function') {
+          host.noteTurnOrigin(binding.workerSessionKey, taskId, originPayload);
+        } else if (typeof host.noteOrigin === 'function') {
+          host.noteOrigin(binding.workerSessionKey, taskId, originPayload);
+        }
+      } catch {
+        // ignore
+      }
+
+      if (!inflightEntry.settled && !inflightEntry.cancelled) {
+        const alreadySnap = getSnapForTask(binding.workerSessionKey, taskId);
+        if (alreadySnap && (alreadySnap.phase === 'done' || alreadySnap.phase === 'idle')) {
+          void handleWorkerSettled(inflightEntry, null);
+        }
+      }
+
+      return {
+        ok: true,
+        message: JSON.stringify({
+          status: 'steered',
+          workerSessionKey: binding.workerSessionKey,
+          taskId,
+          target: target.alias,
+          agent: target.agent,
+          correctionRounds: nextRound,
+          maxCorrectionRounds,
+        }),
+      };
+    } catch (err) {
+      binding.status = 'error';
+      workerCorrectionRounds.set(binding.workerSessionKey, currentRounds);
+      persistWorkersToDisk();
+      return {
+        ok: false,
+        message: JSON.stringify({
+          status: 'error',
+          workerSessionKey: binding.workerSessionKey,
+          target: target.alias,
+          error: err instanceof Error ? err.message : String(err),
+        }),
+      };
+    } finally {
+      decPendingLaunch(parentSessionKey);
+    }
+  }
+
   async function callTool(
     toolName: string,
     args: unknown,
@@ -3367,6 +4300,62 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
       args && typeof args === 'object' && !Array.isArray(args)
         ? (args as Record<string, unknown>)
         : {};
+
+    if (toolName === INSPECT_WORKER_TOOL_NAME) {
+      const progress = getLiveProgress(cleanKey);
+      const reqKey =
+        typeof argObj.workerSessionKey === 'string' && argObj.workerSessionKey.trim()
+          ? argObj.workerSessionKey.trim()
+          : null;
+      const reqTarget =
+        typeof argObj.target === 'string' && argObj.target.trim() ? argObj.target.trim().toLowerCase() : null;
+      const filtered = progress.workers.filter((w) => {
+        if (reqKey && w.workerSessionKey !== reqKey) return false;
+        if (
+          reqTarget &&
+          w.targetId.toLowerCase() !== reqTarget &&
+          w.targetAlias.toLowerCase() !== reqTarget &&
+          w.workerAgent.toLowerCase() !== reqTarget
+        ) {
+          return false;
+        }
+        return true;
+      });
+      return {
+        ok: true,
+        message: JSON.stringify({
+          status: 'ok',
+          runningCount: filtered.filter((w) => w.status === 'running').length,
+          workers: filtered,
+        }),
+      };
+    }
+
+    if (toolName === STEER_WORKER_TOOL_NAME) {
+      return executeSteerWorker(argObj, cleanKey);
+    }
+
+    if (toolName === STOP_WORKER_TOOL_NAME) {
+      const reqKey =
+        typeof argObj.workerSessionKey === 'string' && argObj.workerSessionKey.trim()
+          ? argObj.workerSessionKey.trim()
+          : undefined;
+      const reqTarget =
+        typeof argObj.target === 'string' && argObj.target.trim() ? argObj.target.trim() : undefined;
+      const res = await stopWorker({
+        parentSessionKey: cleanKey,
+        ...(reqKey ? { workerSessionKey: reqKey } : {}),
+        ...(reqTarget ? { targetId: reqTarget } : {}),
+      });
+      return {
+        ok: true,
+        message: JSON.stringify({
+          status: 'stopped',
+          stopped: res.stopped,
+          runningCount: res.workers.filter((w) => w.status === 'running').length,
+        }),
+      };
+    }
 
     if (toolName === RESET_WORKER_TOOL_NAME) {
       const target = typeof argObj.target === 'string' && argObj.target.trim() ? argObj.target.trim() : undefined;
@@ -3450,6 +4439,11 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
       clearTimeout(timer);
     }
     parentDeliveryTimers.clear();
+    if (watchdogTimer) {
+      clearInterval(watchdogTimer);
+      watchdogTimer = null;
+    }
+    workerCorrectionRounds.clear();
     parentRetryCounts.clear();
     pendingLaunchCountByParent.clear();
     pendingReportsByParent.clear();
@@ -3473,7 +4467,10 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     saveConfig,
     getModelsCatalog,
     listWorkers,
+    getLiveProgress,
+    stopWorker,
     resetWorker,
+    runWatchdogTick,
     onSessionDeleted,
     isDelegatedWorker,
     getPermissionTier: getPermissionTierForWorker,
@@ -3561,6 +4558,18 @@ export function mountAgentDispatch(ctx: AgentDispatchMountContext): {
   app.post(
     '/api/agent-dispatch/reset-worker',
     wrap(async (c) => service.resetWorker(await readJsonBody(c))),
+  );
+
+  // 6. GET /api/agent-dispatch/progress?parentSessionKey=<optional>
+  app.get(
+    '/api/agent-dispatch/progress',
+    wrap((c): DispatchProgressResponse => service.getLiveProgress(c.req.query('parentSessionKey'))),
+  );
+
+  // 7. POST /api/agent-dispatch/stop-worker
+  app.post(
+    '/api/agent-dispatch/stop-worker',
+    wrap(async (c): Promise<DispatchStopWorkerResponse> => service.stopWorker(await readJsonBody(c))),
   );
 
   return {

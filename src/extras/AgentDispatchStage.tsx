@@ -11,6 +11,9 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  DEFAULT_MAX_CORRECTION_ROUNDS,
+  DEFAULT_SUPERVISION_CHECK_INTERVAL_SEC,
+  DEFAULT_SUPERVISION_MODE,
   MAX_DISPATCH_CUSTOM_PROMPT_CHARS,
   createDefaultCliDispatchConfig,
   formatDispatchModelLabel,
@@ -18,6 +21,7 @@ import {
   type DispatchAgentOption,
   type DispatchCatalogResponse,
   type DispatchStateResponse,
+  type DispatchSupervisionMode,
   type DispatchTargetConfig,
   type DispatchWorkerBinding,
   type PermissionTier,
@@ -64,6 +68,13 @@ interface StageCopy {
   masterSwitchTitle: string;
   reuseTitle: string;
   reuseSub: string;
+  supervisionTitle: string;
+  supervisionSub: string;
+  supervisionModeOff: string;
+  supervisionModeWatchdog: string;
+  supervisionModeMilestone: string;
+  checkIntervalLabel: string;
+  maxCorrectionsLabel: string;
   customPromptTitle: string;
   customPromptPlaceholder: string;
   customPromptResetBtn: string;
@@ -137,6 +148,13 @@ const STAGE_COPY: Record<ExtrasLocale, StageCopy> = {
     masterSwitchTitle: '启用协同调度',
     reuseTitle: '同会话复用执行器',
     reuseSub: '同一对话内复用执行器上下文与缓存',
+    supervisionTitle: '主智能体监督纠偏',
+    supervisionSub: '自动监测执行器停滞/连续报错，并定期唤醒主智能体核查与及时纠偏',
+    supervisionModeOff: '关闭',
+    supervisionModeWatchdog: '仅异常巡检',
+    supervisionModeMilestone: '异常 + 定时巡检',
+    checkIntervalLabel: '巡检间隔（秒）',
+    maxCorrectionsLabel: '最大纠偏轮次',
     customPromptTitle: '自定义派遣提示词（可选）',
     customPromptPlaceholder: '留空使用默认策略，例如：前端样式优先交给 Vibe，验收由主模型完成',
     customPromptResetBtn: '恢复默认',
@@ -206,6 +224,13 @@ const STAGE_COPY: Record<ExtrasLocale, StageCopy> = {
     masterSwitchTitle: 'Enable Agent Dispatch',
     reuseTitle: 'Reuse Worker Session in Chat',
     reuseSub: 'Reuse worker context & cache in the same chat',
+    supervisionTitle: 'Coordinator Supervision & Steer',
+    supervisionSub: 'Watch for stalls/error loops and wake the coordinator to verify & correct workers',
+    supervisionModeOff: 'Off',
+    supervisionModeWatchdog: 'Watchdog Only',
+    supervisionModeMilestone: 'Watchdog + Periodic Check-in',
+    checkIntervalLabel: 'Check-in (sec)',
+    maxCorrectionsLabel: 'Max Steer Rounds',
     customPromptTitle: 'Custom Dispatch Prompt (optional)',
     customPromptPlaceholder: 'Optional rules, e.g. "Send UI edits to Vibe; keep final review in the brain."',
     customPromptResetBtn: 'Reset to Default',
@@ -275,6 +300,13 @@ const STAGE_COPY: Record<ExtrasLocale, StageCopy> = {
     masterSwitchTitle: 'エージェント連携を有効化',
     reuseTitle: '同一会話でセッション再利用',
     reuseSub: '同一会話で実行先コンテキストを再利用',
+    supervisionTitle: 'メイン監督と自動修正',
+    supervisionSub: '停滞や連続エラーを検知し、メインが定期的に確認・軌道修正を行います',
+    supervisionModeOff: 'オフ',
+    supervisionModeWatchdog: '異常検知のみ',
+    supervisionModeMilestone: '異常検知 + 定期確認',
+    checkIntervalLabel: '確認間隔（秒）',
+    maxCorrectionsLabel: '最大修正回数',
     customPromptTitle: 'カスタム派遣プロンプト（任意）',
     customPromptPlaceholder: '空欄で既定動作。例：「UI修正はVibeへ、最終確認はメインで実施」',
     customPromptResetBtn: '既定に戻す',
@@ -1018,6 +1050,70 @@ export function AgentDispatchStage({
                         >
                           <span className="kx-switch-thumb" />
                         </button>
+                      </div>
+                    </div>
+
+                    {/* Coordinator Supervision & Course Correction */}
+                    <div className="kx-row ad-sup-row">
+                      <div className="kx-row-copy">
+                        <div className="kx-row-title">{copy.supervisionTitle}</div>
+                        <div className="kx-row-sub">{copy.supervisionSub}</div>
+                      </div>
+                      <div className="kx-row-ctrl ad-sup-ctrls">
+                        <select
+                          className="kx-select ad-select ad-sup-select"
+                          aria-label={copy.supervisionTitle}
+                          data-dispatch-supervision-mode=""
+                          value={activeConfig.supervisionMode ?? DEFAULT_SUPERVISION_MODE}
+                          onChange={(ev) =>
+                            patchConfig(
+                              { supervisionMode: ev.target.value as DispatchSupervisionMode },
+                              true,
+                            )
+                          }
+                        >
+                          <option value="milestone">{copy.supervisionModeMilestone}</option>
+                          <option value="watchdog">{copy.supervisionModeWatchdog}</option>
+                          <option value="off">{copy.supervisionModeOff}</option>
+                        </select>
+                        {(activeConfig.supervisionMode ?? DEFAULT_SUPERVISION_MODE) === 'milestone' && (
+                          <label className="ad-sup-num" title={copy.checkIntervalLabel}>
+                            <span>{copy.checkIntervalLabel}</span>
+                            <input
+                              type="number"
+                              className="kx-input ad-sup-input"
+                              data-dispatch-check-interval=""
+                              min={30}
+                              max={600}
+                              step={15}
+                              value={activeConfig.checkIntervalSec ?? DEFAULT_SUPERVISION_CHECK_INTERVAL_SEC}
+                              onChange={(ev) => {
+                                const v = Number(ev.target.value);
+                                if (Number.isFinite(v)) patchConfig({ checkIntervalSec: v }, false);
+                              }}
+                              onBlur={flushPendingSave}
+                            />
+                          </label>
+                        )}
+                        {(activeConfig.supervisionMode ?? DEFAULT_SUPERVISION_MODE) !== 'off' && (
+                          <label className="ad-sup-num" title={copy.maxCorrectionsLabel}>
+                            <span>{copy.maxCorrectionsLabel}</span>
+                            <input
+                              type="number"
+                              className="kx-input ad-sup-input is-sm"
+                              data-dispatch-max-corrections=""
+                              min={0}
+                              max={5}
+                              step={1}
+                              value={activeConfig.maxCorrectionRounds ?? DEFAULT_MAX_CORRECTION_ROUNDS}
+                              onChange={(ev) => {
+                                const v = Number(ev.target.value);
+                                if (Number.isFinite(v)) patchConfig({ maxCorrectionRounds: v }, false);
+                              }}
+                              onBlur={flushPendingSave}
+                            />
+                          </label>
+                        )}
                       </div>
                     </div>
 

@@ -4085,3 +4085,345 @@
     max-width: 150px;
   }
 }
+
+
+/* ============================================================================
+ * Agent Dispatch Live Progress Dock (Main Chat Dialog) & Check-in Cards
+ * ============================================================================ */
+
+.ad-live-dock {
+  margin: 0 0 8px 0;
+  border-radius: 10px;
+  border: 1px solid var(--edge-default);
+  background: color-mix(in oklab, var(--surface-2) 86%, var(--surface-1));
+  overflow: hidden;
+  font-size: 12px;
+  color: var(--th-fg-2);
+}
+
+.ad-live-dock.has-warn {
+  border-color: color-mix(in oklab, var(--th-warn) 55%, var(--edge-default));
+}
+
+.ad-live-hd {
+  display: flex;
+  align-items: center;
+}
+
+.ad-live-toggle {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  min-width: 0;
+  padding: 7px 11px;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ad-live-toggle:hover {
+  background: var(--layer-hover);
+}
+
+.ad-live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--th-ok);
+  flex-shrink: 0;
+  animation: kx-sub-dot-pulse 1.4s ease-in-out infinite;
+}
+
+.ad-live-dot.is-warn {
+  background: var(--th-warn);
+}
+
+.ad-live-ico {
+  display: inline-flex;
+  color: var(--th-fg-4);
+  flex-shrink: 0;
+}
+
+.ad-live-title {
+  font-weight: 600;
+  color: var(--th-fg-1);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.ad-live-summary {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--th-fg-4);
+  font-size: 11.5px;
+}
+
+.ad-live-meta {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.ad-live-chip {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface-3, var(--layer-hover));
+  color: var(--th-fg-3);
+  font-size: 11px;
+}
+
+.ad-live-chev {
+  color: var(--th-fg-4);
+  transition: transform 0.15s ease;
+}
+
+.ad-live-chev.is-open {
+  transform: rotate(90deg);
+}
+
+.ad-live-list {
+  border-top: 1px solid var(--edge-subtle);
+  display: flex;
+  flex-direction: column;
+}
+
+.ad-live-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 11px;
+  border-top: 1px solid var(--edge-subtle);
+}
+
+.ad-live-row:first-child {
+  border-top: 0;
+}
+
+.ad-live-row.is-warn {
+  background: color-mix(in oklab, var(--th-warn) 7%, transparent);
+}
+
+.ad-live-row-main {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.ad-live-row-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.ad-live-brand {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.ad-live-monogram {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 4px;
+  font-size: 9px;
+  font-weight: 700;
+  background: var(--layer-hover);
+  color: var(--th-fg-3);
+}
+
+.ad-live-alias {
+  font-weight: 600;
+  color: var(--th-fg-1);
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ad-live-model {
+  font-size: 10.5px;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  color: var(--th-fg-4);
+  background: var(--layer-hover);
+  padding: 1px 5px;
+  border-radius: 4px;
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ad-live-alert {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+
+.ad-live-alert.is-warn {
+  color: var(--th-warn);
+  background: color-mix(in oklab, var(--th-warn) 14%, transparent);
+}
+
+.ad-live-alert.is-info {
+  color: var(--th-info);
+  background: color-mix(in oklab, var(--th-info) 14%, transparent);
+}
+
+.ad-live-corr {
+  font-size: 10.5px;
+  color: var(--th-info);
+  background: color-mix(in oklab, var(--th-info) 12%, transparent);
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
+.ad-live-dur {
+  margin-left: auto;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11px;
+  color: var(--th-fg-4);
+  font-variant-numeric: tabular-nums;
+}
+
+.ad-live-row-step {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--th-fg-4);
+}
+
+.ad-live-step-txt {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ad-live-row-stats {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--th-fg-5);
+}
+
+.ad-live-row-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.ad-live-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--edge-default);
+  background: var(--surface-1);
+  color: var(--th-fg-2);
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.13s ease, border-color 0.13s ease, color 0.13s ease;
+}
+
+.ad-live-btn:hover:not(:disabled) {
+  background: var(--layer-hover);
+  color: var(--th-fg-1);
+}
+
+.ad-live-btn.is-danger:hover:not(:disabled) {
+  border-color: color-mix(in oklab, var(--th-err) 55%, var(--edge-default));
+  color: var(--th-err);
+}
+
+.ad-live-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+/* Supervision check-in cards (<dispatch-check>) */
+.ad-rc-card.is-check {
+  border-style: dashed;
+  background: color-mix(in oklab, var(--surface-1) 72%, var(--surface-2));
+}
+
+.ad-rc-status.is-check {
+  color: var(--th-info);
+  background: color-mix(in oklab, var(--th-info) 12%, transparent);
+}
+
+.ad-rc-status.is-warn {
+  color: var(--th-warn);
+  background: color-mix(in oklab, var(--th-warn) 14%, transparent);
+}
+
+.ad-rc-check-line {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--th-fg-3);
+  margin-bottom: 4px;
+  word-break: break-word;
+}
+
+/* Supervision controls in AgentDispatchStage */
+.ad-sup-row {
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.ad-sup-ctrls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ad-sup-select {
+  min-width: 155px;
+}
+
+.ad-sup-num {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--th-fg-4);
+}
+
+.ad-sup-input {
+  width: 68px;
+  height: 28px;
+  padding: 0 7px;
+  font-size: 12px;
+  text-align: center;
+}
+
+.ad-sup-input.is-sm {
+  width: 52px;
+}

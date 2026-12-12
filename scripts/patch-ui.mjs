@@ -160,10 +160,10 @@ function editRendererFile(relPath, fn, { optionalInSandbox = false } = {}) {
 }
 
 // ---------------------------------------------------------------------------
-// Custom helper components injected into back-link-CjrrYOzb.js (v6 — Option A+ Accuracy Fixes)
+// Custom helper components injected into back-link-CjrrYOzb.js (v7 — Decode TPS + Live Streaming TPS)
 // ---------------------------------------------------------------------------
 const INJECTED_HELPERS = [
-  '/*kitsune-ui-v6*/',
+  '/*kitsune-ui-v7*/',
   'const kitsuneAccReq=new WeakMap,kitsuneUsageTs=new WeakMap,kitsuneTtfbMap=new Map;',
   'function kitsuneFmtDuration(secs){',
   'if(!Number.isFinite(secs)||secs<=0)return"";',
@@ -283,6 +283,42 @@ const INJECTED_HELPERS = [
   'const reas=kitsuneIsSeparateThoughtAgent(o.agent)?(Number(o.reasoning)||0):0;',
   'return out+reas;',
   '}',
+  'function kitsuneDecodeMs(o){',
+  'if(!o)return null;',
+  'const dur=Number(o.durationMs);',
+  'if(!Number.isFinite(dur)||dur<=0)return null;',
+  'const ttfb=typeof o.ttfbMs==="number"&&Number.isFinite(o.ttfbMs)&&o.ttfbMs>0?o.ttfbMs:0;',
+  'return ttfb>0&&dur-ttfb>=100?dur-ttfb:dur;',
+  '}',
+  'function kitsuneEstimateTokens(text,reasoning){',
+  'const s=(typeof text==="string"?text:"")+(typeof reasoning==="string"?reasoning:"");',
+  'if(!s)return 0;',
+  'let cjk=0;',
+  'for(let i=0;i<s.length;i++){const c=s.charCodeAt(i);if((c>=12288&&c<=40959)||(c>=44032&&c<=55215)||(c>=63744&&c<=64255)||(c>=65280&&c<=65519))cjk++;}',
+  'return Math.round(cjk*0.7+(s.length-cjk)*0.25);',
+  '}',
+  'function kitsuneLiveTokenCount(estTokens,usage,agent){',
+  'const est=typeof estTokens==="number"&&Number.isFinite(estTokens)&&estTokens>0?estTokens:0;',
+  'if(usage&&typeof usage==="object"){',
+  'const uOut=Number(usage.outputTokens??usage.output)||0;',
+  'const uReas=kitsuneIsSeparateThoughtAgent(agent)?(Number(usage.reasoningTokens??usage.reasoning)||0):0;',
+  'const exact=uOut+uReas;',
+  'if(exact>0)return Math.max(exact,est);',
+  '}',
+  'return est;',
+  '}',
+  'function kitsuneStepLiveTps(st,now,tokens,hasOut){',
+  'const t=typeof tokens==="number"&&Number.isFinite(tokens)&&tokens>0?tokens:0;',
+  'const ts=typeof now==="number"&&Number.isFinite(now)?now:Date.now();',
+  'if(!hasOut&&t<=0)return null;',
+  'if(!st.firstOutTs){st.firstOutTs=ts;st.lastChunkTs=ts;st.lastTokens=t;st.activeMs=0;return null;}',
+  'if(t>st.lastTokens){',
+  'const dt=Math.max(0,ts-st.lastChunkTs);',
+  'st.activeMs+=dt<=1500?dt:100;',
+  'st.lastChunkTs=ts;st.lastTokens=t;',
+  '}',
+  'return st.activeMs>=400&&st.lastTokens>=4?st.lastTokens/(st.activeMs/1e3):null;',
+  '}',
   'function kitsuneRecordTtfb(key,ms){',
   'if(!key||typeof ms!=="number"||!Number.isFinite(ms)||ms<0)return;',
   'kitsuneTtfbMap.delete(key);kitsuneTtfbMap.set(key,ms);',
@@ -291,9 +327,9 @@ const INJECTED_HELPERS = [
   'function kitsuneSummarizeTraffic(rows,total){',
   'const list=Array.isArray(rows)?rows:[];',
   'const calcRate=typeof Aj==="function"?Aj:(out,dur)=>Number.isFinite(out)&&Number.isFinite(dur)&&out>0&&dur>0?out/(dur/1e3):null;',
-  'const metered=list.filter(o=>o&&o.usage==="metered"&&o.durationMs>0&&kitsuneEffectiveOut(o)>0);',
+  'const metered=list.filter(o=>o&&o.usage==="metered"&&kitsuneDecodeMs(o)!=null&&kitsuneEffectiveOut(o)>0);',
   'let peak=null;',
-  'for(const o of metered){const r=calcRate(kitsuneEffectiveOut(o),o.durationMs);if(r!=null&&(peak==null||r>peak))peak=r;}',
+  'for(const o of metered){const r=calcRate(kitsuneEffectiveOut(o),kitsuneDecodeMs(o));if(r!=null&&(peak==null||r>peak))peak=r;}',
   'const valid=list.filter(o=>o&&o.usage!=="failed");',
   'const latestTurn=valid[0]||null;',
   'const latestMetered=metered[0]||null;',
@@ -329,8 +365,8 @@ const INJECTED_HELPERS = [
   'const st=list.some(o=>o&&o.usage==="pending")?"pending":valid.length?"untimed":"none";',
   'return{state:st,...extra};',
   '}',
-  'const latest=calcRate(kitsuneEffectiveOut(latestMetered),latestMetered.durationMs);',
-  'const avg=calcRate(metered.reduce((a,o)=>a+kitsuneEffectiveOut(o),0),metered.reduce((a,o)=>a+o.durationMs,0));',
+  'const latest=calcRate(kitsuneEffectiveOut(latestMetered),kitsuneDecodeMs(latestMetered));',
+  'const avg=calcRate(metered.reduce((a,o)=>a+kitsuneEffectiveOut(o),0),metered.reduce((a,o)=>a+(kitsuneDecodeMs(o)||0),0));',
   'if(latest==null||avg==null)return{state:"untimed",...extra};',
   'return{state:"known",latest,average:avg,calls:metered.length,of:Math.max(Number(total)||0,list.length),...extra};',
   '}',
@@ -437,15 +473,33 @@ const INJECTED_HELPERS = [
   'const kitsuneRightHud=d.memo(function kitsuneRightHud({gauge:e,busy:n,sessionKey:s,modelLabel:ml,effort:ef,t:a}){',
   'const[tr,setTr]=d.useState(null);',
   'const[cliTtfb,setCliTtfb]=d.useState(()=>s?kitsuneTtfbMap.get(s)??null:null);',
+  'const[liveTps,setLiveTps]=d.useState(null);',
+  'const[liveElapsedMs,setLiveElapsedMs]=d.useState(null);',
   'const[bd,setBd]=d.useState({state:"off"});',
   'const q=oe(k=>k.locale),zh=q==="zh-CN",ja=q==="ja";',
-  'const loadFn=e?.speed?.load??null,usedTok=e?.usedTokens??0,cRead=e?.cache?.read??-1,cFresh=e?.cache?.fresh??-1,liveHasOut=!!e?.liveHasOutput,liveStart=e?.liveStartedAt??null,liveTaskId=typeof e?.liveTaskId==="string"&&e.liveTaskId?e.liveTaskId:null;',
+  'const loadFn=e?.speed?.load??null,usedTok=e?.usedTokens??0,cRead=e?.cache?.read??-1,cFresh=e?.cache?.fresh??-1,liveHasOut=!!e?.liveHasOutput,liveStart=e?.liveStartedAt??null,liveTaskId=typeof e?.liveTaskId==="string"&&e.liveTaskId?e.liveTaskId:null,liveEstTok=e?.liveEstTokens??0,liveUsage=e?.liveUsage??null,liveTtfbMs=typeof e?.liveTtfbMs==="number"&&Number.isFinite(e.liveTtfbMs)&&e.liveTtfbMs>=0?e.liveTtfbMs:null;',
+  'const agentName=e?.speed?.agent||(typeof s==="string"&&s.includes(":")?s.slice(0,s.indexOf(":")):"");',
+  'const liveTokens=kitsuneLiveTokenCount(liveEstTok,liveUsage,agentName);',
   'const seqRef=d.useRef(0),bdSeqRef=d.useRef(0);',
   'const stRef=d.useRef({key:void 0,load:null,busy:void 0,lastAt:0,timer:null,switched:!0});',
   'const tfRef=d.useRef({key:void 0,turnKey:"",busy:!1,startTs:0,recorded:!1,prevUsed:0});',
+  'const liveRef=d.useRef({turnKey:"",firstOutTs:0,lastChunkTs:0,lastTokens:0,activeMs:0});',
   'const onBd=e?.onBreakdown;',
   'd.useEffect(()=>()=>{seqRef.current+=1;if(stRef.current.timer){clearTimeout(stRef.current.timer);stRef.current.timer=null;}},[]);',
   'd.useEffect(()=>{bdSeqRef.current+=1;setBd({state:"off"});},[onBd,s]);',
+  'd.useEffect(()=>{',
+  'if(!n){liveRef.current={turnKey:"",firstOutTs:0,lastChunkTs:0,lastTokens:0,activeMs:0};setLiveTps(null);setLiveElapsedMs(null);return;}',
+  'const turnKey=kitsuneTtfbKey(s,liveTaskId,liveStart);',
+  'if(liveRef.current.turnKey!==turnKey){liveRef.current={turnKey,firstOutTs:0,lastChunkTs:0,lastTokens:0,activeMs:0};setLiveTps(null);}',
+  'const rate=kitsuneStepLiveTps(liveRef.current,Date.now(),liveTokens,liveHasOut);',
+  'if(rate!=null)setLiveTps(rate);',
+  '},[s,n,liveHasOut,liveStart,liveTaskId,liveTokens]);',
+  'd.useEffect(()=>{',
+  'if(!n)return;',
+  'const anchor=liveStart&&liveStart>0?liveStart:(tfRef.current.startTs||Date.now());',
+  'const tick=()=>setLiveElapsedMs(Math.max(0,Date.now()-anchor));',
+  'tick();const iv=setInterval(tick,500);return()=>clearInterval(iv);',
+  '},[n,s,liveStart,liveTaskId]);',
   'd.useEffect(()=>{',
   'const tf=tfRef.current;',
   'const turnKey=kitsuneTtfbKey(s,liveTaskId,liveStart);',
@@ -538,9 +592,12 @@ const INJECTED_HELPERS = [
   'const cacheFresh=cacheObj?.fresh??tr?.latestInput??null;',
   'const hitPct=cacheObj?.hitPercent??(cacheRead!=null&&cacheFresh!=null&&(cacheRead+(cacheWrite||0)+cacheFresh)>0?(cacheRead/(cacheRead+(cacheWrite||0)+cacheFresh))*100:null);',
   'const hasCacheSec=hitPct!=null||cacheRead!=null||tr?.latestOutput!=null;',
-  'const ttfbMs=n?(cliTtfb??null):(tr?.latestTtfbMs??cliTtfb??null);',
+  'const ttfbMs=n?(liveTtfbMs??cliTtfb??null):(tr?.latestTtfbMs??cliTtfb??null);',
   'const ttfbSec=kitsuneFmtSec(ttfbMs),ttfbInfo=kitsuneTtfbTier(ttfbMs,zh,ja);',
-  'const durInfo=kitsuneFmtDurationMs(tr?.latestDurationMs??null);',
+  'const isLiveSpeed=!!(n&&liveTps!=null);',
+  'const displayTps=isLiveSpeed?liveTps:(spd?spd.latest:null);',
+  'const isLiveDur=!!(n&&liveElapsedMs!=null&&liveElapsedMs>0);',
+  'const durInfo=kitsuneFmtDurationMs(isLiveDur?liveElapsedMs:(tr?.latestDurationMs??null));',
   'const turns=typeof e.turns==="number"&&e.turns>0?e.turns:0;',
   'const subModel=ml||tr?.latestModel||null;',
   'const subEffort=ef||tr?.latestEffort||null;',
@@ -557,9 +614,9 @@ const INJECTED_HELPERS = [
   'const showCum=totalAllIn>0||totalOut>0;',
   'const segTotal=(cacheRead||0)+(cacheWrite||0)+(cacheFresh||0);',
   'const savedPct=segTotal>0?kitsuneCacheSavingsPct(cacheRead||0,cacheWrite||0,cacheFresh||0):0;',
-  'const hasSpeedSeg=spd&&spd.latest!=null;',
+  'const hasSpeedSeg=displayTps!=null;',
   'const hasCacheSeg=hitPct!=null;',
-  'const ariaLbl=`${popTitle} · ${compacted?"0%":`${r.toFixed(1)}%`}${hasSpeedSeg?` · ${y4(spd.latest)} t/s`:""}${hasCacheSeg?` · ${Math.round(hitPct)}% ${cacheWord}`:""}`;',
+  'const ariaLbl=`${popTitle} · ${compacted?"0%":`${r.toFixed(1)}%`}${hasSpeedSeg?` · ${isLiveSpeed?"~":""}${y4(displayTps)} t/s`:""}${hasCacheSeg?` · ${Math.round(hitPct)}% ${cacheWord}`:""}`;',
   'const onInteract=()=>{e.onDiscoverCommands?.();if(stRef.current.load&&Date.now()-stRef.current.lastAt>1500)triggerRefresh(!1);};',
   'return t.jsx(Qo,{side:"top",align:"end",width:bdOpen?384:360,maxHeight:Math.max(280,(typeof window<"u"?window.innerHeight:720)-100),clickOnly:!0,sheetTitle:popTitle,sheetZoom:!1,cardClassName:"kitsune-pop-card",content:({close:cl})=>t.jsxs("div",{className:"kitsune-hpop","data-kitsune-hud-popover":"",children:[',
   't.jsxs("div",{className:"kitsune-hpop-hd",children:[',
@@ -609,9 +666,9 @@ const INJECTED_HELPERS = [
   't.jsxs("div",{className:"kitsune-kpi",children:[',
   't.jsxs("div",{className:"kitsune-kpi-top",children:[',
   't.jsx("span",{children:zh?"输出速度 TPS":ja?"出力速度 TPS":"Output Speed"}),',
-  't.jsx("span",{className:"kitsune-kpi-sub",children:spd&&!spd.latestIsMetered?(zh?"上次计速":ja?"前回計測":"Last timed"):(zh?"最近一轮":ja?"最新":"Latest")})',
+  't.jsx("span",{className:"kitsune-kpi-sub",children:isLiveSpeed?(zh?"实时估算":ja?"リアルタイム推定":"Live est."):spd&&!spd.latestIsMetered?(zh?"上次计速":ja?"前回計測":"Last timed"):(zh?"最近一轮":ja?"最新":"Latest")})',
   ']}),',
-  't.jsx("div",{className:"kitsune-kpi-val",children:spd?t.jsxs(t.Fragment,{children:[t.jsx("span",{className:"kitsune-kpi-num",children:y4(spd.latest)}),t.jsx("span",{className:"kitsune-kpi-unit",children:"tok/s"})]}):t.jsx("span",{className:"kitsune-kpi-empty",children:"—"})})',
+  't.jsx("div",{className:"kitsune-kpi-val",children:displayTps!=null?t.jsxs(t.Fragment,{children:[t.jsx("span",{className:"kitsune-kpi-num",children:`${isLiveSpeed?"~":""}${y4(displayTps)}`}),t.jsx("span",{className:"kitsune-kpi-unit",children:"tok/s"})]}):t.jsx("span",{className:"kitsune-kpi-empty",children:"—"})})',
   ']}),',
   't.jsxs("div",{className:"kitsune-kpi",children:[',
   't.jsx("div",{className:"kitsune-kpi-top",children:t.jsx("span",{children:zh?"会话均值 / 峰值":ja?"平均 / 最大":"Avg / Peak"})}),',
@@ -620,7 +677,7 @@ const INJECTED_HELPERS = [
   't.jsxs("div",{className:"kitsune-kpi",children:[',
   't.jsxs("div",{className:"kitsune-kpi-top",children:[',
   't.jsx("span",{children:zh?"本轮总耗时":ja?"所要時間":"Turn Duration"}),',
-  't.jsx("span",{className:"kitsune-kpi-sub",children:durInfo?((tr?.latestReasoning||0)>0?(zh?"含思考":ja?"思考含む":"incl. think"):(zh?"本轮":ja?"今回":"Latest")):(tr&&tr.totalRows>0&&!tr.latestIsMetered?(zh?"本轮未计速":ja?"今回未計測":"Untimed"):(zh?"本轮":ja?"今回":"Latest"))})',
+  't.jsx("span",{className:"kitsune-kpi-sub",children:isLiveDur?(zh?"进行中":ja?"実行中":"Running"):durInfo?((tr?.latestReasoning||0)>0?(zh?"含思考":ja?"思考含む":"incl. think"):(zh?"本轮":ja?"今回":"Latest")):(tr&&tr.totalRows>0&&!tr.latestIsMetered?(zh?"本轮未计速":ja?"今回未計測":"Untimed"):(zh?"本轮":ja?"今回":"Latest"))})',
   ']}),',
   't.jsx("div",{className:"kitsune-kpi-val",children:durInfo?t.jsxs(t.Fragment,{children:[t.jsx("span",{className:"kitsune-kpi-num",children:durInfo.val}),durInfo.unit&&t.jsx("span",{className:"kitsune-kpi-unit",children:durInfo.unit})]}):t.jsx("span",{className:"kitsune-kpi-empty",children:"—"})})',
   ']})',
@@ -659,7 +716,7 @@ const INJECTED_HELPERS = [
   ']})',
   ']})',
   ']}),children:t.jsxs("button",{type:"button","data-composer-hud":"","data-composer-context-gauge":!0,"data-composer-stats":"","aria-label":ariaLbl,onPointerEnter:onInteract,onPointerDown:onInteract,onFocus:onInteract,className:"kitsune-pill kitsune-hud-capsule",children:[',
-  'hasSpeedSeg&&t.jsxs("span",{className:"kitsune-hud-seg is-speed","data-composer-speed":"",children:[n?t.jsx("span",{className:"kitsune-live-dot","aria-hidden":"true"}):t.jsx(kitsuneBoltIcon,{}),t.jsx("span",{className:"kitsune-hud-val",children:y4(spd.latest)}),t.jsx("span",{className:"kitsune-hud-unit",children:"t/s"})]}),',
+  'hasSpeedSeg&&t.jsxs("span",{className:"kitsune-hud-seg is-speed","data-composer-speed":"",children:[n?t.jsx("span",{className:"kitsune-live-dot","aria-hidden":"true"}):t.jsx(kitsuneBoltIcon,{}),t.jsx("span",{className:"kitsune-hud-val",children:`${isLiveSpeed?"~":""}${y4(displayTps)}`}),t.jsx("span",{className:"kitsune-hud-unit",children:"t/s"})]}),',
   'hasCacheSeg&&t.jsxs("span",{className:"kitsune-hud-seg is-cache","data-composer-cache":"",children:[t.jsx("span",{className:"kitsune-hud-val",style:hitPct>=50?{color:"var(--th-ok)"}:void 0,children:`${Math.round(hitPct)}%`}),t.jsx("span",{className:"kitsune-hud-lbl",children:cacheWord})]}),',
   't.jsxs("span",{className:`kitsune-hud-seg is-ctx is-tier-${ctxTier}`,children:[t.jsx(Uce,{percent:r,empty:compacted,size:14,pie:!1}),t.jsx("span",{"data-context-pct":"",className:"kitsune-hud-val",style:compacted?void 0:{color:Eh(r)},children:ctxPctBar})]})',
   ']})});',
@@ -843,7 +900,7 @@ const DISPATCH_STAGE_UD_V1 = [
   'function uD(){const e=jo();return Fe(cC,"Open an automation on 自动化 (value: its id)",n=>{const s=n?.trim();return s?(cl.getState().select(s),cl.getState().edit(null),e("automations"),{text:s}):{ok:!1,error:"value must be an automation id"}},"id"),Fe("dispatch.open","Open Agent Dispatch (optional agent id)",n=>{const s=typeof n=="string"?n.trim():"";return window.__kitsuneDispatchFocus=s||null,window.dispatchEvent(new CustomEvent("kitsune:dispatch-open",{detail:{agentId:s||null}})),e("dispatch","picker"),{text:s||"dispatch"}},"agentId"),t.jsx(uP,{go:e})}',
 ].join('');
 
-const DISPATCH_STAGE_UD = [
+const DISPATCH_STAGE_UD_V2 = [
   '/*kitsune-dispatch-stage-v2*/',
   'const kitsuneDispatchStageLazy=u.lazy(()=>import("./kitsune-extras-ui.js").then(m=>({default:m.AgentDispatchStage})));',
   'function kitsuneDispatchStage(){',
@@ -855,6 +912,20 @@ const DISPATCH_STAGE_UD = [
   't.jsx(kitsuneDispatchStageLazy,{locale:e,theme:n,toast:s,agents:a,BrandIcon:Yn,onOpenSettings:o,onOpenSession:r})',
   '})})}',
   'function uD(){const e=jo();return Fe(cC,"Open an automation on 自动化 (value: its id)",n=>{const s=n?.trim();return s?(cl.getState().select(s),cl.getState().edit(null),e("automations"),{text:s}):{ok:!1,error:"value must be an automation id"}},"id"),Fe("dispatch.open","Open Agent Dispatch (optional agent id)",n=>{const s=typeof n=="string"?n.trim():"";return window.__kitsuneDispatchFocus=s||null,window.dispatchEvent(new CustomEvent("kitsune:dispatch-open",{detail:{agentId:s||null}})),e("dispatch","picker"),{text:s||"dispatch"}},"agentId"),t.jsx(uP,{go:e})}',
+].join('');
+
+const DISPATCH_STAGE_UD = [
+  '/*kitsune-dispatch-stage-v3*/',
+  'const kitsuneDispatchStageLazy=u.lazy(()=>import("./kitsune-extras-ui.js").then(m=>({default:m.AgentDispatchStage})));',
+  'function kitsuneDispatchStage(){',
+  'const e=D(k=>k.locale),n=D(k=>k.theme),s=D(k=>k.toast),a=D(k=>k.host?.agents??[]),',
+  'o=u.useCallback(k=>{Te("settings.open",k||"agents")},[]),',
+  'r=u.useCallback(k=>{if(!k)return;V.getState().setTab("tasks"),ys(k)},[]);',
+  'return t.jsx("div",{className:"mx-lent-stage","data-mx-lent":"dispatch",children:',
+  't.jsx(u.Suspense,{fallback:null,children:',
+  't.jsx(kitsuneDispatchStageLazy,{locale:e,theme:n,toast:s,agents:a,BrandIcon:Yn,onOpenSettings:o,onOpenSession:r})',
+  '})})}',
+  'function uD(){const e=jo();return Fe(cC,"Open an automation on 自动化 (value: its id)",n=>{const s=n?.trim();return s?(cl.getState().select(s),cl.getState().edit(null),e("automations"),{text:s}):{ok:!1,error:"value must be an automation id"}},"id"),Fe("dispatch.open","Open Agent Dispatch (optional agent id)",n=>{const s=typeof n=="string"?n.trim():"";return window.__kitsuneDispatchFocus=s||null,window.dispatchEvent(new CustomEvent("kitsune:dispatch-open",{detail:{agentId:s||null}})),e("dispatch","picker"),{text:s||"dispatch"}},"agentId"),Fe("dispatch.openSession","Open a session by key",n=>{const s=typeof n=="string"?n.trim():"";return s?(V.getState().setTab("tasks"),ys(s),{text:s}):{ok:!1,error:"missing sessionKey"}},"sessionKey"),t.jsx(uP,{go:e})}',
 ].join('');
 
 const DISPATCH_ICON_12_V1 =
@@ -921,13 +992,14 @@ editRendererFile('assets/desktop-app-CxaLn7oG.js', (s, f) => {
     already: '"models.share":{title:',
   });
   s = patchOnce(s, f, {
-    label: 'register dispatch.open command and lazy AgentDispatchStage wrapper (uD)',
+    label: 'register dispatch.open / dispatch.openSession commands and lazy AgentDispatchStage wrapper (uD)',
     find: [
+      DISPATCH_STAGE_UD_V2,
       DISPATCH_STAGE_UD_V1,
       'function uD(){const e=jo();return Fe(cC,"Open an automation on 自动化 (value: its id)",n=>{const s=n?.trim();return s?(cl.getState().select(s),cl.getState().edit(null),e("automations"),{text:s}):{ok:!1,error:"value must be an automation id"}},"id"),t.jsx(uP,{go:e})}',
     ],
     replace: DISPATCH_STAGE_UD,
-    already: '/*kitsune-dispatch-stage-v2*/',
+    already: '/*kitsune-dispatch-stage-v3*/',
   });
   s = patchOnce(s, f, {
     label: 'mount kitsuneDispatchStage in pD stage switch',
@@ -1299,8 +1371,8 @@ editRendererFile('assets/back-link-CjrrYOzb.js', (s, f) => {
     already: 'function Bce(e,n){return kitsuneSummarizeTraffic(e,n)}',
   });
 
-  // 3b. Inject kitsuneLeftQuota & kitsuneRightHud helpers right before oS (upgrades v1/v2/v3/v4/v5 cleanly)
-  if (s.includes('/*kitsune-ui-v6*/')) {
+  // 3b. Inject kitsuneLeftQuota & kitsuneRightHud helpers right before oS (upgrades v1/v2/v3/v4/v5/v6 cleanly)
+  if (s.includes('/*kitsune-ui-v7*/')) {
     stats.already += 1;
   } else {
     const anchor = 'const Vce=232,Yce=248;function oS(';
@@ -1309,7 +1381,7 @@ editRendererFile('assets/back-link-CjrrYOzb.js', (s, f) => {
       throw new Error(`[patch-ui] anchor not found in ${f}: oS helper injection point`);
     }
     let prevIdx = -1;
-    for (const marker of ['/*kitsune-ui-v5*/', '/*kitsune-ui-v4*/', '/*kitsune-ui-v3*/', '/*kitsune-ui-v2*/', '/*kitsune-ui-v1*/']) {
+    for (const marker of ['/*kitsune-ui-v6*/', '/*kitsune-ui-v5*/', '/*kitsune-ui-v4*/', '/*kitsune-ui-v3*/', '/*kitsune-ui-v2*/', '/*kitsune-ui-v1*/']) {
       const idx = s.indexOf(marker);
       if (idx !== -1 && idx < anchorIdx) {
         prevIdx = idx;
@@ -1381,16 +1453,17 @@ editRendererFile('assets/back-link-CjrrYOzb.js', (s, f) => {
     already: 'className:"kitsune-composer-footer kitsune-composer-footer-v5","data-composer":"session-git"',
   });
 
-  // 3g. Expose turn count & live first-byte signals (incl. liveTaskId) on Sxe contextGauge for subtitle + client live TTFT
+  // 3g. Expose turn count, live first-byte signals (incl. liveTaskId/liveTtfbMs), and live token/usage counts on Sxe contextGauge
   s = patchOnce(s, f, {
-    label: 'expose turns and live TTFT signals on Sxe contextGauge',
+    label: 'expose turns, live TTFT, and live streaming TPS signals on Sxe contextGauge',
     find: [
+      'const _kt=Array.isArray(r)?r.length+(o&&e&&(!e.taskId||!r.some(L=>L&&L.taskId===e.taskId))?1:0):0,_kl=typeof e?.startedAt=="number"&&e.startedAt>0?e.startedAt:null,_ko=!!(e&&(e.text||e.reasoning)),_ki=typeof e?.taskId=="string"&&e.taskId?e.taskId:null;return d.useMemo(()=>y?w?{percent:0,usedTokens:0,compacted:!0,turns:_kt,liveStartedAt:_kl,liveHasOutput:_ko,liveTaskId:_ki,onDiscoverCommands:l,onBreakdown:b,speed:v}:{percent:j??0,usedTokens:R??0,windowTokens:N,turns:_kt,liveStartedAt:_kl,liveHasOutput:_ko,liveTaskId:_ki,cache:E!=null&&T!=null&&$!=null?{read:E,write:I,fresh:T,hitPercent:$}:null,...A?{compacting:!0}:{},onCompact:S?()=>i("/compact",[]):void 0,onCompactShown:S&&a?()=>Nxe(a):void 0,onDiscoverCommands:l,onBreakdown:b,speed:v,...k?{switchCompact:k}:{}}:null,[k,v,y,w,j,R,N,S,A,E,I,T,$,i,l,b,a,_kt,_kl,_ko,_ki])',
       'const _kt=Array.isArray(r)?r.length+(o&&e&&(!e.taskId||!r.some(L=>L&&L.taskId===e.taskId))?1:0):0,_kl=typeof e?.startedAt=="number"&&e.startedAt>0?e.startedAt:null,_ko=!!(e&&(e.text||e.reasoning));return d.useMemo(()=>y?w?{percent:0,usedTokens:0,compacted:!0,turns:_kt,liveStartedAt:_kl,liveHasOutput:_ko,onDiscoverCommands:l,onBreakdown:b,speed:v}:{percent:j??0,usedTokens:R??0,windowTokens:N,turns:_kt,liveStartedAt:_kl,liveHasOutput:_ko,cache:E!=null&&T!=null&&$!=null?{read:E,write:I,fresh:T,hitPercent:$}:null,...A?{compacting:!0}:{},onCompact:S?()=>i("/compact",[]):void 0,onCompactShown:S&&a?()=>Nxe(a):void 0,onDiscoverCommands:l,onBreakdown:b,speed:v,...k?{switchCompact:k}:{}}:null,[k,v,y,w,j,R,N,S,A,E,I,T,$,i,l,b,a,_kt,_kl,_ko])',
       'return d.useMemo(()=>y?w?{percent:0,usedTokens:0,compacted:!0,onDiscoverCommands:l,onBreakdown:b,speed:v}:{percent:j??0,usedTokens:R??0,windowTokens:N,cache:E!=null&&T!=null&&$!=null?{read:E,write:I,fresh:T,hitPercent:$}:null,...A?{compacting:!0}:{},onCompact:S?()=>i("/compact",[]):void 0,onCompactShown:S&&a?()=>Nxe(a):void 0,onDiscoverCommands:l,onBreakdown:b,speed:v,...k?{switchCompact:k}:{}}:null,[k,v,y,w,j,R,N,S,A,E,I,T,$,i,l,b,a])',
     ],
     replace:
-      'const _kt=Array.isArray(r)?r.length+(o&&e&&(!e.taskId||!r.some(L=>L&&L.taskId===e.taskId))?1:0):0,_kl=typeof e?.startedAt=="number"&&e.startedAt>0?e.startedAt:null,_ko=!!(e&&(e.text||e.reasoning)),_ki=typeof e?.taskId=="string"&&e.taskId?e.taskId:null;return d.useMemo(()=>y?w?{percent:0,usedTokens:0,compacted:!0,turns:_kt,liveStartedAt:_kl,liveHasOutput:_ko,liveTaskId:_ki,onDiscoverCommands:l,onBreakdown:b,speed:v}:{percent:j??0,usedTokens:R??0,windowTokens:N,turns:_kt,liveStartedAt:_kl,liveHasOutput:_ko,liveTaskId:_ki,cache:E!=null&&T!=null&&$!=null?{read:E,write:I,fresh:T,hitPercent:$}:null,...A?{compacting:!0}:{},onCompact:S?()=>i("/compact",[]):void 0,onCompactShown:S&&a?()=>Nxe(a):void 0,onDiscoverCommands:l,onBreakdown:b,speed:v,...k?{switchCompact:k}:{}}:null,[k,v,y,w,j,R,N,S,A,E,I,T,$,i,l,b,a,_kt,_kl,_ko,_ki])',
-    already: 'turns:_kt,liveStartedAt:_kl,liveHasOutput:_ko,liveTaskId:_ki',
+      'const _kt=Array.isArray(r)?r.length+(o&&e&&(!e.taskId||!r.some(L=>L&&L.taskId===e.taskId))?1:0):0,_kl=typeof e?.startedAt=="number"&&e.startedAt>0?e.startedAt:null,_ko=!!(e&&(e.text||e.reasoning)),_ki=typeof e?.taskId=="string"&&e.taskId?e.taskId:null,_ke=e?kitsuneEstimateTokens(e.text,e.reasoning):0,_ku=e?.usage??null,_ktf=typeof e?.ttfbMs=="number"&&Number.isFinite(e.ttfbMs)&&e.ttfbMs>=0?e.ttfbMs:null;return d.useMemo(()=>y?w?{percent:0,usedTokens:0,compacted:!0,turns:_kt,liveStartedAt:_kl,liveHasOutput:_ko,liveTaskId:_ki,liveEstTokens:_ke,liveUsage:_ku,liveTtfbMs:_ktf,onDiscoverCommands:l,onBreakdown:b,speed:v}:{percent:j??0,usedTokens:R??0,windowTokens:N,turns:_kt,liveStartedAt:_kl,liveHasOutput:_ko,liveTaskId:_ki,liveEstTokens:_ke,liveUsage:_ku,liveTtfbMs:_ktf,cache:E!=null&&T!=null&&$!=null?{read:E,write:I,fresh:T,hitPercent:$}:null,...A?{compacting:!0}:{},onCompact:S?()=>i("/compact",[]):void 0,onCompactShown:S&&a?()=>Nxe(a):void 0,onDiscoverCommands:l,onBreakdown:b,speed:v,...k?{switchCompact:k}:{}}:null,[k,v,y,w,j,R,N,S,A,E,I,T,$,i,l,b,a,_kt,_kl,_ko,_ki,_ke,_ku,_ktf])',
+    already: 'turns:_kt,liveStartedAt:_kl,liveHasOutput:_ko,liveTaskId:_ki,liveEstTokens:_ke,liveUsage:_ku,liveTtfbMs:_ktf',
   });
 
   // 3h. Agent Dispatch Composer Integrations:
@@ -1399,14 +1472,15 @@ editRendererFile('assets/back-link-CjrrYOzb.js', (s, f) => {
   //     - Clean migration removing cramped v1 `AgentDispatchPickerBar` from desktop `Dde` and mobile `Ide`
   //     - Direct 1-click segmented toggle (`AgentDispatchToolbarControl`) right next to Thinking Effort `Une`
   s = patchOnce(s, f, {
-    label: 'declare lazy AgentDispatch components before Dde (v2: Badge + ToolbarControl)',
+    label: 'declare lazy AgentDispatch components before Dde (v3: Badge + ToolbarControl + LiveBanner)',
     find: [
+      '/*kitsune-dispatch-picker-v2*/const kitsuneDispatchBadgeLazy=d.lazy(()=>import("./kitsune-extras-ui.js").then(m=>({default:m.AgentDispatchPickerBadge}))),kitsuneDispatchToolbarLazy=d.lazy(()=>import("./kitsune-extras-ui.js").then(m=>({default:m.AgentDispatchToolbarControl})));function Dde({rows:e,sourceRow:n,cascadePos:s,leaving:a=!1,t:r}){',
       '/*kitsune-dispatch-picker-v1*/const kitsuneDispatchBadgeLazy=d.lazy(()=>import("./kitsune-extras-ui.js").then(m=>({default:m.AgentDispatchPickerBadge}))),kitsuneDispatchBarLazy=d.lazy(()=>import("./kitsune-extras-ui.js").then(m=>({default:m.AgentDispatchPickerBar})));function Dde({rows:e,sourceRow:n,cascadePos:s,leaving:a=!1,t:r}){',
       'function Dde({rows:e,sourceRow:n,cascadePos:s,leaving:a=!1,t:r}){',
     ],
     replace:
-      '/*kitsune-dispatch-picker-v2*/const kitsuneDispatchBadgeLazy=d.lazy(()=>import("./kitsune-extras-ui.js").then(m=>({default:m.AgentDispatchPickerBadge}))),kitsuneDispatchToolbarLazy=d.lazy(()=>import("./kitsune-extras-ui.js").then(m=>({default:m.AgentDispatchToolbarControl})));function Dde({rows:e,sourceRow:n,cascadePos:s,leaving:a=!1,t:r}){',
-    already: '/*kitsune-dispatch-picker-v2*/',
+      '/*kitsune-dispatch-picker-v3*/const kitsuneDispatchBadgeLazy=d.lazy(()=>import("./kitsune-extras-ui.js").then(m=>({default:m.AgentDispatchPickerBadge}))),kitsuneDispatchToolbarLazy=d.lazy(()=>import("./kitsune-extras-ui.js").then(m=>({default:m.AgentDispatchToolbarControl}))),kitsuneDispatchLiveLazy=d.lazy(()=>import("./kitsune-extras-ui.js").then(m=>({default:m.AgentDispatchLiveBanner})));function Dde({rows:e,sourceRow:n,cascadePos:s,leaving:a=!1,t:r}){',
+    already: '/*kitsune-dispatch-picker-v3*/',
   });
   s = patchOnce(s, f, {
     label: 'mount AgentDispatchPickerBadge in Eb left agent row',
@@ -1445,15 +1519,29 @@ editRendererFile('assets/back-link-CjrrYOzb.js', (s, f) => {
     already: '/*kitsune-dispatch-toolbar-v1*/',
   });
 
-  // 3h2. Native Left-Aligned Collapsible <dispatch-result> Card in u2 (covers both live & settled turns).
+  // 3h1. Mount AgentDispatchLiveBanner directly in the main chat composer area so running worker
+  //      progress is visible inside the main agent dialog without switching sessions.
+  s = patchOnce(s, f, {
+    label: 'mount AgentDispatchLiveBanner in main chat composer (v1)',
+    find:
+      '!Bn&&t.jsxs("div",{className:"kitsune-composer-footer kitsune-composer-footer-v5","data-composer":"session-git",',
+    replace:
+      '/*kitsune-dispatch-live-v1*/Se&&t.jsx(d.Suspense,{fallback:null,children:t.jsx(kitsuneDispatchLiveLazy,{sessionKey:Se,agentId:p??null,locale:li,BrandIcon:qt,onOpenSession:k=>{St("dispatch.openSession",k)}})}),!Bn&&t.jsxs("div",{className:"kitsune-composer-footer kitsune-composer-footer-v5","data-composer":"session-git",',
+    already: '/*kitsune-dispatch-live-v1*/',
+  });
+
+  // 3h2. Native Left-Aligned Collapsible <dispatch-result> & <dispatch-check> Card in u2 (covers both live & settled turns).
   //      Calls Mk() and oe(...) inside a dedicated hook-safe wrapper component `kitsuneDispatchResultWrap`
   //      so u2 NEVER violates Rules of Hooks when switching between txe, lxe, and our card.
   s = patchOnce(s, f, {
-    label: 'render <dispatch-result> wakeups via lazy AgentDispatchResultCard in u2',
-    find: 'function u2(e){const n=pw(e.text);return n?t.jsx(txe,{action:n,t:e.t}):t.jsx(lxe,{...e})}',
-    replace:
+    label: 'render <dispatch-result> and <dispatch-check> wakeups via lazy AgentDispatchResultCard in u2 (v2)',
+    find: [
       '/*kitsune-dispatch-result-v1*/const kitsuneDispatchResultLazy=d.lazy(()=>import("./kitsune-extras-ui.js").then(m=>({default:m.AgentDispatchResultCard})));function kitsuneDispatchResultWrap(e){const n=Mk(),s=oe(a=>a.locale),a=d.useCallback(r=>Dw(r,e.t||(o=>o)),[e.t]),r=t.jsx(lxe,{...e});return t.jsx(d.Suspense,{fallback:r,children:t.jsx(kitsuneDispatchResultLazy,{text:e.text,locale:s,BrandIcon:qt,Markdown:Ed,formatDuration:Pf,copyText:a,liveTitles:n,onOpenSession:e.onOpenSession,fallback:r})})}function u2(e){const n=pw(e.text);return n?t.jsx(txe,{action:n,t:e.t}):typeof e.text=="string"&&/<dispatch-result\\b/.test(e.text)?t.jsx(kitsuneDispatchResultWrap,{...e}):t.jsx(lxe,{...e})}',
-    already: '/*kitsune-dispatch-result-v1*/',
+      'function u2(e){const n=pw(e.text);return n?t.jsx(txe,{action:n,t:e.t}):t.jsx(lxe,{...e})}',
+    ],
+    replace:
+      '/*kitsune-dispatch-result-v2*/const kitsuneDispatchResultLazy=d.lazy(()=>import("./kitsune-extras-ui.js").then(m=>({default:m.AgentDispatchResultCard})));function kitsuneDispatchResultWrap(e){const n=Mk(),s=oe(a=>a.locale),a=d.useCallback(r=>Dw(r,e.t||(o=>o)),[e.t]),r=t.jsx(lxe,{...e});return t.jsx(d.Suspense,{fallback:r,children:t.jsx(kitsuneDispatchResultLazy,{text:e.text,locale:s,BrandIcon:qt,Markdown:Ed,formatDuration:Pf,copyText:a,liveTitles:n,onOpenSession:e.onOpenSession,fallback:r})})}function u2(e){const n=pw(e.text);return n?t.jsx(txe,{action:n,t:e.t}):typeof e.text=="string"&&/<dispatch-(?:result|check)\\b/.test(e.text)?t.jsx(kitsuneDispatchResultWrap,{...e}):t.jsx(lxe,{...e})}',
+    already: '/*kitsune-dispatch-result-v2*/',
   });
 
   // 3i. Fork-Style Sidebar Session Tree for Dispatched Child Sessions (`WP`, `sje`, `Ki`):

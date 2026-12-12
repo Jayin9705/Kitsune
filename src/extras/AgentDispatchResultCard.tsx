@@ -61,6 +61,29 @@ export interface ParsedDispatchResultMessage {
   pending: ParsedDispatchPending | null;
 }
 
+export interface ParsedDispatchCheckItem {
+  target: string;
+  agent: string;
+  model: string | null;
+  workerSessionKey: string;
+  reason: string;
+  elapsedMs: number;
+  correctionRounds: number;
+  maxCorrectionRounds: number;
+  trigger: string;
+  phase: string;
+  activeTool: string | null;
+  recentTools: string | null;
+  pendingInteraction: string | null;
+  changedFiles: ParsedDispatchChangedFile[];
+  latestOutput: string;
+  rawBody: string;
+}
+
+export interface ParsedDispatchCheckMessage {
+  checks: ParsedDispatchCheckItem[];
+}
+
 // ---------------------------------------------------------------------------
 // Pure XML / Result Message Parser
 // ---------------------------------------------------------------------------
@@ -415,6 +438,92 @@ export function parseDispatchResultMessage(text: string): ParsedDispatchResultMe
   return { items, pending };
 }
 
+/**
+ * Parse `<dispatch-check ...>...</dispatch-check>` supervision check-in wakeups
+ * emitted by the backend watchdog so they render as calm, muted collapsible cards
+ * instead of raw XML user bubbles.
+ */
+export function parseDispatchCheckMessage(text: string): ParsedDispatchCheckMessage | null {
+  if (typeof text !== 'string' || !text.includes('<dispatch-check')) return null;
+
+  const src = text.replace(/\r\n?/g, '\n');
+  let pos = 0;
+  const skipWs = () => {
+    while (pos < src.length && /\s/.test(src[pos])) pos += 1;
+  };
+
+  skipWs();
+  if (!src.startsWith('<dispatch-check', pos)) return null;
+
+  const closeTag = '</dispatch-check>';
+  const checks: ParsedDispatchCheckItem[] = [];
+
+  while (pos < src.length) {
+    skipWs();
+    if (!src.startsWith('<dispatch-check', pos)) break;
+
+    const open = parseXmlTagOpening(src, pos, 'dispatch-check');
+    if (!open) return null;
+    const { attrs, endPos } = open;
+
+    let bodyStart = endPos;
+    if (src[bodyStart] === '\n') bodyStart += 1;
+    const closeIdx = src.indexOf(closeTag, bodyStart);
+    if (closeIdx === -1) return null;
+
+    const rawBody = src.slice(bodyStart, closeIdx).trim();
+    const lines = rawBody.split('\n');
+    let trigger = '';
+    let phase = '';
+    let activeTool: string | null = null;
+    let recentTools: string | null = null;
+    let pendingInteraction: string | null = null;
+    let changedFiles: ParsedDispatchChangedFile[] = [];
+    let latestOutput = '';
+
+    for (const line of lines) {
+      if (line.startsWith('Trigger: ')) trigger = line.slice('Trigger: '.length).trim();
+      else if (line.startsWith('Phase: ')) phase = line.slice('Phase: '.length).trim();
+      else if (line.startsWith('Active tool: ')) activeTool = line.slice('Active tool: '.length).trim() || null;
+      else if (line.startsWith('Recent tools: ')) recentTools = line.slice('Recent tools: '.length).trim() || null;
+      else if (line.startsWith('Pending interaction: '))
+        pendingInteraction = line.slice('Pending interaction: '.length).trim() || null;
+      else if (line.startsWith('Changed files: '))
+        changedFiles = parseChangedFilesLine(line.slice('Changed files: '.length));
+      else if (line.startsWith('Latest output: ')) latestOutput = line.slice('Latest output: '.length).trim();
+    }
+
+    const elapsedMs = Number.parseInt(attrs.elapsedMs ?? '', 10);
+    const correctionRounds = Number.parseInt(attrs.correctionRounds ?? '', 10);
+    const maxCorrectionRounds = Number.parseInt(attrs.maxCorrectionRounds ?? '', 10);
+
+    checks.push({
+      target: (attrs.target ?? '').trim() || (attrs.agent ?? '').trim() || (attrs.workerSessionKey ?? '').trim(),
+      agent: (attrs.agent ?? '').trim() || (attrs.workerSessionKey ?? '').split(':')[0] || '',
+      model: attrs.model && attrs.model.trim() ? attrs.model.trim() : null,
+      workerSessionKey: (attrs.workerSessionKey ?? '').trim(),
+      reason: (attrs.reason ?? 'milestone').trim() || 'milestone',
+      elapsedMs: Number.isFinite(elapsedMs) && elapsedMs > 0 ? elapsedMs : 0,
+      correctionRounds: Number.isFinite(correctionRounds) && correctionRounds >= 0 ? correctionRounds : 0,
+      maxCorrectionRounds: Number.isFinite(maxCorrectionRounds) && maxCorrectionRounds >= 0 ? maxCorrectionRounds : 2,
+      trigger,
+      phase,
+      activeTool,
+      recentTools,
+      pendingInteraction,
+      changedFiles,
+      latestOutput,
+      rawBody,
+    });
+
+    pos = closeIdx + closeTag.length;
+  }
+
+  skipWs();
+  if (checks.length === 0 || pos < src.length) return null;
+  return { checks };
+}
+
 // ---------------------------------------------------------------------------
 // Localization & Formatting Helpers
 // ---------------------------------------------------------------------------
@@ -441,6 +550,13 @@ interface ResultCardCopy {
   usageOut: string;
   usageCached: string;
   binaryTag: string;
+  checkBadgeMilestone: string;
+  checkBadgeStalled: string;
+  checkBadgeBlocked: string;
+  checkBadgeErrorLoop: string;
+  checkActiveToolLabel: string;
+  checkRecentToolsLabel: string;
+  checkLatestOutputLabel: string;
 }
 
 const RESULT_COPY: Record<ExtrasLocale, ResultCardCopy> = {
@@ -466,6 +582,13 @@ const RESULT_COPY: Record<ExtrasLocale, ResultCardCopy> = {
     usageOut: '输出',
     usageCached: '缓存',
     binaryTag: '二进制',
+    checkBadgeMilestone: '定时巡检',
+    checkBadgeStalled: '停滞告警',
+    checkBadgeBlocked: '等待审批',
+    checkBadgeErrorLoop: '连续出错',
+    checkActiveToolLabel: '当前工具',
+    checkRecentToolsLabel: '最近步骤',
+    checkLatestOutputLabel: '最新输出',
   },
   en: {
     statusDone: 'Done',
@@ -489,6 +612,13 @@ const RESULT_COPY: Record<ExtrasLocale, ResultCardCopy> = {
     usageOut: 'out',
     usageCached: 'cached',
     binaryTag: 'binary',
+    checkBadgeMilestone: 'Check-in',
+    checkBadgeStalled: 'Stalled',
+    checkBadgeBlocked: 'Needs Approval',
+    checkBadgeErrorLoop: 'Error Loop',
+    checkActiveToolLabel: 'Active tool',
+    checkRecentToolsLabel: 'Recent tools',
+    checkLatestOutputLabel: 'Latest output',
   },
   ja: {
     statusDone: '完了',
@@ -512,6 +642,13 @@ const RESULT_COPY: Record<ExtrasLocale, ResultCardCopy> = {
     usageOut: '出力',
     usageCached: 'キャッシュ',
     binaryTag: 'バイナリ',
+    checkBadgeMilestone: '定期確認',
+    checkBadgeStalled: '停滞検知',
+    checkBadgeBlocked: '承認待ち',
+    checkBadgeErrorLoop: '連続エラー',
+    checkActiveToolLabel: '実行中ツール',
+    checkRecentToolsLabel: '直近ステップ',
+    checkLatestOutputLabel: '最新出力',
   },
 };
 
@@ -971,11 +1108,153 @@ export function AgentDispatchResultCard({
   const loc = normalizeLocale(locale);
   const copy = RESULT_COPY[loc];
   const parsed = useMemo(() => parseDispatchResultMessage(text), [text]);
+  const parsedChecks = useMemo(() => (parsed ? null : parseDispatchCheckMessage(text)), [parsed, text]);
   const [expandedMap, setExpandedMap] = useState<Record<string, boolean>>({});
 
   const toggleItem = useCallback((key: string) => {
     setExpandedMap((prev) => ({ ...prev, [key]: !prev[key] }));
   }, []);
+
+  if (!parsed && parsedChecks) {
+    const checkReasonLabel = (reason: string): string => {
+      if (reason === 'stalled') return copy.checkBadgeStalled;
+      if (reason === 'blocked_interaction') return copy.checkBadgeBlocked;
+      if (reason === 'error_loop') return copy.checkBadgeErrorLoop;
+      return copy.checkBadgeMilestone;
+    };
+
+    return (
+      <div
+        className="ad-rc-card is-check"
+        data-dispatch-check-card=""
+        data-dispatch-check-count={parsedChecks.checks.length}
+      >
+        <div className="ad-rc-list">
+          {parsedChecks.checks.map((chk, idx) => {
+            const key = `chk-${chk.workerSessionKey || chk.target}#${idx}`;
+            const expanded = Boolean(expandedMap[key]);
+            const isWarn =
+              chk.reason === 'stalled' ||
+              chk.reason === 'blocked_interaction' ||
+              chk.reason === 'error_loop';
+            const liveTitle = chk.workerSessionKey ? liveTitles?.get(chk.workerSessionKey)?.trim() || '' : '';
+            const displayTitle = liveTitle || chk.target || chk.agent;
+            const modelLabel = formatDispatchModelLabel(chk.model);
+            const durationLabel =
+              chk.elapsedMs > 0
+                ? formatDuration
+                  ? formatDuration(chk.elapsedMs)
+                  : fallbackFormatDuration(chk.elapsedMs)
+                : '';
+            const preview = chk.pendingInteraction || chk.activeTool || chk.trigger || chk.latestOutput;
+
+            return (
+              <div
+                key={key}
+                className={`ad-rc-item is-check${expanded ? ' is-open' : ''}${isWarn ? ' is-warn' : ''}`}
+                data-dispatch-check-item={chk.workerSessionKey || chk.target}
+                data-dispatch-check-reason={chk.reason}
+              >
+                <div className="ad-rc-head">
+                  <button
+                    type="button"
+                    className="ad-rc-toggle"
+                    data-dispatch-toggle=""
+                    aria-expanded={expanded}
+                    aria-label={expanded ? copy.collapseDetails : copy.expandDetails}
+                    onClick={() => toggleItem(key)}
+                  >
+                    <span className="ad-rc-head-l">
+                      <span className="ad-rc-brand" aria-hidden="true">
+                        {BrandIcon && chk.agent ? (
+                          <BrandIcon brand={chk.agent} size={15} />
+                        ) : (
+                          <span className="ad-rc-monogram">{getAgentMonogram(chk.agent || chk.target)}</span>
+                        )}
+                      </span>
+                      <span className="ad-rc-title" title={displayTitle}>
+                        {displayTitle}
+                      </span>
+                      <span className={`ad-rc-status ${isWarn ? 'is-warn' : 'is-check'}`}>
+                        {checkReasonLabel(chk.reason)}
+                      </span>
+                      {modelLabel && (
+                        <span className="ad-rc-chip ad-rc-model" title={modelLabel}>
+                          {modelLabel}
+                        </span>
+                      )}
+                    </span>
+                    <span className="ad-rc-head-meta">
+                      <DiffBadge files={chk.changedFiles} copy={copy} />
+                      {durationLabel && <span className="ad-rc-dur">{durationLabel}</span>}
+                      <ChevronIcon expanded={expanded} />
+                    </span>
+                  </button>
+                  {onOpenSession && chk.workerSessionKey && (
+                    <button
+                      type="button"
+                      className="ad-rc-open-btn"
+                      data-dispatch-open-session={chk.workerSessionKey}
+                      title={copy.openFullSubSession}
+                      onClick={(ev) => {
+                        ev.stopPropagation();
+                        onOpenSession(chk.workerSessionKey);
+                      }}
+                    >
+                      <OpenSessionIcon />
+                      <span>{copy.openSubSession}</span>
+                    </button>
+                  )}
+                </div>
+
+                {!expanded && preview && (
+                  <div className="ad-rc-preview" onClick={() => toggleItem(key)} role="presentation">
+                    {preview}
+                  </div>
+                )}
+
+                {expanded && (
+                  <div className="ad-rc-body" data-dispatch-check-body="">
+                    {chk.trigger && <div className="ad-rc-check-line">{chk.trigger}</div>}
+                    {chk.activeTool && (
+                      <div className="ad-rc-check-line">
+                        <strong>{copy.checkActiveToolLabel}:</strong> {chk.activeTool}
+                      </div>
+                    )}
+                    {chk.recentTools && (
+                      <div className="ad-rc-check-line">
+                        <strong>{copy.checkRecentToolsLabel}:</strong> {chk.recentTools}
+                      </div>
+                    )}
+                    {chk.changedFiles.length > 0 && (
+                      <div className="ad-rc-files" aria-label={copy.changedFilesLabel}>
+                        {chk.changedFiles.map((file, fIdx) => (
+                          <span key={`${file.path}-${fIdx}`} className="ad-rc-file-chip" title={file.path}>
+                            <span className="ad-rc-file-name">{getFileBasename(file.path)}</span>
+                            {(file.added !== undefined || file.removed !== undefined) && (
+                              <span className="ad-rc-file-stat">
+                                <span className="ad-rc-diff-add">+{file.added ?? 0}</span>
+                                <span className="ad-rc-diff-del">-{file.removed ?? 0}</span>
+                              </span>
+                            )}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    {chk.latestOutput && (
+                      <div className="ad-rc-check-line">
+                        <strong>{copy.checkLatestOutputLabel}:</strong> {chk.latestOutput}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
 
   if (!parsed) {
     return fallback !== undefined ? <>{fallback}</> : null;

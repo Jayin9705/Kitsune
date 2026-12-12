@@ -10,7 +10,14 @@
  */
 
 import {
+  DEFAULT_MAX_CORRECTION_ROUNDS,
+  DEFAULT_SUPERVISION_CHECK_INTERVAL_SEC,
+  DEFAULT_SUPERVISION_MODE,
+  DISPATCH_SUPERVISION_MODES,
+  MAX_CORRECTION_ROUNDS_LIMIT,
   MAX_DISPATCH_CUSTOM_PROMPT_CHARS,
+  MAX_SUPERVISION_CHECK_INTERVAL_SEC,
+  MIN_SUPERVISION_CHECK_INTERVAL_SEC,
   PERMISSION_TIERS,
   createDefaultCliDispatchConfig,
   formatDispatchModelLabel,
@@ -20,13 +27,20 @@ import {
   type DispatchCatalogResponse,
   type DispatchConfigSaveRequest,
   type DispatchEffortOption,
+  type DispatchLiveToolSummary,
   type DispatchModelOption,
+  type DispatchProgressResponse,
   type DispatchResetWorkerRequest,
   type DispatchResetWorkerResponse,
   type DispatchStateResponse,
+  type DispatchStopWorkerRequest,
+  type DispatchStopWorkerResponse,
+  type DispatchSupervisionMode,
   type DispatchTargetConfig,
   type DispatchTriggerMode,
+  type DispatchWatchdogAlert,
   type DispatchWorkerBinding,
+  type DispatchWorkerLiveProgress,
   type DispatchWorkerStatus,
   type DispatchWorkersResponse,
   type PermissionTier,
@@ -35,6 +49,13 @@ import { resetExtrasServerCache, resolveServerInfo } from './api';
 
 const VALID_TIERS = new Set<string>(PERMISSION_TIERS);
 const VALID_WORKER_STATUSES = new Set<DispatchWorkerStatus>(['idle', 'running', 'error']);
+const VALID_SUPERVISION_MODES = new Set<string>(DISPATCH_SUPERVISION_MODES);
+const VALID_WATCHDOG_ALERTS = new Set<DispatchWatchdogAlert>([
+  'stalled',
+  'blocked_interaction',
+  'error_loop',
+  'milestone',
+]);
 const STATE_TTL_MS = 3000;
 const CATALOG_TTL_MS = 60_000;
 
@@ -194,6 +215,19 @@ export function normalizeCliDispatchConfig(raw: unknown): CliDispatchConfig {
         : undefined;
   const triggerMode: DispatchTriggerMode = obj.triggerMode === 'on-demand' ? 'on-demand' : 'active';
   const customPrompt = normalizeCustomPrompt(obj.customPrompt);
+  const supervisionMode: DispatchSupervisionMode =
+    typeof obj.supervisionMode === 'string' && VALID_SUPERVISION_MODES.has(obj.supervisionMode.trim())
+      ? (obj.supervisionMode.trim() as DispatchSupervisionMode)
+      : DEFAULT_SUPERVISION_MODE;
+  const rawInterval = typeof obj.checkIntervalSec === 'number' ? obj.checkIntervalSec : Number(obj.checkIntervalSec);
+  const checkIntervalSec = Number.isFinite(rawInterval)
+    ? Math.max(MIN_SUPERVISION_CHECK_INTERVAL_SEC, Math.min(MAX_SUPERVISION_CHECK_INTERVAL_SEC, Math.round(rawInterval)))
+    : DEFAULT_SUPERVISION_CHECK_INTERVAL_SEC;
+  const rawMaxCorr =
+    typeof obj.maxCorrectionRounds === 'number' ? obj.maxCorrectionRounds : Number(obj.maxCorrectionRounds);
+  const maxCorrectionRounds = Number.isFinite(rawMaxCorr)
+    ? Math.max(0, Math.min(MAX_CORRECTION_ROUNDS_LIMIT, Math.round(rawMaxCorr)))
+    : DEFAULT_MAX_CORRECTION_ROUNDS;
 
   return {
     enabled: Boolean(obj.enabled),
@@ -201,6 +235,9 @@ export function normalizeCliDispatchConfig(raw: unknown): CliDispatchConfig {
     reuseSession: typeof obj.reuseSession === 'boolean' ? obj.reuseSession : true,
     targets,
     customPrompt,
+    supervisionMode,
+    checkIntervalSec,
+    maxCorrectionRounds,
     ...(permissionCap ? { permissionCap } : {}),
   };
 }
@@ -382,6 +419,120 @@ export function normalizeDispatchCatalog(raw: unknown, fallbackAgent = ''): Disp
   };
 }
 
+export function normalizeWorkerLiveProgress(raw: unknown): DispatchWorkerLiveProgress | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const workerSessionKey = typeof obj.workerSessionKey === 'string' ? obj.workerSessionKey.trim() : '';
+  const parentSessionKey = typeof obj.parentSessionKey === 'string' ? obj.parentSessionKey.trim() : '';
+  const workerAgent = typeof obj.workerAgent === 'string' ? obj.workerAgent.trim() : '';
+  if (!workerSessionKey || !workerAgent) return null;
+
+  const rawStatus = typeof obj.status === 'string' ? obj.status.trim() : 'idle';
+  const status: DispatchWorkerStatus = VALID_WORKER_STATUSES.has(rawStatus as DispatchWorkerStatus)
+    ? (rawStatus as DispatchWorkerStatus)
+    : 'idle';
+
+  const normTool = (t: unknown): DispatchLiveToolSummary | null => {
+    if (!t || typeof t !== 'object') return null;
+    const tr = t as Record<string, unknown>;
+    const name = typeof tr.name === 'string' && tr.name.trim() ? tr.name.trim() : '';
+    if (!name) return null;
+    const st = typeof tr.status === 'string' && tr.status.trim() ? tr.status.trim() : 'done';
+    const summary = typeof tr.summary === 'string' && tr.summary.trim() ? tr.summary.trim() : undefined;
+    return { name, status: st, ...(summary ? { summary } : {}) };
+  };
+
+  const activeTool = normTool(obj.activeTool);
+  const recentTools: DispatchLiveToolSummary[] = Array.isArray(obj.recentTools)
+    ? obj.recentTools.map(normTool).filter((x): x is DispatchLiveToolSummary => x !== null)
+    : [];
+
+  const changedFiles: Array<{ path: string; added?: number; removed?: number; binary?: boolean }> = [];
+  if (Array.isArray(obj.changedFiles)) {
+    for (const f of obj.changedFiles) {
+      if (!f || typeof f !== 'object') continue;
+      const fr = f as Record<string, unknown>;
+      const p = typeof fr.path === 'string' ? fr.path.trim() : '';
+      if (!p) continue;
+      changedFiles.push({
+        path: p,
+        ...(typeof fr.added === 'number' && Number.isFinite(fr.added) ? { added: fr.added } : {}),
+        ...(typeof fr.removed === 'number' && Number.isFinite(fr.removed) ? { removed: fr.removed } : {}),
+        ...(fr.binary === true ? { binary: true } : {}),
+      });
+    }
+  }
+
+  const rawAlert = typeof obj.alert === 'string' ? obj.alert.trim() : '';
+  const alert: DispatchWatchdogAlert | null = VALID_WATCHDOG_ALERTS.has(rawAlert as DispatchWatchdogAlert)
+    ? (rawAlert as DispatchWatchdogAlert)
+    : null;
+
+  return {
+    workerSessionKey,
+    parentSessionKey,
+    targetId: typeof obj.targetId === 'string' ? obj.targetId.trim() : '',
+    targetAlias: typeof obj.targetAlias === 'string' && obj.targetAlias.trim() ? obj.targetAlias.trim() : workerAgent,
+    workerAgent,
+    workerModel: typeof obj.workerModel === 'string' && obj.workerModel.trim() ? obj.workerModel.trim() : null,
+    inheritedTier: normalizePermissionTier(obj.inheritedTier, 'ask'),
+    status,
+    phase: typeof obj.phase === 'string' && obj.phase.trim() ? obj.phase.trim() : status,
+    turns: typeof obj.turns === 'number' && Number.isFinite(obj.turns) && obj.turns >= 0 ? Math.round(obj.turns) : 0,
+    correctionRounds:
+      typeof obj.correctionRounds === 'number' && Number.isFinite(obj.correctionRounds) && obj.correctionRounds >= 0
+        ? Math.round(obj.correctionRounds)
+        : 0,
+    startedAt: typeof obj.startedAt === 'number' && Number.isFinite(obj.startedAt) ? obj.startedAt : 0,
+    elapsedMs: typeof obj.elapsedMs === 'number' && Number.isFinite(obj.elapsedMs) && obj.elapsedMs >= 0 ? obj.elapsedMs : 0,
+    lastActivityAt: typeof obj.lastActivityAt === 'number' && Number.isFinite(obj.lastActivityAt) ? obj.lastActivityAt : 0,
+    activeTool,
+    recentTools,
+    toolCallCount:
+      typeof obj.toolCallCount === 'number' && Number.isFinite(obj.toolCallCount) && obj.toolCallCount >= 0
+        ? Math.round(obj.toolCallCount)
+        : recentTools.length,
+    changedFilesCount:
+      typeof obj.changedFilesCount === 'number' && Number.isFinite(obj.changedFilesCount) && obj.changedFilesCount >= 0
+        ? Math.round(obj.changedFilesCount)
+        : changedFiles.length,
+    changedFiles,
+    textPreview: typeof obj.textPreview === 'string' ? obj.textPreview : '',
+    pendingInteraction:
+      typeof obj.pendingInteraction === 'string' && obj.pendingInteraction.trim()
+        ? obj.pendingInteraction.trim()
+        : null,
+    alert,
+    alertDetail: typeof obj.alertDetail === 'string' && obj.alertDetail.trim() ? obj.alertDetail.trim() : null,
+    error: typeof obj.error === 'string' && obj.error.trim() ? obj.error.trim() : null,
+  };
+}
+
+export function normalizeDispatchProgress(raw: unknown, fallbackParentKey: string | null = null): DispatchProgressResponse {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const workers: DispatchWorkerLiveProgress[] = [];
+  if (Array.isArray(obj.workers)) {
+    for (const item of obj.workers) {
+      const norm = normalizeWorkerLiveProgress(item);
+      if (norm) workers.push(norm);
+    }
+  }
+  const runningCount =
+    typeof obj.runningCount === 'number' && Number.isFinite(obj.runningCount) && obj.runningCount >= 0
+      ? Math.round(obj.runningCount)
+      : workers.filter((w) => w.status === 'running').length;
+  return {
+    ok: true,
+    parentSessionKey:
+      typeof obj.parentSessionKey === 'string' && obj.parentSessionKey.trim()
+        ? obj.parentSessionKey.trim()
+        : fallbackParentKey,
+    runningCount,
+    workers,
+    updatedAt: typeof obj.updatedAt === 'number' && Number.isFinite(obj.updatedAt) ? obj.updatedAt : Date.now(),
+  };
+}
+
 // ---------------------------------------------------------------------------
 // REST API Wrapper
 // ---------------------------------------------------------------------------
@@ -435,6 +586,27 @@ export const agentDispatchApi = {
     const removed =
       typeof raw?.removed === 'number' && Number.isFinite(raw.removed) ? Math.max(0, Math.round(raw.removed)) : 0;
     return { ok: true, removed, workers };
+  },
+
+  async getProgress(parentSessionKey?: string): Promise<DispatchProgressResponse> {
+    const raw = await dispatchGet<unknown>('/api/agent-dispatch/progress', {
+      parentSessionKey: parentSessionKey || undefined,
+    });
+    return normalizeDispatchProgress(raw, parentSessionKey || null);
+  },
+
+  async stopWorker(req: DispatchStopWorkerRequest): Promise<DispatchStopWorkerResponse> {
+    const raw = await dispatchPost<Record<string, unknown>>('/api/agent-dispatch/stop-worker', req);
+    const workers: DispatchWorkerLiveProgress[] = [];
+    if (Array.isArray(raw?.workers)) {
+      for (const item of raw.workers) {
+        const norm = normalizeWorkerLiveProgress(item);
+        if (norm) workers.push(norm);
+      }
+    }
+    const stopped =
+      typeof raw?.stopped === 'number' && Number.isFinite(raw.stopped) ? Math.max(0, Math.round(raw.stopped)) : 0;
+    return { ok: true, stopped, workers };
   },
 };
 

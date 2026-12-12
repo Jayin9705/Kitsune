@@ -12,8 +12,11 @@ import {
 import {
   DISPATCH_DISABLED_NOTICE,
   DISPATCH_TOOL_NAME,
+  INSPECT_WORKER_TOOL_NAME,
   RESET_WORKER_TOOL_NAME,
   RUNNABLE_DISPATCH_AGENT_IDS,
+  STEER_WORKER_TOOL_NAME,
+  STOP_WORKER_TOOL_NAME,
   buildDispatchPolicyPrompt,
   createAgentDispatchService,
   extractChangedFilesFromToolCalls,
@@ -717,7 +720,13 @@ describe('Agent Dispatch Execution: Subagent Async Dispatch, Reuse, Live Permiss
 
       // Tools exposed to brain: async description, NO timeoutSec in schema, isLongTool -> false
       const tools = svc.getTools(parentKey);
-      expect(tools.map((t) => t.name)).toEqual([DISPATCH_TOOL_NAME, RESET_WORKER_TOOL_NAME]);
+      expect(tools.map((t) => t.name)).toEqual([
+        DISPATCH_TOOL_NAME,
+        INSPECT_WORKER_TOOL_NAME,
+        STEER_WORKER_TOOL_NAME,
+        STOP_WORKER_TOOL_NAME,
+        RESET_WORKER_TOOL_NAME,
+      ]);
       expect(tools[0].description).toContain('Async delegate');
       expect(tools[0].description).toContain('Returns immediately');
       expect((tools[0].inputSchema.properties as Record<string, unknown>).timeoutSec).toBeUndefined();
@@ -1326,8 +1335,8 @@ describe('Agent Dispatch Execution: Subagent Async Dispatch, Reuse, Live Permiss
       { id: 'a', alias: 'A', agent: 'claude', model: 'sonnet', effort: 'high', roleNote: 'Review', enabled: true },
     ]);
     expect(pBase).not.toContain('<custom-dispatch-rules>');
-    expect(pBase.length).toBeLessThan(820);
-    expect(pA.length).toBeLessThan(1000);
+    expect(pBase.length).toBeLessThan(1150);
+    expect(pA.length).toBeLessThan(1350);
 
     // Sanitizer upgrades legacy on-demand, trims & clamps customPrompt at 2000 chars, and silently ignores legacy timeoutSec
     const longPrompt = 'x'.repeat(2500);
@@ -2799,7 +2808,7 @@ describe('Agent Dispatch Optimizations: Strict Reuse, Auto-Naming, Wait-All Barr
 
       // Normal user session receives tools, policy prompt, and active MCP signature
       const normalKey = 'antigravity:normal-1';
-      expect(svc.getTools(normalKey)).toHaveLength(2);
+      expect(svc.getTools(normalKey)).toHaveLength(5);
       expect(svc.getPolicyPrompt('antigravity', normalKey, true).prefix).toContain('<agent-dispatch mode="active">');
       expect(svc.getMcpSignature('antigravity', normalKey)).toMatch(/^1-[0-9a-f]{8}$/);
 
@@ -2827,6 +2836,287 @@ describe('Agent Dispatch Optimizations: Strict Reuse, Auto-Naming, Wait-All Barr
       expect(svc.getMcpSignature('antigravity', judgeKey)).toBe('0');
       expect(svc.getMcpSignature('antigravity', 'judge-1')).toBe('0');
       expect((await svc.callTool(RESET_WORKER_TOOL_NAME, {}, judgeKey)).ok).toBe(false);
+    } finally {
+      svc.dispose();
+    }
+  });
+});
+
+describe('Agent Dispatch Live Progress, Supervision Watchdog & Steer/Stop Tools', () => {
+  it('sanitizes supervision config defaults and clamps checkIntervalSec and maxCorrectionRounds', () => {
+    const def = sanitizeCliDispatchConfig({ enabled: true, targets: [] });
+    expect(def.supervisionMode).toBe('milestone');
+    expect(def.checkIntervalSec).toBe(90);
+    expect(def.maxCorrectionRounds).toBe(2);
+
+    const clamped = sanitizeCliDispatchConfig({
+      enabled: true,
+      supervisionMode: 'watchdog',
+      checkIntervalSec: 5,
+      maxCorrectionRounds: 99,
+      targets: [],
+    });
+    expect(clamped.supervisionMode).toBe('watchdog');
+    expect(clamped.checkIntervalSec).toBe(30);
+    expect(clamped.maxCorrectionRounds).toBe(5);
+
+    const highClamped = sanitizeCliDispatchConfig({
+      enabled: true,
+      supervisionMode: 'invalid-mode',
+      checkIntervalSec: 9999,
+      maxCorrectionRounds: -3,
+      targets: [],
+    });
+    expect(highClamped.supervisionMode).toBe('milestone');
+    expect(highClamped.checkIntervalSec).toBe(600);
+    expect(highClamped.maxCorrectionRounds).toBe(0);
+  });
+
+  it('exposes live worker progress via getLiveProgress / HTTP /api/agent-dispatch/progress and inspect_dispatched_worker', async () => {
+    const homeDir = makeTmpDir('kitsune-ad-sup-');
+    const mock = createMockHost();
+    const routes = new Map<string, (c: AgentDispatchRouteContext) => unknown>();
+    const app: AgentDispatchHonoAppLike = {
+      get: (p, h) => routes.set(`GET ${p}`, h),
+      post: (p, h) => routes.set(`POST ${p}`, h),
+    };
+    const { service: svc, dispose } = mountAgentDispatch({
+      app,
+      host: mock.host,
+      homeDir,
+      registerGlobalBridge: false,
+      watchdogTickMs: 60_000,
+    });
+
+    try {
+      await svc.saveConfig({
+        agent: 'antigravity',
+        config: {
+          enabled: true,
+          triggerMode: 'active',
+          reuseSession: true,
+          customPrompt: '',
+          supervisionMode: 'milestone',
+          checkIntervalSec: 90,
+          maxCorrectionRounds: 2,
+          targets: [
+            { id: 'vibe-1', alias: 'Vibe Coder', agent: 'vibe', model: 'deepseek-chat', effort: null, roleNote: '', enabled: true },
+          ],
+        },
+      });
+
+      const parentKey = 'antigravity:parent-live-1';
+      const disp = await svc.callTool(DISPATCH_TOOL_NAME, { task: 'Edit foo.ts and run tests' }, parentKey);
+      expect(disp.ok).toBe(true);
+      const { workerSessionKey, taskId } = JSON.parse(disp.message);
+
+      // Simulate live worker snapshot with active tool, changed file, and output text
+      mock.snapshots.set(workerSessionKey, {
+        taskId,
+        phase: 'streaming',
+        text: 'Reading project files...\nApplying edit to src/foo.ts',
+        toolCalls: [
+          {
+            id: 'tc-1',
+            name: 'edit_file',
+            status: 'done',
+            summary: 'src/foo.ts',
+            stat: { files: [{ path: 'src/foo.ts', added: 12, removed: 3 }] },
+          },
+          {
+            id: 'tc-2',
+            name: 'run_command',
+            status: 'running',
+            summary: 'npx vitest run',
+          },
+        ],
+      });
+
+      // 1) Direct service method
+      const prog = svc.getLiveProgress(parentKey);
+      expect(prog.runningCount).toBe(1);
+      expect(prog.workers).toHaveLength(1);
+      const w = prog.workers[0];
+      expect(w.workerSessionKey).toBe(workerSessionKey);
+      expect(w.status).toBe('running');
+      expect(w.phase).toBe('streaming');
+      expect(w.activeTool?.name).toBe('run_command');
+      expect(w.activeTool?.summary).toBe('npx vitest run');
+      expect(w.changedFilesCount).toBe(1);
+      expect(w.changedFiles[0].path).toBe('src/foo.ts');
+      expect(w.textPreview).toContain('Applying edit to src/foo.ts');
+
+      // 2) HTTP route GET /api/agent-dispatch/progress
+      const progressHandler = routes.get('GET /api/agent-dispatch/progress');
+      expect(progressHandler).toBeDefined();
+      let httpPayload: unknown = null;
+      await progressHandler!({
+        req: { query: (k) => (k === 'parentSessionKey' ? parentKey : undefined), text: async () => '' },
+        json: (data) => {
+          httpPayload = data;
+          return data;
+        },
+      });
+      expect((httpPayload as { runningCount: number }).runningCount).toBe(1);
+
+      // 3) MCP tool inspect_dispatched_worker
+      const insp = await svc.callTool(INSPECT_WORKER_TOOL_NAME, { target: 'Vibe Coder' }, parentKey);
+      expect(insp.ok).toBe(true);
+      const inspBody = JSON.parse(insp.message);
+      expect(inspBody.runningCount).toBe(1);
+      expect(inspBody.workers[0].activeTool.name).toBe('run_command');
+    } finally {
+      dispose();
+    }
+  });
+
+  it('steers a running worker on the same reused session, enforces maxCorrectionRounds, and supports stop_dispatched_worker', async () => {
+    const homeDir = makeTmpDir('kitsune-ad-sup-');
+    const mock = createMockHost();
+    const svc = createAgentDispatchService({
+      host: mock.host,
+      homeDir,
+      registerGlobalBridge: false,
+      watchdogTickMs: 60_000,
+    });
+
+    try {
+      await svc.saveConfig({
+        agent: 'antigravity',
+        config: {
+          enabled: true,
+          triggerMode: 'active',
+          reuseSession: true,
+          customPrompt: '',
+          supervisionMode: 'watchdog',
+          maxCorrectionRounds: 2,
+          targets: [
+            { id: 'vibe-1', alias: 'Vibe Coder', agent: 'vibe', model: null, effort: null, roleNote: '', enabled: true },
+          ],
+        },
+      });
+
+      const parentKey = 'antigravity:parent-steer-1';
+      const disp = await svc.callTool(DISPATCH_TOOL_NAME, { task: 'Implement parser' }, parentKey);
+      expect(disp.ok).toBe(true);
+      const { workerSessionKey } = JSON.parse(disp.message);
+
+      // Steer #1 while worker is running -> stops current turn and sends correction on same workerSessionKey
+      const steer1 = await svc.callTool(
+        STEER_WORKER_TOOL_NAME,
+        { workerSessionKey, instruction: 'Use streaming parser instead of regex' },
+        parentKey,
+      );
+      expect(steer1.ok).toBe(true);
+      const s1 = JSON.parse(steer1.message);
+      expect(s1.status).toBe('steered');
+      expect(s1.workerSessionKey).toBe(workerSessionKey);
+      expect(s1.correctionRounds).toBe(1);
+      expect(mock.stoppedKeys).toContain(workerSessionKey);
+      const lastPrompt = mock.promptCalls[mock.promptCalls.length - 1];
+      expect(lastPrompt.req.sessionKey).toBe(workerSessionKey);
+      expect(String(lastPrompt.req.prompt)).toContain('[Supervisor Correction #1/2]');
+      expect(String(lastPrompt.req.prompt)).toContain('Use streaming parser instead of regex');
+
+      // Steer #2 succeeds
+      const steer2 = await svc.callTool(
+        STEER_WORKER_TOOL_NAME,
+        { workerSessionKey, instruction: 'Also handle empty input' },
+        parentKey,
+      );
+      expect(steer2.ok).toBe(true);
+      expect(JSON.parse(steer2.message).correctionRounds).toBe(2);
+
+      // Steer #3 hits maxCorrectionRounds ceiling
+      const steer3 = await svc.callTool(
+        STEER_WORKER_TOOL_NAME,
+        { workerSessionKey, instruction: 'One more tweak' },
+        parentKey,
+      );
+      expect(steer3.ok).toBe(false);
+      expect(JSON.parse(steer3.message).status).toBe('max_corrections_reached');
+
+      // stop_dispatched_worker cleanly stops running worker without deleting reusable slot
+      const stopRes = await svc.callTool(STOP_WORKER_TOOL_NAME, { workerSessionKey }, parentKey);
+      expect(stopRes.ok).toBe(true);
+      expect(JSON.parse(stopRes.message).stopped).toBe(1);
+      expect(svc.getLiveProgress(parentKey).runningCount).toBe(0);
+      expect(svc.listWorkers(parentKey).map((w) => w.workerSessionKey)).toContain(workerSessionKey);
+    } finally {
+      svc.dispose();
+    }
+  });
+
+  it('watchdog detects blocked_interaction, error_loop, and stalled workers and emits <dispatch-check> wakeups to idle parent', async () => {
+    const homeDir = makeTmpDir('kitsune-ad-sup-');
+    const mock = createMockHost();
+    const svc = createAgentDispatchService({
+      host: mock.host,
+      homeDir,
+      registerGlobalBridge: false,
+      watchdogTickMs: 60_000,
+      stallThresholdMs: 30,
+      checkCooldownMs: 0,
+    });
+
+    try {
+      await svc.saveConfig({
+        agent: 'antigravity',
+        config: {
+          enabled: true,
+          triggerMode: 'active',
+          reuseSession: true,
+          customPrompt: '',
+          supervisionMode: 'watchdog',
+          maxCorrectionRounds: 2,
+          targets: [
+            { id: 'vibe-1', alias: 'Vibe Coder', agent: 'vibe', model: 'deepseek-chat', effort: null, roleNote: '', enabled: true },
+          ],
+        },
+      });
+
+      const parentKey = 'antigravity:parent-wd-1';
+      const disp = await svc.callTool(DISPATCH_TOOL_NAME, { task: 'Fix failing tests' }, parentKey);
+      const { workerSessionKey, taskId } = JSON.parse(disp.message);
+
+      // 1) Consecutive error loop (>=3 failed tool calls) -> fires <dispatch-check reason="error_loop">
+      mock.snapshots.set(workerSessionKey, {
+        taskId,
+        phase: 'streaming',
+        text: 'Retrying test...',
+        toolCalls: [
+          { name: 'run_command', status: 'failed', summary: 'vitest #1' },
+          { name: 'run_command', status: 'failed', summary: 'vitest #2' },
+          { name: 'run_command', status: 'failed', summary: 'vitest #3' },
+        ],
+      });
+      svc.runWatchdogTick();
+      await new Promise((r) => setTimeout(r, 20));
+      const checkCall1 = mock.promptCalls.find(
+        (c) => c.req.sessionKey === parentKey && String(c.req.prompt).includes('<dispatch-check'),
+      );
+      expect(checkCall1).toBeDefined();
+      expect(String(checkCall1!.req.prompt)).toContain('reason="error_loop"');
+      expect(svc.getLiveProgress(parentKey).workers[0].alert).toBe('error_loop');
+
+      // Settle the parent check-in turn so parent becomes idle again before next watchdog tick
+      mock.emitSettled(parentKey, mock.host.liveTaskId?.(parentKey) ?? 't-check-1', { text: 'Acknowledged check-in' });
+
+      // 2) Blocked interaction -> fires <dispatch-check reason="blocked_interaction">
+      mock.snapshots.set(workerSessionKey, {
+        taskId,
+        phase: 'streaming',
+        text: 'Need permission',
+        interactions: [{ promptId: 'p1', kind: 'approval', title: 'Allow rm -rf build?' }],
+      });
+      svc.runWatchdogTick();
+      await new Promise((r) => setTimeout(r, 20));
+      const checkCalls = mock.promptCalls.filter(
+        (c) => c.req.sessionKey === parentKey && String(c.req.prompt).includes('<dispatch-check'),
+      );
+      expect(checkCalls.length).toBe(2);
+      expect(String(checkCalls[1].req.prompt)).toContain('reason="blocked_interaction"');
+      expect(String(checkCalls[1].req.prompt)).toContain('Allow rm -rf build?');
     } finally {
       svc.dispose();
     }

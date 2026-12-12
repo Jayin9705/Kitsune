@@ -26,6 +26,15 @@ interface FooterHelpers {
   kitsuneTtfbKey: (sessionKey: string, taskId?: string | null, startedAt?: number | null) => string;
   kitsuneIsSeparateThoughtAgent: (agent: unknown) => boolean;
   kitsuneEffectiveOut: (row: Record<string, unknown> | null) => number;
+  kitsuneDecodeMs: (row: Record<string, unknown> | null) => number | null;
+  kitsuneEstimateTokens: (text: unknown, reasoning?: unknown) => number;
+  kitsuneLiveTokenCount: (estTokens: unknown, usage: unknown, agent: unknown) => number;
+  kitsuneStepLiveTps: (
+    st: { firstOutTs: number; lastChunkTs: number; lastTokens: number; activeMs: number },
+    now: number,
+    tokens: number,
+    hasOut: boolean,
+  ) => number | null;
   kitsuneRecordTtfb: (key: string, ms: number) => void;
   kitsuneTtfbMap: Map<string, number>;
   kitsuneSummarizeTraffic: (
@@ -74,6 +83,10 @@ function loadPureFooterHelpers(): FooterHelpers {
     'kitsuneTtfbKey',
     'kitsuneIsSeparateThoughtAgent',
     'kitsuneEffectiveOut',
+    'kitsuneDecodeMs',
+    'kitsuneEstimateTokens',
+    'kitsuneLiveTokenCount',
+    'kitsuneStepLiveTps',
     'kitsuneRecordTtfb',
     'kitsuneTtfbMap',
     'kitsuneSummarizeTraffic',
@@ -241,9 +254,10 @@ describe('v1.2.1 Option A+ composer footer helpers', () => {
     expect(sum.calls).toBe(2);
     expect(sum.of).toBe(12);
     expect(sum.latestIsMetered).toBe(true);
-    expect(Number(sum.latest)).toBeCloseTo(362 / 4.2, 4);
-    expect(Number(sum.peak)).toBeCloseTo(208 / 2.0, 4);
-    expect(Number(sum.average)).toBeCloseTo((362 + 208) / 6.2, 4);
+    // Decode TPS subtracts TTFT from durationMs (4200 - 680 = 3520ms; 2000 - 900 = 1100ms)
+    expect(Number(sum.latest)).toBeCloseTo(362 / 3.52, 4);
+    expect(Number(sum.peak)).toBeCloseTo(208 / 1.1, 4);
+    expect(Number(sum.average)).toBeCloseTo((362 + 208) / (3.52 + 1.1), 4);
     expect(sum.latestDurationMs).toBe(4200);
     expect(sum.latestTtfbMs).toBe(680);
     expect(sum.latestModel).toBe('gemini-4-neon');
@@ -330,7 +344,7 @@ describe('v1.2.1 Option A+ composer footer helpers', () => {
     expect(mixedSum.latestOutput).toBe(900);
     expect(mixedSum.latestReasoning).toBe(400);
     expect(mixedSum.latestCacheWrite).toBe(0);
-    expect(Number(mixedSum.latest)).toBeCloseTo((4300 + 2500) / 97, 4);
+    expect(Number(mixedSum.latest)).toBeCloseTo((4300 + 2500) / ((97000 - 850) / 1000), 4);
 
     expect(h.kitsuneSummarizeTraffic([], 0).state).toBe('none');
     expect(h.kitsuneSummarizeTraffic([{ usage: 'pending', durationMs: 0, output: 0 }], 1).state).toBe('pending');
@@ -351,21 +365,84 @@ describe('v1.2.1 Option A+ composer footer helpers', () => {
     }
     expect(h.kitsuneTtfbMap.size).toBeLessThanOrEqual(128);
   });
+
+  it('computes decode duration (TTFT subtraction with fallback guards) and live streaming TPS', () => {
+    // Normal TTFT subtraction (matches screenshot scenario: 13.3s total, 4.79s TTFT -> 8.51s decode)
+    expect(h.kitsuneDecodeMs({ durationMs: 13300, ttfbMs: 4790 })).toBe(8510);
+    // Missing or zero TTFT falls back to full durationMs
+    expect(h.kitsuneDecodeMs({ durationMs: 5000 })).toBe(5000);
+    expect(h.kitsuneDecodeMs({ durationMs: 5000, ttfbMs: 0 })).toBe(5000);
+    // Guard against tiny residual (< 100ms) or clock skew (ttfbMs >= durationMs)
+    expect(h.kitsuneDecodeMs({ durationMs: 1000, ttfbMs: 950 })).toBe(1000);
+    expect(h.kitsuneDecodeMs({ durationMs: 1000, ttfbMs: 1500 })).toBe(1000);
+    expect(h.kitsuneDecodeMs({ durationMs: 0, ttfbMs: 100 })).toBeNull();
+    expect(h.kitsuneDecodeMs(null)).toBeNull();
+
+    // Screenshot verification: 181 reasoning + 461 output = 642 tok, 13.3s total, 4.79s TTFT -> ~75.4 tok/s
+    const neonSum = h.kitsuneSummarizeTraffic(
+      [
+        {
+          agent: 'antigravity',
+          usage: 'metered',
+          durationMs: 13300,
+          ttfbMs: 4790,
+          output: 461,
+          reasoning: 181,
+        },
+      ],
+      1,
+    );
+    expect(Number(neonSum.latest)).toBeCloseTo(642 / 8.51, 3);
+    expect(neonSum.latestDurationMs).toBe(13300);
+    expect(neonSum.latestTtfbMs).toBe(4790);
+
+    // CJK-aware token estimation
+    expect(h.kitsuneEstimateTokens('', '')).toBe(0);
+    expect(h.kitsuneEstimateTokens('hello world test', '')).toBe(4); // 16 ASCII * 0.25 = 4
+    expect(h.kitsuneEstimateTokens('你好世界测试一下十个', '')).toBe(7); // 10 CJK * 0.7 = 7
+    expect(h.kitsuneEstimateTokens('你好', 'abcd')).toBe(2); // 2*0.7 + 4*0.25 = 2.4 -> 2
+
+    // Live token count prefers exact usage when higher, including reasoning only for separate-thought agents
+    expect(h.kitsuneLiveTokenCount(10, null, 'antigravity')).toBe(10);
+    expect(h.kitsuneLiveTokenCount(10, { outputTokens: 50, reasoningTokens: 30 }, 'antigravity')).toBe(80);
+    expect(h.kitsuneLiveTokenCount(10, { outputTokens: 50, reasoningTokens: 30 }, 'claude')).toBe(50);
+    expect(h.kitsuneLiveTokenCount(90, { outputTokens: 50 }, 'claude')).toBe(90);
+
+    // Live streaming TPS accumulator excludes TTFT and tool-call pauses (>1500ms)
+    const st = { firstOutTs: 0, lastChunkTs: 0, lastTokens: 0, activeMs: 0 };
+    // Before output
+    expect(h.kitsuneStepLiveTps(st, 1000, 0, false)).toBeNull();
+    // First chunk sets anchor, returns null
+    expect(h.kitsuneStepLiveTps(st, 5000, 5, true)).toBeNull();
+    expect(st.firstOutTs).toBe(5000);
+    // 200ms later, < 400ms threshold -> null
+    expect(h.kitsuneStepLiveTps(st, 5200, 20, true)).toBeNull();
+    // 500ms total active decode, 40 tokens -> 80 tok/s
+    expect(h.kitsuneStepLiveTps(st, 5500, 40, true)).toBeCloseTo(80, 4);
+    // 10s tool-call pause with no new tokens -> keeps steady 80 tok/s
+    expect(h.kitsuneStepLiveTps(st, 15500, 40, true)).toBeCloseTo(80, 4);
+    // Resumes streaming after 10s pause -> gap > 1500ms adds 100ms nominal frame instead of 10000ms
+    expect(h.kitsuneStepLiveTps(st, 15600, 48, true)).toBeCloseTo(48 / 0.6, 4);
+  });
 });
 
 describe('v1.2.1 patch-ui.mjs & purify-server.mjs anchors and CSS invariants', () => {
-  it('defines Option A+ v6 composer footer markers, accuracy fixes, responsive breakpoints, and keeps Work Log patches intact', () => {
+  it('defines Option A+ v7 composer footer markers, decode TPS + live streaming TPS, responsive breakpoints, and keeps Work Log patches intact', () => {
     const patchUi = fs.readFileSync(patchUiPath, 'utf8');
 
-    // v6 footer markers & accuracy fixes
-    expect(patchUi).toContain('/*kitsune-ui-v6*/');
+    // v7 footer markers & accuracy fixes
+    expect(patchUi).toContain('/*kitsune-ui-v7*/');
     expect(patchUi).toContain('/* === Kitsune Composer Footer UI (patch-ui v5) === */');
     expect(patchUi).toContain('kitsuneLeftQuota');
     expect(patchUi).toContain('kitsuneRightHud');
     expect(patchUi).toContain('kitsuneSummarizeTraffic');
+    expect(patchUi).toContain('kitsuneDecodeMs');
+    expect(patchUi).toContain('kitsuneEstimateTokens');
+    expect(patchUi).toContain('kitsuneStepLiveTps');
     expect(patchUi).toContain('kitsuneFmtWinTok');
     expect(patchUi).toContain('kitsuneIsSeparateThoughtAgent');
-    expect(patchUi).toContain('liveTaskId:_ki');
+    expect(patchUi).toContain('liveTaskId:_ki,liveEstTokens:_ke,liveUsage:_ku,liveTtfbMs:_ktf');
+    expect(patchUi).toContain('实时估算');
     expect(patchUi).toContain('总入(含缓存)');
     expect(patchUi).toContain('In (incl. cache)');
     expect(patchUi).toContain('"data-composer-hud":""');
@@ -380,7 +457,8 @@ describe('v1.2.1 patch-ui.mjs & purify-server.mjs anchors and CSS invariants', (
     expect(patchUi).toContain('@container session-pane (max-width:759px)');
     expect(patchUi).toContain('@container session-pane (max-width:539px)');
 
-    // Upgrade compatibility with existing v5/v4/v3 patched vendor files
+    // Upgrade compatibility with existing v6/v5/v4/v3 patched vendor files
+    expect(patchUi).toContain("'/*kitsune-ui-v6*/'");
     expect(patchUi).toContain("'/*kitsune-ui-v5*/'");
     expect(patchUi).toContain("'/*kitsune-ui-v4*/'");
     expect(patchUi).toContain("'/* === Kitsune Composer Footer UI (patch-ui v3) === */'");
@@ -411,19 +489,26 @@ describe('v1.2.1 patch-ui.mjs & purify-server.mjs anchors and CSS invariants', (
     expect(purifyServer).toContain('__kitsuneTtfb');
   });
 
-  it('matches vendor bundles cleanly (ready for v5->v6 upgrade or already at v6)', () => {
+  it('matches vendor bundles cleanly (ready for v6->v7 upgrade or already at v7)', () => {
+    if (!fs.existsSync(path.join(rendererAssetsDir, 'back-link-CjrrYOzb.js'))) {
+      return;
+    }
     const backLink = fs.readFileSync(path.join(rendererAssetsDir, 'back-link-CjrrYOzb.js'), 'utf8');
     const triagePending = fs.readFileSync(path.join(rendererAssetsDir, 'triage-pending-lCQ0IVcJ.js'), 'utf8');
     const css = fs.readFileSync(path.join(rendererAssetsDir, 'index-Y0VoBNNF.css'), 'utf8');
     const serverMain = fs.readFileSync(serverMainPath, 'utf8');
 
+    const isV7 = backLink.includes('/*kitsune-ui-v7*/');
     const isV6 = backLink.includes('/*kitsune-ui-v6*/');
     const isV5 = backLink.includes('/*kitsune-ui-v5*/');
-    if (isV6 || isV5) {
+    if (isV7 || isV6 || isV5) {
       expect(backLink).not.toContain('/*kitsune-ui-v4*/');
       expect(backLink).toContain('kitsuneRightHud');
       expect(backLink).toContain('function Bce(e,n){return kitsuneSummarizeTraffic(e,n)}');
-      if (isV6) {
+      if (isV7) {
+        expect(backLink).not.toContain('/*kitsune-ui-v6*/');
+        expect(backLink).toContain('turns:_kt,liveStartedAt:_kl,liveHasOutput:_ko,liveTaskId:_ki,liveEstTokens:_ke,liveUsage:_ku,liveTtfbMs:_ktf');
+      } else if (isV6) {
         expect(backLink).not.toContain('/*kitsune-ui-v5*/');
         expect(backLink).toContain('turns:_kt,liveStartedAt:_kl,liveHasOutput:_ko,liveTaskId:_ki');
       } else {

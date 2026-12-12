@@ -27,6 +27,23 @@ export type DispatchTriggerMode = 'active' | 'on-demand';
 
 export type DispatchWorkerStatus = 'idle' | 'running' | 'error';
 
+export type DispatchSupervisionMode = 'off' | 'watchdog' | 'milestone';
+
+export const DISPATCH_SUPERVISION_MODES: readonly DispatchSupervisionMode[] = [
+  'off',
+  'watchdog',
+  'milestone',
+] as const;
+
+export type DispatchWatchdogAlert = 'stalled' | 'blocked_interaction' | 'error_loop' | 'milestone';
+
+export const DEFAULT_SUPERVISION_MODE: DispatchSupervisionMode = 'milestone';
+export const DEFAULT_SUPERVISION_CHECK_INTERVAL_SEC = 90;
+export const MIN_SUPERVISION_CHECK_INTERVAL_SEC = 30;
+export const MAX_SUPERVISION_CHECK_INTERVAL_SEC = 600;
+export const DEFAULT_MAX_CORRECTION_ROUNDS = 2;
+export const MAX_CORRECTION_ROUNDS_LIMIT = 5;
+
 export interface DispatchTargetConfig {
   id: string;
   alias: string;
@@ -48,6 +65,12 @@ export interface CliDispatchConfig {
   customPrompt: string;
   /** Optional upper-bound permission ceiling for all workers spawned by this brain CLI. */
   permissionCap?: PermissionTier | null;
+  /** Supervision mode for running workers: 'off' | 'watchdog' | 'milestone' (default: 'milestone'). */
+  supervisionMode?: DispatchSupervisionMode;
+  /** Interval in seconds between milestone check-ins when supervisionMode === 'milestone' (default: 90, range: 30-600). */
+  checkIntervalSec?: number;
+  /** Maximum brain-initiated steer/correction rounds per worker before escalating to user (default: 2, range: 0-5). */
+  maxCorrectionRounds?: number;
 }
 
 export interface AgentDispatchConfigFile {
@@ -132,6 +155,60 @@ export interface DispatchResetWorkerResponse {
   workers: DispatchWorkerBinding[];
 }
 
+export interface DispatchLiveToolSummary {
+  name: string;
+  status: string;
+  summary?: string;
+}
+
+export interface DispatchWorkerLiveProgress {
+  workerSessionKey: string;
+  parentSessionKey: string;
+  targetId: string;
+  targetAlias: string;
+  workerAgent: string;
+  workerModel: string | null;
+  inheritedTier: PermissionTier;
+  status: DispatchWorkerStatus;
+  phase: string;
+  turns: number;
+  correctionRounds: number;
+  startedAt: number;
+  elapsedMs: number;
+  lastActivityAt: number;
+  activeTool: DispatchLiveToolSummary | null;
+  recentTools: DispatchLiveToolSummary[];
+  toolCallCount: number;
+  changedFilesCount: number;
+  changedFiles: Array<{ path: string; added?: number; removed?: number; binary?: boolean }>;
+  textPreview: string;
+  pendingInteraction: string | null;
+  alert: DispatchWatchdogAlert | null;
+  alertDetail: string | null;
+  error: string | null;
+}
+
+export interface DispatchProgressResponse {
+  ok: true;
+  parentSessionKey: string | null;
+  runningCount: number;
+  workers: DispatchWorkerLiveProgress[];
+  updatedAt: number;
+}
+
+export interface DispatchStopWorkerRequest {
+  workerSessionKey?: string;
+  parentSessionKey?: string;
+  targetId?: string;
+  reason?: string;
+}
+
+export interface DispatchStopWorkerResponse {
+  ok: true;
+  stopped: number;
+  workers: DispatchWorkerLiveProgress[];
+}
+
 export const MAX_DISPATCH_CUSTOM_PROMPT_CHARS = 2000;
 
 export const DEFAULT_CLI_DISPATCH_CONFIG: Readonly<CliDispatchConfig> = Object.freeze({
@@ -140,6 +217,9 @@ export const DEFAULT_CLI_DISPATCH_CONFIG: Readonly<CliDispatchConfig> = Object.f
   reuseSession: true,
   targets: [],
   customPrompt: '',
+  supervisionMode: DEFAULT_SUPERVISION_MODE,
+  checkIntervalSec: DEFAULT_SUPERVISION_CHECK_INTERVAL_SEC,
+  maxCorrectionRounds: DEFAULT_MAX_CORRECTION_ROUNDS,
 });
 
 export function createDefaultCliDispatchConfig(): CliDispatchConfig {
@@ -149,6 +229,9 @@ export function createDefaultCliDispatchConfig(): CliDispatchConfig {
     reuseSession: true,
     targets: [],
     customPrompt: '',
+    supervisionMode: DEFAULT_SUPERVISION_MODE,
+    checkIntervalSec: DEFAULT_SUPERVISION_CHECK_INTERVAL_SEC,
+    maxCorrectionRounds: DEFAULT_MAX_CORRECTION_ROUNDS,
   };
 }
 
