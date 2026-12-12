@@ -10,34 +10,54 @@
  */
 
 import {
+  DEFAULT_MAX_CONCURRENCY,
   DEFAULT_MAX_CORRECTION_ROUNDS,
   DEFAULT_SUPERVISION_CHECK_INTERVAL_SEC,
   DEFAULT_SUPERVISION_MODE,
+  DISPATCH_ROLE_TEMPLATES,
   DISPATCH_SUPERVISION_MODES,
   MAX_CORRECTION_ROUNDS_LIMIT,
   MAX_DISPATCH_CUSTOM_PROMPT_CHARS,
   MAX_SUPERVISION_CHECK_INTERVAL_SEC,
   MIN_SUPERVISION_CHECK_INTERVAL_SEC,
   PERMISSION_TIERS,
+  clampDispatchMaxConcurrency,
   createDefaultCliDispatchConfig,
   formatDispatchModelLabel,
   type AgentDispatchConfigFile,
   type CliDispatchConfig,
   type DispatchAgentOption,
+  type DispatchBoardNote,
+  type DispatchBoardNoteKind,
   type DispatchCatalogResponse,
   type DispatchConfigSaveRequest,
+  type DispatchDeadLetterSummary,
+  type DispatchDiffFile,
+  type DispatchDiffResponse,
   type DispatchEffortOption,
+  type DispatchInteractWorkerRequest,
+  type DispatchInteractWorkerResponse,
   type DispatchLiveToolSummary,
+  type DispatchMissionBoardResponse,
   type DispatchModelOption,
+  type DispatchPendingInteraction,
+  type DispatchPendingInteractionOption,
   type DispatchProgressResponse,
   type DispatchResetWorkerRequest,
   type DispatchResetWorkerResponse,
+  type DispatchRoleTemplate,
   type DispatchStateResponse,
+  type DispatchSteerWorkerRequest,
+  type DispatchSteerWorkerResponse,
   type DispatchStopWorkerRequest,
   type DispatchStopWorkerResponse,
   type DispatchSupervisionMode,
   type DispatchTargetConfig,
+  type DispatchTaskNode,
+  type DispatchTaskStatus,
   type DispatchTriggerMode,
+  type DispatchVerifyResult,
+  type DispatchVerifyStatus,
   type DispatchWatchdogAlert,
   type DispatchWorkerBinding,
   type DispatchWorkerLiveProgress,
@@ -48,8 +68,19 @@ import {
 import { resetExtrasServerCache, resolveServerInfo } from './api';
 
 const VALID_TIERS = new Set<string>(PERMISSION_TIERS);
-const VALID_WORKER_STATUSES = new Set<DispatchWorkerStatus>(['idle', 'running', 'error']);
+const VALID_ROLE_TEMPLATES = new Set<string>(DISPATCH_ROLE_TEMPLATES);
+const VALID_WORKER_STATUSES = new Set<DispatchWorkerStatus>(['idle', 'running', 'stopping', 'error']);
 const VALID_SUPERVISION_MODES = new Set<string>(DISPATCH_SUPERVISION_MODES);
+const VALID_VERIFY_STATUSES = new Set<DispatchVerifyStatus>(['pending', 'passed', 'failed', 'skipped']);
+const VALID_TASK_STATUSES = new Set<DispatchTaskStatus>([
+  'pending',
+  'blocked',
+  'running',
+  'completed',
+  'failed',
+  'stopped',
+]);
+const VALID_BOARD_NOTE_KINDS = new Set<DispatchBoardNoteKind>(['note', 'decision', 'file-claim', 'alert']);
 const VALID_WATCHDOG_ALERTS = new Set<DispatchWatchdogAlert>([
   'stalled',
   'blocked_interaction',
@@ -175,6 +206,15 @@ export function normalizeDispatchTarget(raw: unknown, fallbackIdx = 0): Dispatch
       : VALID_TIERS.has(String(obj.permissionCap).trim())
         ? (String(obj.permissionCap).trim() as PermissionTier)
         : undefined;
+  const roleTemplate =
+    typeof obj.roleTemplate === 'string' && VALID_ROLE_TEMPLATES.has(obj.roleTemplate.trim())
+      ? (obj.roleTemplate.trim() as DispatchRoleTemplate)
+      : undefined;
+  const verifyCommand =
+    typeof obj.verifyCommand === 'string' && obj.verifyCommand.trim()
+      ? obj.verifyCommand.trim().slice(0, 500)
+      : undefined;
+  const isolateWorktree = typeof obj.isolateWorktree === 'boolean' ? obj.isolateWorktree : undefined;
 
   return {
     id,
@@ -185,6 +225,9 @@ export function normalizeDispatchTarget(raw: unknown, fallbackIdx = 0): Dispatch
     roleNote,
     enabled,
     ...(permissionCap ? { permissionCap } : {}),
+    ...(roleTemplate ? { roleTemplate } : {}),
+    ...(verifyCommand ? { verifyCommand } : {}),
+    ...(isolateWorktree !== undefined ? { isolateWorktree } : {}),
   };
 }
 
@@ -228,6 +271,14 @@ export function normalizeCliDispatchConfig(raw: unknown): CliDispatchConfig {
   const maxCorrectionRounds = Number.isFinite(rawMaxCorr)
     ? Math.max(0, Math.min(MAX_CORRECTION_ROUNDS_LIMIT, Math.round(rawMaxCorr)))
     : DEFAULT_MAX_CORRECTION_ROUNDS;
+  const maxConcurrency =
+    obj.maxConcurrency !== undefined && obj.maxConcurrency !== null && obj.maxConcurrency !== ''
+      ? clampDispatchMaxConcurrency(obj.maxConcurrency)
+      : DEFAULT_MAX_CONCURRENCY;
+  const verifyCommand =
+    typeof obj.verifyCommand === 'string' && obj.verifyCommand.trim()
+      ? obj.verifyCommand.trim().slice(0, 500)
+      : undefined;
 
   return {
     enabled: Boolean(obj.enabled),
@@ -238,6 +289,8 @@ export function normalizeCliDispatchConfig(raw: unknown): CliDispatchConfig {
     supervisionMode,
     checkIntervalSec,
     maxCorrectionRounds,
+    maxConcurrency,
+    ...(verifyCommand ? { verifyCommand } : {}),
     ...(permissionCap ? { permissionCap } : {}),
   };
 }
@@ -419,6 +472,69 @@ export function normalizeDispatchCatalog(raw: unknown, fallbackAgent = ''): Disp
   };
 }
 
+export function normalizePendingInteraction(raw: unknown): DispatchPendingInteraction | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const title = typeof obj.title === 'string' && obj.title.trim() ? obj.title.trim() : '';
+  const kind = typeof obj.kind === 'string' && obj.kind.trim() ? obj.kind.trim() : 'approval';
+  const detail = typeof obj.detail === 'string' && obj.detail.trim() ? obj.detail.trim() : undefined;
+  const id = typeof obj.id === 'string' && obj.id.trim() ? obj.id.trim() : undefined;
+  if (!title && !detail) return null;
+
+  const options: DispatchPendingInteractionOption[] = [];
+  if (Array.isArray(obj.options)) {
+    for (const opt of obj.options) {
+      if (!opt || typeof opt !== 'object') continue;
+      const o = opt as Record<string, unknown>;
+      const optId = typeof o.id === 'string' && o.id.trim() ? o.id.trim() : '';
+      const optLabel = typeof o.label === 'string' && o.label.trim() ? o.label.trim() : optId;
+      if (!optId) continue;
+      options.push({
+        id: optId,
+        label: optLabel,
+        ...(typeof o.kind === 'string' && o.kind.trim() ? { kind: o.kind.trim() } : {}),
+      });
+    }
+  }
+
+  return {
+    ...(id ? { id } : {}),
+    kind,
+    title: title || detail || kind,
+    ...(detail ? { detail } : {}),
+    ...(options.length > 0 ? { options } : {}),
+  };
+}
+
+export function normalizeVerifyResult(raw: unknown): DispatchVerifyResult | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const rawStatus = typeof obj.status === 'string' ? obj.status.trim() : '';
+  if (!VALID_VERIFY_STATUSES.has(rawStatus as DispatchVerifyStatus)) return null;
+  return {
+    status: rawStatus as DispatchVerifyStatus,
+    ...(typeof obj.command === 'string' && obj.command.trim() ? { command: obj.command.trim() } : {}),
+    ...(typeof obj.exitCode === 'number' && Number.isFinite(obj.exitCode) ? { exitCode: Math.round(obj.exitCode) } : {}),
+    ...(typeof obj.durationMs === 'number' && Number.isFinite(obj.durationMs) && obj.durationMs >= 0
+      ? { durationMs: Math.round(obj.durationMs) }
+      : {}),
+    ...(typeof obj.outputTail === 'string' && obj.outputTail.trim() ? { outputTail: obj.outputTail } : {}),
+  };
+}
+
+export function normalizeDeadLetterSummary(raw: unknown): DispatchDeadLetterSummary | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const workerSessionKey = typeof obj.workerSessionKey === 'string' ? obj.workerSessionKey.trim() : '';
+  const error = typeof obj.error === 'string' ? obj.error.trim() : '';
+  if (!workerSessionKey && !error) return null;
+  const id = typeof obj.id === 'string' && obj.id.trim() ? obj.id.trim() : `dl-${workerSessionKey || 'unknown'}`;
+  const targetAlias =
+    typeof obj.targetAlias === 'string' && obj.targetAlias.trim() ? obj.targetAlias.trim() : workerSessionKey || 'worker';
+  const failedAt = typeof obj.failedAt === 'number' && Number.isFinite(obj.failedAt) ? obj.failedAt : 0;
+  return { id, workerSessionKey, targetAlias, error: error || 'Delivery failed', failedAt };
+}
+
 export function normalizeWorkerLiveProgress(raw: unknown): DispatchWorkerLiveProgress | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
@@ -468,6 +584,36 @@ export function normalizeWorkerLiveProgress(raw: unknown): DispatchWorkerLivePro
     ? (rawAlert as DispatchWatchdogAlert)
     : null;
 
+  const recentOutputLines = Array.isArray(obj.recentOutputLines)
+    ? obj.recentOutputLines
+        .filter((line): line is string => typeof line === 'string')
+        .map((line) => line.replace(/\r?\n/g, ' '))
+        .filter((line) => line.trim().length > 0)
+        .slice(-40)
+    : undefined;
+
+  const pendingInteractionDetail = normalizePendingInteraction(obj.pendingInteractionDetail);
+  const verifyResult = normalizeVerifyResult(obj.verifyResult);
+
+  const claimedFiles = Array.isArray(obj.claimedFiles)
+    ? obj.claimedFiles.filter((f): f is string => typeof f === 'string' && f.trim().length > 0).map((f) => f.trim())
+    : undefined;
+  const dependsOn = Array.isArray(obj.dependsOn)
+    ? obj.dependsOn.filter((d): d is string => typeof d === 'string' && d.trim().length > 0).map((d) => d.trim())
+    : undefined;
+  const taskId = typeof obj.taskId === 'string' && obj.taskId.trim() ? obj.taskId.trim() : undefined;
+  const lastCompletedAt =
+    typeof obj.lastCompletedAt === 'number' && Number.isFinite(obj.lastCompletedAt) && obj.lastCompletedAt > 0
+      ? obj.lastCompletedAt
+      : undefined;
+  const rawLastStatus = typeof obj.lastStatus === 'string' ? obj.lastStatus.trim() : '';
+  const lastStatus: 'completed' | 'error' | 'stopped' | undefined =
+    rawLastStatus === 'completed' || rawLastStatus === 'error' || rawLastStatus === 'stopped'
+      ? rawLastStatus
+      : undefined;
+  const lastSummary =
+    typeof obj.lastSummary === 'string' && obj.lastSummary.trim() ? obj.lastSummary.trim() : undefined;
+
   return {
     workerSessionKey,
     parentSessionKey,
@@ -501,10 +647,19 @@ export function normalizeWorkerLiveProgress(raw: unknown): DispatchWorkerLivePro
     pendingInteraction:
       typeof obj.pendingInteraction === 'string' && obj.pendingInteraction.trim()
         ? obj.pendingInteraction.trim()
-        : null,
+        : pendingInteractionDetail?.title ?? null,
     alert,
     alertDetail: typeof obj.alertDetail === 'string' && obj.alertDetail.trim() ? obj.alertDetail.trim() : null,
     error: typeof obj.error === 'string' && obj.error.trim() ? obj.error.trim() : null,
+    ...(recentOutputLines && recentOutputLines.length > 0 ? { recentOutputLines } : {}),
+    ...(pendingInteractionDetail ? { pendingInteractionDetail } : {}),
+    ...(verifyResult ? { verifyResult } : {}),
+    ...(claimedFiles && claimedFiles.length > 0 ? { claimedFiles } : {}),
+    ...(taskId ? { taskId } : {}),
+    ...(dependsOn && dependsOn.length > 0 ? { dependsOn } : {}),
+    ...(lastCompletedAt ? { lastCompletedAt } : {}),
+    ...(lastStatus ? { lastStatus } : {}),
+    ...(lastSummary ? { lastSummary } : {}),
   };
 }
 
@@ -517,10 +672,34 @@ export function normalizeDispatchProgress(raw: unknown, fallbackParentKey: strin
       if (norm) workers.push(norm);
     }
   }
+  const recentWorkers: DispatchWorkerLiveProgress[] = [];
+  if (Array.isArray(obj.recentWorkers)) {
+    for (const item of obj.recentWorkers) {
+      const norm = normalizeWorkerLiveProgress(item);
+      if (norm) recentWorkers.push(norm);
+    }
+  }
+  const deadLetters: DispatchDeadLetterSummary[] = [];
+  if (Array.isArray(obj.deadLetters)) {
+    for (const item of obj.deadLetters) {
+      const norm = normalizeDeadLetterSummary(item);
+      if (norm) deadLetters.push(norm);
+    }
+  }
   const runningCount =
     typeof obj.runningCount === 'number' && Number.isFinite(obj.runningCount) && obj.runningCount >= 0
       ? Math.round(obj.runningCount)
-      : workers.filter((w) => w.status === 'running').length;
+      : workers.filter((w) => w.status === 'running' || w.status === 'stopping').length;
+  const computedPendingApprovals = workers.filter(
+    (w) => Boolean(w.pendingInteraction || w.pendingInteractionDetail),
+  ).length;
+  const pendingApprovalCount =
+    typeof obj.pendingApprovalCount === 'number' &&
+    Number.isFinite(obj.pendingApprovalCount) &&
+    obj.pendingApprovalCount >= 0
+      ? Math.round(obj.pendingApprovalCount)
+      : computedPendingApprovals;
+
   return {
     ok: true,
     parentSessionKey:
@@ -530,7 +709,132 @@ export function normalizeDispatchProgress(raw: unknown, fallbackParentKey: strin
     runningCount,
     workers,
     updatedAt: typeof obj.updatedAt === 'number' && Number.isFinite(obj.updatedAt) ? obj.updatedAt : Date.now(),
+    recentWorkers,
+    deadLetters,
+    pendingApprovalCount,
   };
+}
+
+export function normalizeDispatchDiff(raw: unknown, fallbackWorkerKey = ''): DispatchDiffResponse {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const files: DispatchDiffFile[] = [];
+  if (Array.isArray(obj.files)) {
+    for (const item of obj.files) {
+      if (!item || typeof item !== 'object') continue;
+      const f = item as Record<string, unknown>;
+      const filePath = typeof f.path === 'string' ? f.path.trim() : '';
+      if (!filePath) continue;
+      files.push({
+        path: filePath,
+        status: typeof f.status === 'string' && f.status.trim() ? f.status.trim() : 'M',
+        additions: typeof f.additions === 'number' && Number.isFinite(f.additions) ? Math.max(0, Math.round(f.additions)) : 0,
+        deletions: typeof f.deletions === 'number' && Number.isFinite(f.deletions) ? Math.max(0, Math.round(f.deletions)) : 0,
+        patch: typeof f.patch === 'string' ? f.patch : '',
+      });
+    }
+  }
+  const totalAdditions =
+    typeof obj.totalAdditions === 'number' && Number.isFinite(obj.totalAdditions)
+      ? Math.max(0, Math.round(obj.totalAdditions))
+      : files.reduce((acc, f) => acc + f.additions, 0);
+  const totalDeletions =
+    typeof obj.totalDeletions === 'number' && Number.isFinite(obj.totalDeletions)
+      ? Math.max(0, Math.round(obj.totalDeletions))
+      : files.reduce((acc, f) => acc + f.deletions, 0);
+  return {
+    ok: true,
+    workerSessionKey:
+      typeof obj.workerSessionKey === 'string' && obj.workerSessionKey.trim()
+        ? obj.workerSessionKey.trim()
+        : fallbackWorkerKey,
+    files,
+    totalAdditions,
+    totalDeletions,
+    source: obj.source === 'inferred' ? 'inferred' : 'git',
+    ...(obj.truncated === true ? { truncated: true } : {}),
+  };
+}
+
+export function normalizeMissionBoard(raw: unknown, fallbackParentKey = ''): DispatchMissionBoardResponse {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const parentSessionKey =
+    typeof obj.parentSessionKey === 'string' && obj.parentSessionKey.trim()
+      ? obj.parentSessionKey.trim()
+      : fallbackParentKey;
+
+  const tasks: DispatchTaskNode[] = [];
+  if (Array.isArray(obj.tasks)) {
+    for (const item of obj.tasks) {
+      if (!item || typeof item !== 'object') continue;
+      const t = item as Record<string, unknown>;
+      const taskId = typeof t.taskId === 'string' ? t.taskId.trim() : '';
+      if (!taskId) continue;
+      const rawStatus = typeof t.status === 'string' ? t.status.trim() : 'pending';
+      const status: DispatchTaskStatus = VALID_TASK_STATUSES.has(rawStatus as DispatchTaskStatus)
+        ? (rawStatus as DispatchTaskStatus)
+        : 'pending';
+      const dependsOn = Array.isArray(t.dependsOn)
+        ? t.dependsOn.filter((d): d is string => typeof d === 'string' && d.trim().length > 0).map((d) => d.trim())
+        : [];
+      const claimedFiles = Array.isArray(t.claimedFiles)
+        ? t.claimedFiles.filter((f): f is string => typeof f === 'string' && f.trim().length > 0).map((f) => f.trim())
+        : undefined;
+      const verifyResult = normalizeVerifyResult(t.verifyResult);
+      tasks.push({
+        taskId,
+        parentSessionKey:
+          typeof t.parentSessionKey === 'string' && t.parentSessionKey.trim()
+            ? t.parentSessionKey.trim()
+            : parentSessionKey,
+        targetAlias: typeof t.targetAlias === 'string' && t.targetAlias.trim() ? t.targetAlias.trim() : taskId,
+        ...(typeof t.workerSessionKey === 'string' && t.workerSessionKey.trim()
+          ? { workerSessionKey: t.workerSessionKey.trim() }
+          : {}),
+        status,
+        dependsOn,
+        task: typeof t.task === 'string' ? t.task : '',
+        ...(typeof t.context === 'string' && t.context.trim() ? { context: t.context.trim() } : {}),
+        ...(claimedFiles && claimedFiles.length > 0 ? { claimedFiles } : {}),
+        ...(verifyResult ? { verifyResult } : {}),
+        createdAt: typeof t.createdAt === 'number' && Number.isFinite(t.createdAt) ? t.createdAt : 0,
+        updatedAt: typeof t.updatedAt === 'number' && Number.isFinite(t.updatedAt) ? t.updatedAt : 0,
+        ...(typeof t.error === 'string' && t.error.trim() ? { error: t.error.trim() } : {}),
+        ...(typeof t.summary === 'string' && t.summary.trim() ? { summary: t.summary.trim() } : {}),
+      });
+    }
+  }
+
+  const notes: DispatchBoardNote[] = [];
+  if (Array.isArray(obj.notes)) {
+    for (const item of obj.notes) {
+      if (!item || typeof item !== 'object') continue;
+      const n = item as Record<string, unknown>;
+      const text = typeof n.text === 'string' ? n.text.trim() : '';
+      if (!text) continue;
+      const rawKind = typeof n.kind === 'string' ? n.kind.trim() : 'note';
+      const kind: DispatchBoardNoteKind = VALID_BOARD_NOTE_KINDS.has(rawKind as DispatchBoardNoteKind)
+        ? (rawKind as DispatchBoardNoteKind)
+        : 'note';
+      const files = Array.isArray(n.files)
+        ? n.files.filter((f): f is string => typeof f === 'string' && f.trim().length > 0).map((f) => f.trim())
+        : undefined;
+      notes.push({
+        id: typeof n.id === 'string' && n.id.trim() ? n.id.trim() : `note-${notes.length + 1}`,
+        seq: typeof n.seq === 'number' && Number.isFinite(n.seq) ? Math.round(n.seq) : notes.length + 1,
+        parentSessionKey:
+          typeof n.parentSessionKey === 'string' && n.parentSessionKey.trim()
+            ? n.parentSessionKey.trim()
+            : parentSessionKey,
+        author: typeof n.author === 'string' && n.author.trim() ? n.author.trim() : 'coordinator',
+        kind,
+        text,
+        ...(files && files.length > 0 ? { files } : {}),
+        createdAt: typeof n.createdAt === 'number' && Number.isFinite(n.createdAt) ? n.createdAt : 0,
+      });
+    }
+  }
+
+  return { ok: true, parentSessionKey, tasks, notes };
 }
 
 // ---------------------------------------------------------------------------
@@ -607,6 +911,188 @@ export const agentDispatchApi = {
     const stopped =
       typeof raw?.stopped === 'number' && Number.isFinite(raw.stopped) ? Math.max(0, Math.round(raw.stopped)) : 0;
     return { ok: true, stopped, workers };
+  },
+
+  async steerWorker(req: DispatchSteerWorkerRequest): Promise<DispatchSteerWorkerResponse> {
+    const raw = await dispatchPost<Record<string, unknown>>('/api/agent-dispatch/steer', req);
+    return {
+      ok: raw?.ok !== false,
+      ...(typeof raw?.workerSessionKey === 'string' ? { workerSessionKey: raw.workerSessionKey } : {}),
+      ...(typeof raw?.error === 'string' && raw.error.trim() ? { error: raw.error.trim() } : {}),
+    };
+  },
+
+  async interactWorker(req: DispatchInteractWorkerRequest): Promise<DispatchInteractWorkerResponse> {
+    const raw = await dispatchPost<Record<string, unknown>>('/api/agent-dispatch/interact', req);
+    return {
+      ok: raw?.ok !== false,
+      ...(typeof raw?.error === 'string' && raw.error.trim() ? { error: raw.error.trim() } : {}),
+    };
+  },
+
+  async getWorkerDiff(workerSessionKey: string): Promise<DispatchDiffResponse> {
+    const raw = await dispatchGet<unknown>('/api/agent-dispatch/diff', {
+      workerSessionKey,
+    });
+    return normalizeDispatchDiff(raw, workerSessionKey);
+  },
+
+  async getMissionBoard(parentSessionKey: string): Promise<DispatchMissionBoardResponse> {
+    const raw = await dispatchGet<unknown>('/api/agent-dispatch/board', {
+      parentSessionKey,
+    });
+    return normalizeMissionBoard(raw, parentSessionKey);
+  },
+
+  subscribeProgressEvents(
+    parentSessionKey: string,
+    onUpdate: (res: DispatchProgressResponse) => void,
+    options?: { pollIntervalMs?: number; onError?: (err: Error) => void },
+  ): () => void {
+    const cleanKey = parentSessionKey.trim();
+    if (!cleanKey) return () => {};
+
+    let disposed = false;
+    let eventSource: EventSource | null = null;
+    let pollTimer: ReturnType<typeof setTimeout> | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let lastRunningCount = 0;
+
+    const deliver = (raw: unknown) => {
+      if (disposed) return;
+      const norm = normalizeDispatchProgress(raw, cleanKey);
+      lastRunningCount = norm.runningCount;
+      onUpdate(norm);
+    };
+
+    const stopPolling = () => {
+      if (pollTimer) {
+        clearTimeout(pollTimer);
+        pollTimer = null;
+      }
+    };
+
+    const schedulePoll = () => {
+      if (disposed) return;
+      stopPolling();
+      const baseMs =
+        typeof options?.pollIntervalMs === 'number' && options.pollIntervalMs > 0
+          ? options.pollIntervalMs
+          : lastRunningCount > 0
+            ? 1500
+            : 4000;
+      pollTimer = setTimeout(() => {
+        if (disposed) return;
+        if (typeof document !== 'undefined' && document.hidden) {
+          schedulePoll();
+          return;
+        }
+        void agentDispatchApi
+          .getProgress(cleanKey)
+          .then((res) => {
+            if (disposed) return;
+            lastRunningCount = res.runningCount;
+            onUpdate(res);
+          })
+          .catch((err) => {
+            options?.onError?.(err instanceof Error ? err : new Error(String(err)));
+          })
+          .finally(() => {
+            if (!disposed && !eventSource) {
+              schedulePoll();
+            }
+          });
+      }, baseMs);
+    };
+
+    const closeEventSource = () => {
+      if (eventSource) {
+        try {
+          eventSource.close();
+        } catch {
+          // ignore
+        }
+        eventSource = null;
+      }
+    };
+
+    const startSse = async () => {
+      if (disposed) return;
+      if (typeof EventSource === 'undefined') {
+        schedulePoll();
+        return;
+      }
+      try {
+        const server = await resolveServerInfo();
+        if (disposed) return;
+        const url = buildDispatchUrl(server, '/api/agent-dispatch/events', {
+          parentSessionKey: cleanKey,
+        });
+        const es = new EventSource(url);
+        eventSource = es;
+
+        const handleMessage = (ev: MessageEvent) => {
+          if (disposed || typeof ev.data !== 'string' || !ev.data.trim()) return;
+          try {
+            const parsed = JSON.parse(ev.data) as Record<string, unknown>;
+            if (parsed && typeof parsed === 'object') {
+              // Accept either direct DispatchProgressResponse or envelope { progress }
+              const payload =
+                parsed.progress && typeof parsed.progress === 'object' ? parsed.progress : parsed;
+              deliver(payload);
+            }
+          } catch {
+            // ignore keepalive / non-JSON frames
+          }
+        };
+
+        es.addEventListener('progress', handleMessage as EventListener);
+        es.onmessage = handleMessage;
+        es.onopen = () => {
+          stopPolling();
+        };
+        es.onerror = () => {
+          if (disposed) return;
+          closeEventSource();
+          schedulePoll();
+          if (!reconnectTimer) {
+            reconnectTimer = setTimeout(() => {
+              reconnectTimer = null;
+              if (!disposed) {
+                void startSse();
+              }
+            }, 15_000);
+          }
+        };
+      } catch (err) {
+        options?.onError?.(err instanceof Error ? err : new Error(String(err)));
+        schedulePoll();
+      }
+    };
+
+    // Hydrate immediately via GET, then attach SSE stream
+    void agentDispatchApi
+      .getProgress(cleanKey)
+      .then((res) => {
+        if (disposed) return;
+        lastRunningCount = res.runningCount;
+        onUpdate(res);
+      })
+      .catch(() => {
+        // SSE or polling will retry
+      });
+
+    void startSse();
+
+    return () => {
+      disposed = true;
+      closeEventSource();
+      stopPolling();
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+    };
   },
 };
 

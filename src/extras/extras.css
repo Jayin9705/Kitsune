@@ -4427,3 +4427,634 @@
 .ad-sup-input.is-sm {
   width: 52px;
 }
+
+/* ============================================================================
+ * Agent Dispatch v2: Mission Drawer, Approval Strip, Steer, Diff, Board & Roles
+ * ============================================================================ */
+
+.ad-live-drawer.is-settled {
+  border-color: var(--edge-subtle);
+}
+
+.ad-live-dot.is-done {
+  background: var(--th-ok);
+  animation: none;
+}
+
+.ad-live-dot.is-err {
+  background: var(--th-err);
+  animation: none;
+}
+
+.ad-live-dismiss {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  margin-right: 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--th-fg-4);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.13s ease, color 0.13s ease;
+}
+
+.ad-live-dismiss:hover {
+  background: var(--layer-hover);
+  color: var(--th-fg-1);
+}
+
+/* Inline Needs-You Approval Strip */
+.ad-approval-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 7px 11px;
+  border-top: 1px solid color-mix(in oklab, var(--th-warn) 38%, var(--edge-subtle));
+  background: var(--th-badge-warn-bg, color-mix(in oklab, var(--th-warn) 12%, transparent));
+}
+
+.ad-approval-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+
+.ad-approval-copy {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 200px;
+}
+
+.ad-approval-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--th-badge-warn-text, var(--th-warn));
+  background: color-mix(in oklab, var(--th-warn) 18%, transparent);
+  border: 1px solid var(--th-badge-warn-border, color-mix(in oklab, var(--th-warn) 35%, transparent));
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.ad-approval-alias {
+  font-weight: 600;
+  color: var(--th-fg-1);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.ad-approval-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--th-fg-2);
+}
+
+.ad-approval-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.ad-live-btn.is-approve {
+  border-color: var(--th-badge-ok-border, color-mix(in oklab, var(--th-ok) 40%, transparent));
+  background: var(--th-badge-ok-bg, color-mix(in oklab, var(--th-ok) 14%, transparent));
+  color: var(--th-badge-ok-text, var(--th-ok));
+  font-weight: 600;
+}
+
+.ad-live-btn.is-approve:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--th-ok) 22%, transparent);
+}
+
+.ad-live-btn.is-approve-turn {
+  border-color: var(--th-badge-info-border, color-mix(in oklab, var(--th-info) 38%, transparent));
+  background: var(--th-badge-info-bg, color-mix(in oklab, var(--th-info) 12%, transparent));
+  color: var(--th-badge-info-text, var(--th-info));
+}
+
+.ad-deadletter-bar {
+  padding: 6px 11px;
+  border-top: 1px solid color-mix(in oklab, var(--th-err) 35%, var(--edge-subtle));
+  background: var(--th-badge-err-bg, color-mix(in oklab, var(--th-err) 11%, transparent));
+  color: var(--th-badge-err-text, var(--th-err));
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+/* Drawer sub-tabs */
+.ad-live-drawer-body {
+  border-top: 1px solid var(--edge-subtle);
+}
+
+.ad-live-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--edge-subtle);
+  background: color-mix(in oklab, var(--surface-1) 55%, var(--surface-2));
+}
+
+.ad-live-tab {
+  height: 23px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--th-fg-4);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.13s ease, color 0.13s ease, border-color 0.13s ease;
+}
+
+.ad-live-tab:hover {
+  color: var(--th-fg-2);
+  background: var(--layer-hover);
+}
+
+.ad-live-tab.is-active {
+  color: var(--th-fg-1);
+  background: var(--surface-2);
+  border-color: var(--edge-default);
+  font-weight: 600;
+}
+
+/* Expanded worker row internals */
+.ad-live-drawer .ad-live-row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.ad-live-row-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.ad-live-status {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.ad-live-status.is-running,
+.ad-live-status.is-task-running {
+  color: var(--th-badge-info-text, var(--th-info));
+  background: var(--th-badge-info-bg, color-mix(in oklab, var(--th-info) 12%, transparent));
+}
+
+.ad-live-status.is-stopping,
+.ad-live-status.is-task-blocked {
+  color: var(--th-badge-warn-text, var(--th-warn));
+  background: var(--th-badge-warn-bg, color-mix(in oklab, var(--th-warn) 12%, transparent));
+}
+
+.ad-live-status.is-ok,
+.ad-live-status.is-task-completed {
+  color: var(--th-badge-ok-text, var(--th-ok));
+  background: var(--th-badge-ok-bg, color-mix(in oklab, var(--th-ok) 12%, transparent));
+}
+
+.ad-live-status.is-err,
+.ad-live-status.is-task-failed {
+  color: var(--th-badge-err-text, var(--th-err));
+  background: var(--th-badge-err-bg, color-mix(in oklab, var(--th-err) 12%, transparent));
+}
+
+.ad-live-status.is-muted,
+.ad-live-status.is-task-pending,
+.ad-live-status.is-task-stopped {
+  color: var(--th-fg-4);
+  background: var(--layer-hover);
+}
+
+.ad-live-verify {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.ad-live-verify.is-passed {
+  color: var(--th-badge-ok-text, var(--th-ok));
+  background: var(--th-badge-ok-bg, color-mix(in oklab, var(--th-ok) 12%, transparent));
+  border: 1px solid var(--th-badge-ok-border, color-mix(in oklab, var(--th-ok) 28%, transparent));
+}
+
+.ad-live-verify.is-failed {
+  color: var(--th-badge-err-text, var(--th-err));
+  background: var(--th-badge-err-bg, color-mix(in oklab, var(--th-err) 12%, transparent));
+  border: 1px solid var(--th-badge-err-border, color-mix(in oklab, var(--th-err) 28%, transparent));
+}
+
+.ad-live-verify.is-pending,
+.ad-live-verify.is-skipped {
+  color: var(--th-fg-4);
+  background: var(--layer-hover);
+}
+
+.ad-live-files-btn {
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--edge-subtle);
+  background: var(--surface-1);
+  color: var(--th-fg-3);
+  font-size: 10.5px;
+  cursor: pointer;
+  transition: border-color 0.13s ease, color 0.13s ease, background-color 0.13s ease;
+}
+
+.ad-live-files-btn:hover,
+.ad-live-files-btn.is-active {
+  border-color: var(--th-info);
+  color: var(--th-fg-1);
+  background: color-mix(in oklab, var(--th-info) 10%, var(--surface-1));
+}
+
+.ad-live-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.ad-live-tool-pill {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 10px;
+  color: var(--th-fg-4);
+  background: var(--surface-1);
+  border: 1px solid var(--edge-subtle);
+}
+
+.ad-live-tool-pill.is-running {
+  color: var(--th-info);
+  border-color: color-mix(in oklab, var(--th-info) 35%, var(--edge-subtle));
+}
+
+.ad-live-tool-pill.is-failed,
+.ad-live-tool-pill.is-error {
+  color: var(--th-err);
+  border-color: color-mix(in oklab, var(--th-err) 35%, var(--edge-subtle));
+}
+
+.ad-live-tail {
+  max-height: 92px;
+  overflow-y: auto;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--edge-subtle);
+  background: color-mix(in oklab, var(--surface-1) 82%, transparent);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: var(--th-fg-3);
+  scrollbar-width: thin;
+}
+
+.ad-live-tail-line {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* Direct Steer Input Row */
+.ad-steer-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ad-steer-input {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid var(--edge-default);
+  background: var(--surface-1);
+  color: var(--th-fg-1);
+  font-size: 11.5px;
+}
+
+.ad-steer-input:focus {
+  outline: none;
+  border-color: var(--th-info);
+  box-shadow: 0 0 0 2px var(--focus-ring, color-mix(in oklab, var(--th-info) 24%, transparent));
+}
+
+.ad-live-inline-err {
+  font-size: 11px;
+  color: var(--th-badge-err-text, var(--th-err));
+}
+
+.ad-live-inline-ok {
+  font-size: 11px;
+  color: var(--th-badge-ok-text, var(--th-ok));
+}
+
+/* Inline Diff Preview Panel */
+.ad-diff-panel {
+  border-radius: 7px;
+  border: 1px solid var(--edge-default);
+  background: var(--surface-1);
+  overflow: hidden;
+}
+
+.ad-diff-hd {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 9px;
+  border-bottom: 1px solid var(--edge-subtle);
+  background: color-mix(in oklab, var(--surface-2) 70%, var(--surface-1));
+}
+
+.ad-diff-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--th-fg-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ad-diff-stats {
+  display: inline-flex;
+  gap: 4px;
+  font-family: var(--font-mono, ui-monospace, monospace);
+}
+
+.ad-diff-empty,
+.ad-diff-trunc {
+  padding: 8px 10px;
+  font-size: 11px;
+  color: var(--th-fg-4);
+}
+
+.ad-diff-files {
+  max-height: 220px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.ad-diff-file {
+  border-top: 1px solid var(--edge-subtle);
+}
+
+.ad-diff-file:first-child {
+  border-top: 0;
+}
+
+.ad-diff-file-hd {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 9px;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 10.5px;
+  color: var(--th-fg-3);
+  background: color-mix(in oklab, var(--surface-2) 45%, transparent);
+}
+
+.ad-diff-file-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ad-diff-file-stat {
+  display: inline-flex;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.ad-diff-code {
+  margin: 0;
+  padding: 4px 0;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 10.5px;
+  line-height: 1.45;
+  overflow-x: auto;
+}
+
+.ad-diff-line {
+  padding: 0 9px;
+  white-space: pre;
+  color: var(--th-fg-3);
+}
+
+.ad-diff-line.is-add {
+  background: color-mix(in oklab, var(--th-ok) 12%, transparent);
+  color: var(--th-badge-ok-text, var(--th-ok));
+}
+
+.ad-diff-line.is-del {
+  background: color-mix(in oklab, var(--th-err) 12%, transparent);
+  color: var(--th-badge-err-text, var(--th-err));
+}
+
+.ad-diff-line.is-hunk {
+  color: var(--th-info);
+  background: color-mix(in oklab, var(--th-info) 8%, transparent);
+}
+
+/* Mission Board / Blackboard List */
+.ad-board-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 9px 11px;
+  max-height: 240px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.ad-board-empty {
+  font-size: 11.5px;
+  color: var(--th-fg-4);
+  text-align: center;
+  padding: 10px 0;
+}
+
+.ad-board-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.ad-board-sec-hd {
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--th-fg-4);
+}
+
+.ad-board-task {
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--edge-subtle);
+  background: var(--surface-1);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.ad-board-task-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ad-board-task-id {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 10.5px;
+  color: var(--th-fg-4);
+}
+
+.ad-board-task-alias {
+  font-weight: 600;
+  font-size: 11.5px;
+  color: var(--th-fg-1);
+}
+
+.ad-board-deps {
+  font-size: 10.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--layer-hover);
+  color: var(--th-fg-4);
+}
+
+.ad-board-task-txt {
+  font-size: 11.5px;
+  color: var(--th-fg-3);
+  line-height: 1.4;
+}
+
+.ad-board-note {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--edge-subtle);
+  background: var(--surface-1);
+  font-size: 11.5px;
+}
+
+.ad-board-note-kind {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--layer-hover);
+  color: var(--th-fg-3);
+}
+
+.ad-board-note-kind.is-decision {
+  color: var(--th-badge-ok-text, var(--th-ok));
+  background: var(--th-badge-ok-bg, color-mix(in oklab, var(--th-ok) 12%, transparent));
+}
+
+.ad-board-note-kind.is-alert {
+  color: var(--th-badge-warn-text, var(--th-warn));
+  background: var(--th-badge-warn-bg, color-mix(in oklab, var(--th-warn) 12%, transparent));
+}
+
+.ad-board-note-author {
+  font-weight: 600;
+  color: var(--th-fg-2);
+}
+
+.ad-board-note-txt {
+  color: var(--th-fg-3);
+  word-break: break-word;
+}
+
+/* Role Template Pills in AgentDispatchStage */
+.ad-role-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ad-role-pill {
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--edge-default);
+  background: var(--surface-1);
+  color: var(--th-fg-3);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.13s ease, border-color 0.13s ease, color 0.13s ease;
+}
+
+.ad-role-pill:hover {
+  border-color: var(--edge-strong, var(--edge-default));
+  color: var(--th-fg-1);
+}
+
+.ad-role-pill.is-active {
+  border-color: var(--th-badge-info-border, color-mix(in oklab, var(--th-info) 45%, transparent));
+  background: var(--th-badge-info-bg, color-mix(in oklab, var(--th-info) 14%, transparent));
+  color: var(--th-badge-info-text, var(--th-info));
+  font-weight: 600;
+}
+
+/* Clickable file chips & pending interaction highlight in ResultCard */
+.ad-rc-file-chip.is-clickable {
+  cursor: pointer;
+  transition: border-color 0.13s ease, background-color 0.13s ease;
+}
+
+.ad-rc-file-chip.is-clickable:hover,
+.ad-rc-file-chip.is-clickable.is-active {
+  border-color: var(--th-info);
+  background: color-mix(in oklab, var(--th-info) 10%, var(--surface-2));
+}
+
+.ad-rc-check-line.is-pending {
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--th-badge-warn-border, color-mix(in oklab, var(--th-warn) 32%, transparent));
+  background: var(--th-badge-warn-bg, color-mix(in oklab, var(--th-warn) 12%, transparent));
+  color: var(--th-badge-warn-text, var(--th-warn));
+}

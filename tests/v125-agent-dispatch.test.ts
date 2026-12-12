@@ -13,6 +13,8 @@ import {
   DISPATCH_DISABLED_NOTICE,
   DISPATCH_TOOL_NAME,
   INSPECT_WORKER_TOOL_NAME,
+  POST_BOARD_NOTE_TOOL_NAME,
+  READ_BOARD_NOTES_TOOL_NAME,
   RESET_WORKER_TOOL_NAME,
   RUNNABLE_DISPATCH_AGENT_IDS,
   STEER_WORKER_TOOL_NAME,
@@ -26,6 +28,7 @@ import {
   mountAgentDispatch,
   normalizeDispatchCatalog,
   sanitizeCliDispatchConfig,
+  truncateReplyHeadTail,
   type AgentDispatchHonoAppLike,
   type AgentDispatchHostLike,
   type AgentDispatchRouteContext,
@@ -209,6 +212,11 @@ function createMockHost(
     },
     stopSession: (sessionKey) => {
       stoppedKeys.push(sessionKey);
+      liveTaskIds.delete(sessionKey);
+      const prev = snapshots.get(sessionKey);
+      if (prev) {
+        snapshots.set(sessionKey, { ...prev, phase: 'idle' });
+      }
     },
     messaging: () => ({
       adoptSpawned: async (args) => {
@@ -726,6 +734,8 @@ describe('Agent Dispatch Execution: Subagent Async Dispatch, Reuse, Live Permiss
         STEER_WORKER_TOOL_NAME,
         STOP_WORKER_TOOL_NAME,
         RESET_WORKER_TOOL_NAME,
+        POST_BOARD_NOTE_TOOL_NAME,
+        READ_BOARD_NOTES_TOOL_NAME,
       ]);
       expect(tools[0].description).toContain('Async delegate');
       expect(tools[0].description).toContain('Returns immediately');
@@ -782,8 +792,12 @@ describe('Agent Dispatch Execution: Subagent Async Dispatch, Reuse, Live Permiss
       expect(svc.getPermissionTier('vibe', req1.opts!.presetSessionId)).toBe('full-access');
       expect(svc.getVibeMode(req1.opts!.presetSessionId)).toBe('auto-approve');
 
-      // STRICT ANTI-RECURSION: worker sees ZERO tools, ZERO prompt, MCP sig '0', and tool call rejected!
-      expect(svc.getTools(workerKey1)).toEqual([]);
+      // STRICT ANTI-RECURSION: worker ONLY receives shared blackboard tools (ZERO dispatch/control tools),
+      // ZERO prompt, MCP sig '0', and dispatch tool call rejected!
+      expect(svc.getTools(workerKey1).map((t) => t.name)).toEqual([
+        POST_BOARD_NOTE_TOOL_NAME,
+        READ_BOARD_NOTES_TOOL_NAME,
+      ]);
       expect(svc.getPolicyPrompt('vibe', workerKey1, true)).toEqual({ system: '', prefix: '' });
       expect(svc.getMcpSignature('vibe', workerKey1)).toBe('0');
       const recRes = await svc.callTool(DISPATCH_TOOL_NAME, { task: 'recurse' }, workerKey1);
@@ -2808,7 +2822,7 @@ describe('Agent Dispatch Optimizations: Strict Reuse, Auto-Naming, Wait-All Barr
 
       // Normal user session receives tools, policy prompt, and active MCP signature
       const normalKey = 'antigravity:normal-1';
-      expect(svc.getTools(normalKey)).toHaveLength(5);
+      expect(svc.getTools(normalKey)).toHaveLength(7);
       expect(svc.getPolicyPrompt('antigravity', normalKey, true).prefix).toContain('<agent-dispatch mode="active">');
       expect(svc.getMcpSignature('antigravity', normalKey)).toMatch(/^1-[0-9a-f]{8}$/);
 
@@ -2845,31 +2859,36 @@ describe('Agent Dispatch Optimizations: Strict Reuse, Auto-Naming, Wait-All Barr
 describe('Agent Dispatch Live Progress, Supervision Watchdog & Steer/Stop Tools', () => {
   it('sanitizes supervision config defaults and clamps checkIntervalSec and maxCorrectionRounds', () => {
     const def = sanitizeCliDispatchConfig({ enabled: true, targets: [] });
-    expect(def.supervisionMode).toBe('milestone');
+    expect(def.supervisionMode).toBe('watchdog');
     expect(def.checkIntervalSec).toBe(90);
     expect(def.maxCorrectionRounds).toBe(2);
+    expect(def.maxConcurrency).toBe(4);
 
     const clamped = sanitizeCliDispatchConfig({
       enabled: true,
-      supervisionMode: 'watchdog',
+      supervisionMode: 'milestone',
       checkIntervalSec: 5,
       maxCorrectionRounds: 99,
+      maxConcurrency: 99,
       targets: [],
     });
-    expect(clamped.supervisionMode).toBe('watchdog');
+    expect(clamped.supervisionMode).toBe('milestone');
     expect(clamped.checkIntervalSec).toBe(30);
     expect(clamped.maxCorrectionRounds).toBe(5);
+    expect(clamped.maxConcurrency).toBe(12);
 
     const highClamped = sanitizeCliDispatchConfig({
       enabled: true,
       supervisionMode: 'invalid-mode',
       checkIntervalSec: 9999,
       maxCorrectionRounds: -3,
+      maxConcurrency: 0,
       targets: [],
     });
-    expect(highClamped.supervisionMode).toBe('milestone');
+    expect(highClamped.supervisionMode).toBe('watchdog');
     expect(highClamped.checkIntervalSec).toBe(600);
     expect(highClamped.maxCorrectionRounds).toBe(0);
+    expect(highClamped.maxConcurrency).toBe(1);
   });
 
   it('exposes live worker progress via getLiveProgress / HTTP /api/agent-dispatch/progress and inspect_dispatched_worker', async () => {
@@ -3119,6 +3138,481 @@ describe('Agent Dispatch Live Progress, Supervision Watchdog & Steer/Stop Tools'
       expect(String(checkCalls[1].req.prompt)).toContain('Allow rm -rf build?');
     } finally {
       svc.dispose();
+    }
+  });
+});
+
+describe('Agent Dispatch v1.3.0 Upgrades: Persistent Queue, State Machine, Watchdog Precision, Verify Gate, DAG, Blackboard & SSE/Control HTTP Routes', () => {
+  it('requeues on ANY delivery error, moves to dead-letter queue after max retries, and persists/recovers across restarts', async () => {
+    const homeDir = makeTmpDir('kitsune-ad-dlq-');
+    const parentKey = 'antigravity:parent-dlq-1';
+    let failParentDeliveries = true;
+    let parentDeliveryAttempts = 0;
+
+    const mock = createMockHost();
+    const basePrompt = mock.host.prompt!;
+    mock.host.prompt = async (req, opts) => {
+      if (req.sessionKey === parentKey) {
+        parentDeliveryAttempts += 1;
+        if (failParentDeliveries) {
+          throw new Error('Unexpected IPC channel closed');
+        }
+      }
+      return basePrompt(req, opts);
+    };
+
+    const svc = createAgentDispatchService({
+      host: mock.host,
+      homeDir,
+      registerGlobalBridge: false,
+      maxReportDeliveryAttempts: 3,
+      reportRetryDelaysMs: [15, 15, 15],
+    });
+
+    try {
+      await svc.saveConfig({
+        agent: 'antigravity',
+        config: {
+          enabled: true,
+          triggerMode: 'active',
+          reuseSession: true,
+          customPrompt: '',
+          targets: [
+            { id: 'vibe-1', alias: 'Vibe Coder', agent: 'vibe', model: 'deepseek-chat', effort: null, roleNote: '', enabled: true },
+          ],
+        },
+      });
+
+      const disp = await svc.callTool(DISPATCH_TOOL_NAME, { task: 'Do work' }, parentKey);
+      const { workerSessionKey, taskId } = JSON.parse(disp.message);
+      mock.emitSettled(workerSessionKey, taskId, { text: 'Work finished!' });
+
+      // Wait for 3 attempts -> dead-lettered (NOT dropped silently even though error doesn't match /busy/!)
+      await new Promise((r) => setTimeout(r, 220));
+      expect(parentDeliveryAttempts).toBe(3);
+      const progress = svc.getLiveProgress(parentKey);
+      expect(progress.deadLetters).toBeDefined();
+      expect(progress.deadLetters!.length).toBe(1);
+      expect(progress.deadLetters![0].workerSessionKey).toBe(workerSessionKey);
+      expect(progress.deadLetters![0].error).toContain('IPC channel closed');
+    } finally {
+      svc.dispose();
+    }
+
+    // Verify dead-letter persisted to disk and loads on restart
+    const svc2 = createAgentDispatchService({
+      host: mock.host,
+      homeDir,
+      registerGlobalBridge: false,
+    });
+    try {
+      const progress2 = svc2.getLiveProgress(parentKey);
+      expect(progress2.deadLetters!.length).toBe(1);
+      expect(progress2.deadLetters![0].targetAlias).toBe('Vibe Coder');
+    } finally {
+      svc2.dispose();
+    }
+  });
+
+  it('enforces strict running -> stopping -> idle state machine, preserves recentWorkers, and enforces maxConcurrency', async () => {
+    const homeDir = makeTmpDir('kitsune-ad-sm-');
+    const parentKey = 'antigravity:parent-sm-1';
+    const observedStatuses: string[] = [];
+
+    const mock = createMockHost();
+    // Simulate delayed stop settle (worker stays live for 80ms after stopSession)
+    mock.host.stopSession = (sessionKey) => {
+      mock.stoppedKeys.push(sessionKey);
+      setTimeout(() => {
+        mock.liveTaskIds.delete(sessionKey);
+        const prev = mock.snapshots.get(sessionKey);
+        if (prev) mock.snapshots.set(sessionKey, { ...prev, phase: 'idle' });
+      }, 80);
+    };
+
+    const svc = createAgentDispatchService({
+      host: mock.host,
+      homeDir,
+      registerGlobalBridge: false,
+      stopPollIntervalMs: 15,
+      stopSettleTimeoutMs: 500,
+    });
+
+    try {
+      await svc.saveConfig({
+        agent: 'antigravity',
+        config: {
+          enabled: true,
+          triggerMode: 'active',
+          reuseSession: true,
+          customPrompt: '',
+          maxConcurrency: 2,
+          targets: [
+            { id: 'vibe-1', alias: 'Vibe', agent: 'vibe', model: 'deepseek-chat', effort: null, roleNote: '', enabled: true },
+          ],
+        },
+      });
+
+      const d1 = await svc.callTool(DISPATCH_TOOL_NAME, { task: 'Task 1' }, parentKey);
+      expect(d1.ok).toBe(true);
+      const w1 = JSON.parse(d1.message).workerSessionKey;
+
+      const d2 = await svc.callTool(DISPATCH_TOOL_NAME, { task: 'Task 2', fresh: true }, parentKey);
+      expect(d2.ok).toBe(true);
+
+      // 3rd concurrent worker exceeds maxConcurrency=2 -> rejected cleanly!
+      const d3 = await svc.callTool(DISPATCH_TOOL_NAME, { task: 'Task 3', fresh: true }, parentKey);
+      expect(d3.ok).toBe(false);
+      expect(JSON.parse(d3.message).status).toBe('concurrency_limit');
+
+      // Stop w1 and verify it transitions through 'stopping' before becoming 'idle'
+      const stopPromise = svc.stopWorker({ parentSessionKey: parentKey, workerSessionKey: w1 });
+      await new Promise((r) => setTimeout(r, 20));
+      const midProgress = svc.getLiveProgress(parentKey);
+      const midW1 = midProgress.workers.find((w) => w.workerSessionKey === w1);
+      if (midW1) observedStatuses.push(midW1.status);
+      await stopPromise;
+
+      expect(observedStatuses).toContain('stopping');
+      expect(mock.liveTaskIds.has(w1)).toBe(false);
+      const afterProgress = svc.getLiveProgress(parentKey);
+      expect(afterProgress.recentWorkers?.some((w) => w.workerSessionKey === w1 && w.lastStatus === 'stopped')).toBe(true);
+    } finally {
+      svc.dispose();
+    }
+  });
+
+  it('watchdog grants running-tool stall immunity, catches sliding-window error_loop (6/10), and coalesces checks while parent is busy', async () => {
+    const homeDir = makeTmpDir('kitsune-ad-wd2-');
+    const parentKey = 'antigravity:parent-wd2-1';
+    const mock = createMockHost();
+    const svc = createAgentDispatchService({
+      host: mock.host,
+      homeDir,
+      registerGlobalBridge: false,
+      watchdogTickMs: 60_000,
+      stallThresholdMs: 30,
+      checkCooldownMs: 0,
+    });
+
+    try {
+      await svc.saveConfig({
+        agent: 'antigravity',
+        config: {
+          enabled: true,
+          triggerMode: 'active',
+          reuseSession: true,
+          customPrompt: '',
+          supervisionMode: 'watchdog',
+          targets: [
+            { id: 'vibe-1', alias: 'Vibe', agent: 'vibe', model: 'deepseek-chat', effort: null, roleNote: '', enabled: true },
+          ],
+        },
+      });
+
+      const disp = await svc.callTool(DISPATCH_TOOL_NAME, { task: 'Long build' }, parentKey);
+      const { workerSessionKey, taskId } = JSON.parse(disp.message);
+
+      // 1) Active running tool -> NOT stalled even after > stallThresholdMs!
+      mock.snapshots.set(workerSessionKey, {
+        taskId,
+        phase: 'streaming',
+        text: 'Compiling...',
+        toolCalls: [{ name: 'run_command', status: 'running', summary: 'npm run build' }],
+      });
+      svc.runWatchdogTick();
+      await new Promise((r) => setTimeout(r, 50));
+      svc.runWatchdogTick();
+      expect(svc.getLiveProgress(parentKey).workers[0].alert).toBeNull();
+
+      // 2) Sliding-window error_loop: alternating fail/done (never 3 consecutive!) with 6 failures in last 10
+      // Make parent busy so check is COALESCED instead of dropped!
+      mock.liveTaskIds.set(parentKey, 'parent-busy-task');
+      mock.snapshots.set(parentKey, { taskId: 'parent-busy-task', phase: 'streaming', text: 'Thinking...' });
+      mock.snapshots.set(workerSessionKey, {
+        taskId,
+        phase: 'streaming',
+        text: 'Retrying...',
+        toolCalls: [
+          { name: 'cmd', status: 'failed' },
+          { name: 'cmd', status: 'failed' },
+          { name: 'cmd', status: 'done' },
+          { name: 'cmd', status: 'failed' },
+          { name: 'cmd', status: 'failed' },
+          { name: 'cmd', status: 'done' },
+          { name: 'cmd', status: 'failed' },
+          { name: 'cmd', status: 'done' },
+          { name: 'cmd', status: 'failed' },
+          { name: 'cmd', status: 'done' },
+        ],
+      });
+      svc.runWatchdogTick();
+      expect(svc.getLiveProgress(parentKey).workers[0].alert).toBe('error_loop');
+      expect(
+        mock.promptCalls.some((c) => c.req.sessionKey === parentKey && String(c.req.prompt).includes('<dispatch-check')),
+      ).toBe(false);
+
+      // Parent settles -> coalesced <dispatch-check> is drained immediately!
+      mock.emitSettled(parentKey, 'parent-busy-task', { text: 'Parent ready' });
+      await new Promise((r) => setTimeout(r, 40));
+      const checkCall = mock.promptCalls.find(
+        (c) => c.req.sessionKey === parentKey && String(c.req.prompt).includes('<dispatch-check'),
+      );
+      expect(checkCall).toBeDefined();
+      expect(String(checkCall!.req.prompt)).toContain('reason="error_loop"');
+      expect(String(checkCall!.req.prompt)).toContain('6/10');
+    } finally {
+      svc.dispose();
+    }
+  });
+
+  it('runs verification gate on worker settle and preserves head+tail in truncated replies', async () => {
+    const homeDir = makeTmpDir('kitsune-ad-ver-');
+    const parentKey = 'antigravity:parent-ver-1';
+    const mock = createMockHost({ workdir: homeDir });
+    const svc = createAgentDispatchService({
+      host: mock.host,
+      homeDir,
+      registerGlobalBridge: false,
+    });
+
+    try {
+      // Unit test head+tail truncation helper
+      const head = 'HEAD_MARKER_START\n' + 'a'.repeat(500);
+      const middle = 'm'.repeat(1000);
+      const tail = 'z'.repeat(300) + '\nTAIL_MARKER_FINAL_ERROR';
+      const truncated = truncateReplyHeadTail(head + middle + tail, 'vibe:w-1', 600);
+      expect(truncated).toContain('HEAD_MARKER_START');
+      expect(truncated).toContain('TAIL_MARKER_FINAL_ERROR');
+      expect(truncated).toContain('truncated');
+
+      await svc.saveConfig({
+        agent: 'antigravity',
+        config: {
+          enabled: true,
+          triggerMode: 'active',
+          reuseSession: true,
+          customPrompt: '',
+          targets: [
+            {
+              id: 'vibe-1',
+              alias: 'Vibe',
+              agent: 'vibe',
+              model: 'deepseek-chat',
+              effort: null,
+              roleNote: '',
+              enabled: true,
+              verifyCommand: 'node -e "console.log(\'VERIFY_OK_123\')"',
+            },
+          ],
+        },
+      });
+
+      const disp = await svc.callTool(DISPATCH_TOOL_NAME, { task: 'Edit and verify' }, parentKey);
+      const { workerSessionKey, taskId } = JSON.parse(disp.message);
+      mock.emitSettled(workerSessionKey, taskId, { text: 'All done.' });
+
+      await new Promise((r) => setTimeout(r, 350));
+      const reportCall = mock.promptCalls.find(
+        (c) => c.req.sessionKey === parentKey && String(c.req.prompt).includes('<dispatch-result'),
+      );
+      expect(reportCall).toBeDefined();
+      expect(String(reportCall!.req.prompt)).toContain('verify="passed"');
+      expect(String(reportCall!.req.prompt)).toContain('VERIFY_OK_123');
+      expect(svc.getLiveProgress(parentKey).recentWorkers?.[0]?.verifyResult?.status).toBe('passed');
+    } finally {
+      svc.dispose();
+    }
+  });
+
+  it('orchestrates DAG dependsOn auto-launch, detects file-claim conflicts, and shares blackboard notes between brain and workers', async () => {
+    const homeDir = makeTmpDir('kitsune-ad-dag-');
+    const parentKey = 'antigravity:parent-dag-1';
+    const mock = createMockHost();
+    const svc = createAgentDispatchService({
+      host: mock.host,
+      homeDir,
+      registerGlobalBridge: false,
+    });
+
+    try {
+      await svc.saveConfig({
+        agent: 'antigravity',
+        config: {
+          enabled: true,
+          triggerMode: 'active',
+          reuseSession: true,
+          customPrompt: '',
+          targets: [
+            { id: 'vibe-1', alias: 'Coder', agent: 'vibe', model: 'deepseek-chat', effort: null, roleNote: '', enabled: true },
+          ],
+        },
+      });
+
+      // Task A launches immediately claiming src/app.ts
+      const resA = await svc.callTool(
+        DISPATCH_TOOL_NAME,
+        { taskId: 'task-a', task: 'Build types', claimedFiles: ['src/app.ts'] },
+        parentKey,
+      );
+      expect(resA.ok).toBe(true);
+      const bodyA = JSON.parse(resA.message);
+      expect(bodyA.status).toBe('dispatched');
+      expect(bodyA.dagTaskId).toBe('task-a');
+
+      // Task B depends on task-a AND also claims src/app.ts -> queued as 'blocked' + file-claim conflict warning!
+      const resB = await svc.callTool(
+        DISPATCH_TOOL_NAME,
+        {
+          taskId: 'task-b',
+          task: 'Build UI using types',
+          dependsOn: ['task-a'],
+          claimedFiles: ['src/app.ts'],
+          fresh: true,
+        },
+        parentKey,
+      );
+      expect(resB.ok).toBe(true);
+      const bodyB = JSON.parse(resB.message);
+      expect(bodyB.status).toBe('blocked');
+      expect(bodyB.fileClaimConflicts).toHaveLength(1);
+      expect(bodyB.fileClaimConflicts[0].file).toBe('src/app.ts');
+      expect(mock.promptCalls).toHaveLength(1); // Task B has NOT launched yet!
+
+      // Worker A posts a note to shared blackboard (allowed!), while dispatch_agent remains blocked!
+      const workerA = bodyA.workerSessionKey;
+      const postRes = await svc.callTool(
+        POST_BOARD_NOTE_TOOL_NAME,
+        { kind: 'decision', text: 'Exported UserDTO from src/app.ts', files: ['src/app.ts'] },
+        workerA,
+      );
+      expect(postRes.ok).toBe(true);
+      expect((await svc.callTool(DISPATCH_TOOL_NAME, { task: 'recurse' }, workerA)).ok).toBe(false);
+
+      // Brain reads blackboard notes and sees both the conflict alert and worker's decision note
+      const readRes = await svc.callTool(READ_BOARD_NOTES_TOOL_NAME, {}, parentKey);
+      expect(readRes.ok).toBe(true);
+      const notes = JSON.parse(readRes.message).notes as Array<{ kind: string; text: string }>;
+      expect(notes.some((n) => n.kind === 'alert' && n.text.includes('src/app.ts'))).toBe(true);
+      expect(notes.some((n) => n.kind === 'decision' && n.text.includes('UserDTO'))).toBe(true);
+
+      // Settle Task A -> Task B automatically unblocks and launches!
+      mock.emitSettled(workerA, bodyA.taskId, { text: 'Types ready' });
+      await new Promise((r) => setTimeout(r, 80));
+      const board = svc.getMissionBoard(parentKey);
+      expect(board.tasks.find((t) => t.taskId === 'task-a')?.status).toBe('completed');
+      expect(board.tasks.find((t) => t.taskId === 'task-b')?.status).toBe('running');
+      expect(mock.promptCalls.some((c) => String(c.req.prompt).includes('Build UI using types'))).toBe(true);
+    } finally {
+      svc.dispose();
+    }
+  });
+
+  it('serves new HTTP control & SSE endpoints: /events, /steer-worker, /interact-worker, /diff, /board', async () => {
+    const homeDir = makeTmpDir('kitsune-ad-http-');
+    const parentKey = 'antigravity:parent-http-1';
+    const interactionsReceived: Array<Record<string, unknown>> = [];
+    const mock = createMockHost({
+      workdir: homeDir,
+      respondInteraction: async (args) => {
+        interactionsReceived.push(args);
+        return { ok: true };
+      },
+    });
+    const fake = createFakeHonoApp();
+    let sseHandler: ((c: AgentDispatchRouteContext) => unknown) | null = null;
+    const origGet = fake.app.get;
+    fake.app.get = (p, h) => {
+      if (p === '/api/agent-dispatch/events') sseHandler = h;
+      return origGet(p, h);
+    };
+
+    const { service: svc, dispose } = mountAgentDispatch({
+      app: fake.app,
+      host: mock.host,
+      homeDir,
+      registerGlobalBridge: false,
+      sseHeartbeatIntervalMs: 60_000,
+    });
+
+    try {
+      await svc.saveConfig({
+        agent: 'antigravity',
+        config: {
+          enabled: true,
+          triggerMode: 'active',
+          reuseSession: true,
+          customPrompt: '',
+          targets: [
+            { id: 'vibe-1', alias: 'Vibe', agent: 'vibe', model: 'deepseek-chat', effort: null, roleNote: '', enabled: true },
+          ],
+        },
+      });
+
+      // 1) SSE endpoint streams initial progress + board, then live board event on post_board_note
+      expect(sseHandler).toBeTruthy();
+      const sseRes = sseHandler!({
+        req: { query: (k) => (k === 'parentSessionKey' ? parentKey : undefined), text: async () => '' },
+        json: (d, s) => ({ status: s, data: d }),
+      }) as Response;
+      expect(sseRes).toBeInstanceOf(Response);
+      expect(sseRes.headers.get('Content-Type')).toContain('text/event-stream');
+      const reader = sseRes.body!.getReader();
+      const dec = new TextDecoder();
+      const firstChunk = await reader.read();
+      expect(dec.decode(firstChunk.value)).toContain('event: progress');
+
+      // Dispatch a worker
+      const disp = await svc.callTool(DISPATCH_TOOL_NAME, { task: 'Work on feature' }, parentKey);
+      const { workerSessionKey, taskId } = JSON.parse(disp.message);
+      mock.snapshots.set(workerSessionKey, {
+        taskId,
+        phase: 'streaming',
+        text: 'Line 1\nLine 2\nLine 3',
+        interactions: [{ promptId: 'int-42', kind: 'approval', title: 'Run npm test?' }],
+        toolCalls: [{ name: 'Edit', status: 'done', input: { file_path: 'src/demo.ts' }, stat: { added: 5, removed: 1 } }],
+      });
+
+      // 2) POST /api/agent-dispatch/interact-worker
+      const interRes = await fake.invoke('POST', '/api/agent-dispatch/interact-worker', {
+        body: { parentSessionKey: parentKey, workerSessionKey, decision: 'approve' },
+      });
+      expect(interRes.status).toBe(200);
+      expect((interRes.data as { ok: boolean }).ok).toBe(true);
+      expect(interactionsReceived).toHaveLength(1);
+      expect(interactionsReceived[0]).toMatchObject({
+        sessionKey: workerSessionKey,
+        interactionId: 'int-42',
+        decision: 'approve',
+      });
+
+      // 3) POST /api/agent-dispatch/steer-worker
+      const steerRes = await fake.invoke('POST', '/api/agent-dispatch/steer-worker', {
+        body: { parentSessionKey: parentKey, workerSessionKey, instruction: 'Focus on edge cases' },
+      });
+      expect(steerRes.status).toBe(200);
+      expect((steerRes.data as { ok: boolean }).ok).toBe(true);
+
+      // 4) GET /api/agent-dispatch/diff (falls back cleanly to tool-inferred in non-git temp dir)
+      const diffRes = await fake.invoke('GET', '/api/agent-dispatch/diff', {
+        query: { workerSessionKey, parentSessionKey: parentKey },
+      });
+      expect(diffRes.status).toBe(200);
+      expect((diffRes.data as { ok: boolean; workerSessionKey: string }).workerSessionKey).toBe(workerSessionKey);
+
+      // 5) GET /api/agent-dispatch/board
+      await svc.callTool(POST_BOARD_NOTE_TOOL_NAME, { text: 'Hello board' }, parentKey);
+      const boardRes = await fake.invoke('GET', '/api/agent-dispatch/board', {
+        query: { parentSessionKey: parentKey },
+      });
+      expect(boardRes.status).toBe(200);
+      const boardData = boardRes.data as { ok: boolean; notes: Array<{ text: string }> };
+      expect(boardData.ok).toBe(true);
+      expect(boardData.notes.some((n) => n.text === 'Hello board')).toBe(true);
+
+      await reader.cancel();
+    } finally {
+      dispose();
     }
   });
 });

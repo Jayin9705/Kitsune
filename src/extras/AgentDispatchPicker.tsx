@@ -130,6 +130,17 @@ export function formatToolbarShortAlias(
   return agentLabels[target.agent] || target.agent;
 }
 
+export function formatToolbarTargetLabel(
+  activeTargets: DispatchTargetConfig[],
+  agentLabels: Record<string, string>,
+): string {
+  if (activeTargets.length === 0) return '';
+  if (activeTargets.length === 1) {
+    return formatToolbarShortAlias(activeTargets[0], agentLabels);
+  }
+  return `Auto (${activeTargets.length})`;
+}
+
 export function DispatchRouteIcon({ size = 13, className }: { size?: number; className?: string }): React.ReactElement {
   return (
     <svg
@@ -229,7 +240,8 @@ export function AgentDispatchToolbarControl({
   const primaryTag = primaryTarget
     ? formatDispatchTargetTag(primaryTarget, summary.agentLabels, copy.defaultModel)
     : '';
-  const shortAlias = primaryTarget ? formatToolbarShortAlias(primaryTarget, summary.agentLabels) : '';
+  const isMultiTarget = summary.activeTargets.length > 1;
+  const targetLabel = formatToolbarTargetLabel(summary.activeTargets, summary.agentLabels);
 
   const primaryTitle = isOn
     ? copy.toolbarOnTooltip(primaryTag, extraCount)
@@ -271,7 +283,7 @@ export function AgentDispatchToolbarControl({
         {isOn && primaryTarget ? (
           <>
             <span className="ad-tb-dot is-on" aria-hidden="true" />
-            {BrandIcon ? (
+            {!isMultiTarget && BrandIcon ? (
               <span className="ad-tb-brand" aria-hidden="true">
                 <BrandIcon brand={primaryTarget.agent} size={13} />
               </span>
@@ -280,8 +292,7 @@ export function AgentDispatchToolbarControl({
             )}
             <span className="ad-tb-lbl">{copy.badge}</span>
             <span className="ad-tb-sep" aria-hidden="true">·</span>
-            <span className="ad-tb-target">{shortAlias}</span>
-            {extraCount > 0 && <span className="ad-tb-more">+{extraCount}</span>}
+            <span className="ad-tb-target" data-dispatch-toolbar-target="">{targetLabel}</span>
           </>
         ) : isWarn ? (
           <>

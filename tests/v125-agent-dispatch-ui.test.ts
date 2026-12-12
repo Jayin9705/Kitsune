@@ -19,14 +19,19 @@ import {
   normalizeCliDispatchConfig,
   normalizeCustomPrompt,
   normalizeDispatchCatalog,
+  normalizeDispatchDiff,
   normalizeDispatchProgress,
   normalizeDispatchState,
+  normalizeMissionBoard,
   normalizePermissionTier,
   resolveTargetEfforts,
 } from '../src/extras/agentDispatchStore';
-import { formatToolbarShortAlias } from '../src/extras/AgentDispatchPicker';
+import { formatToolbarShortAlias, formatToolbarTargetLabel } from '../src/extras/AgentDispatchPicker';
+import { formatDockSummary, LIVE_COPY } from '../src/extras/AgentDispatchLiveBanner';
+import { applyRoleTemplatePreset } from '../src/extras/AgentDispatchStage';
 import {
   AgentDispatchResultCard,
+  formatBatchHeaderSummary,
   parseDispatchCheckMessage,
   parseDispatchResultMessage,
   unescapeXmlAttr,
@@ -679,7 +684,7 @@ describe('v1.2.5 parseDispatchResultMessage parser (single, Wait-All batch, XML 
       }),
     );
     expect(batchEnHtml).toContain('data-dispatch-result-count="2"');
-    expect(batchEnHtml).toContain('Dispatch Summary · 1/2 done');
+    expect(batchEnHtml).toContain('Dispatch Summary · 1 done · 1 failed · 1 running');
     expect(batchEnHtml).toContain('Done');
     expect(batchEnHtml).toContain('Failed');
     expect(batchEnHtml).toContain('Turn 2');
@@ -692,7 +697,7 @@ describe('v1.2.5 parseDispatchResultMessage parser (single, Wait-All batch, XML 
         locale: 'ja',
       }),
     );
-    expect(batchJaHtml).toContain('連携実行結果 · 1/2 完了');
+    expect(batchJaHtml).toContain('連携実行結果 · 1 完了 · 1 失敗 · 1 実行中');
     expect(batchJaHtml).toContain('失敗');
 
     const fallbackHtml = renderToStaticMarkup(
@@ -1186,5 +1191,310 @@ describe('v1.2.5 sandboxed patch-ui.mjs integration (rail tab, stage mount, pick
     expect(patchSrc).toContain('/*kitsune-dispatch-live-v1*/');
     expect(patchSrc).toContain('dispatch.openSession');
     expect(patchSrc).toContain('/<dispatch-(?:result|check)\\\\b/');
+  });
+
+  it('supports v2 control-plane APIs (SSE push + fallback, steer, interact, diff, board), new normalizers, mojibake-free copy, role templates & batch summaries', async () => {
+    const originalWindow = globalThis.window;
+    const originalFetch = globalThis.fetch;
+    const originalEventSource = globalThis.EventSource;
+
+    try {
+      // 1) Mojibake-free LIVE_COPY & dock summary formatting
+      const allStrings: string[] = [];
+      for (const loc of ['zh-CN', 'en', 'ja'] as const) {
+        const c = LIVE_COPY[loc];
+        allStrings.push(
+          c.dockTasks(2),
+          c.dockRunning(1),
+          c.dockPendingApproval(1),
+          c.dockAllDone,
+          c.dockFailed(1),
+          c.approveOnce,
+          c.approveTurn,
+          c.reject,
+          c.steerPlaceholder,
+          c.tabWorkers,
+          c.tabBoard,
+          c.verifyLabels.passed,
+          c.verifyLabels.failed,
+        );
+      }
+      for (const s of allStrings) {
+        expect(s).not.toContain('\uFFFD');
+        expect(s).not.toMatch(/[Ãâåæçèéêë]{2,}/);
+      }
+      expect(formatDockSummary(3, 2, 1, 0, LIVE_COPY['zh-CN'])).toBe('3 任务 · 2 运行 · 1 待审批');
+      expect(formatDockSummary(2, 0, 0, 0, LIVE_COPY['zh-CN'])).toBe('2 任务 · 已完成');
+      expect(formatDockSummary(2, 0, 0, 2, LIVE_COPY['zh-CN'])).toBe('2 任务 · 2 失败');
+
+      // 2) Batch header summary accurately distinguishes completed / failed / running (never "0/2 完成" when errored)
+      expect(formatBatchHeaderSummary(0, 2, 0, 2, 'zh-CN')).toBe('协同执行汇总 · 2 失败');
+      expect(formatBatchHeaderSummary(1, 1, 1, 2, 'zh-CN')).toBe('协同执行汇总 · 1 已完成 · 1 失败 · 1 运行中');
+      expect(formatBatchHeaderSummary(2, 0, 0, 2, 'zh-CN')).toBe('协同执行完成 · 2 个执行器');
+
+      // 3) Verify badge parsing & SSR rendering in AgentDispatchResultCard
+      const verifiedXml = [
+        '<dispatch-result target="Tester" agent="vibe" workerSessionKey="vibe:w-v1" status="completed" verify="passed" turns="1" durationMs="4200">',
+        'Changed files: src/a.ts (+5/-1)',
+        'All tests green.',
+        '</dispatch-result>',
+      ].join('\n');
+      const parsedVerified = parseDispatchResultMessage(verifiedXml);
+      expect(parsedVerified?.items[0].verify).toBe('passed');
+      const verifiedHtml = renderToStaticMarkup(
+        React.createElement(AgentDispatchResultCard, { text: verifiedXml, locale: 'zh-CN' }),
+      );
+      expect(verifiedHtml).toContain('data-dispatch-verify="passed"');
+      expect(verifiedHtml).toContain('验证通过');
+
+      // 4) Toolbar multi-target Auto(N) label & Role Template presets
+      const state = makeSampleState();
+      const t1 = state.config.byAgent.antigravity.targets[0];
+      const t2 = state.config.byAgent.claude.targets[0];
+      expect(formatToolbarTargetLabel([t1], { vibe: 'Mistral Vibe' })).toBe('Vibe 编码手');
+      expect(formatToolbarTargetLabel([t1, t2], { vibe: 'Mistral Vibe', codex: 'Codex' })).toBe('Auto (2)');
+
+      const reviewerPreset = applyRoleTemplatePreset(t1, 'reviewer', 'zh-CN');
+      expect(reviewerPreset.roleTemplate).toBe('reviewer');
+      expect(reviewerPreset.permissionCap).toBe('read-only');
+      expect(reviewerPreset.roleNote).toContain('只读');
+      const testerPreset = applyRoleTemplatePreset(t1, 'tester', 'en');
+      expect(testerPreset.roleTemplate).toBe('tester');
+      expect(testerPreset.verifyCommand).toBe('npm test');
+
+      // 5) New config / progress / diff / board normalizers
+      const cfgNorm = normalizeCliDispatchConfig({
+        enabled: true,
+        maxConcurrency: 20, // clamped to 12
+        verifyCommand: '  npx tsc --noEmit  ',
+        targets: [
+          {
+            id: 't-role',
+            alias: 'QA',
+            agent: 'vibe',
+            roleTemplate: 'tester',
+            verifyCommand: 'npm test',
+            isolateWorktree: true,
+            enabled: true,
+          },
+        ],
+      });
+      expect(cfgNorm.maxConcurrency).toBe(12);
+      expect(cfgNorm.verifyCommand).toBe('npx tsc --noEmit');
+      expect(cfgNorm.supervisionMode).toBe('watchdog');
+      expect(cfgNorm.targets[0].roleTemplate).toBe('tester');
+      expect(cfgNorm.targets[0].verifyCommand).toBe('npm test');
+      expect(cfgNorm.targets[0].isolateWorktree).toBe(true);
+
+      const progNorm = normalizeDispatchProgress(
+        {
+          parentSessionKey: 'claude:p1',
+          workers: [
+            {
+              workerSessionKey: 'vibe:w1',
+              parentSessionKey: 'claude:p1',
+              workerAgent: 'vibe',
+              status: 'running',
+              recentOutputLines: ['line 1', 'line 2'],
+              pendingInteractionDetail: {
+                id: 'int-1',
+                kind: 'command',
+                title: 'Run npm test',
+                detail: 'Execute unit suite',
+              },
+              verifyResult: { status: 'passed', command: 'npm test', exitCode: 0 },
+            },
+          ],
+          recentWorkers: [
+            {
+              workerSessionKey: 'codex:w2',
+              parentSessionKey: 'claude:p1',
+              workerAgent: 'codex',
+              status: 'idle',
+              lastStatus: 'completed',
+              lastCompletedAt: 1_700_000_000_000,
+              lastSummary: 'Finished refactor',
+            },
+          ],
+          deadLetters: [
+            { id: 'dl-1', workerSessionKey: 'vibe:w3', targetAlias: 'Vibe', error: 'timeout', failedAt: 1000 },
+          ],
+        },
+        'claude:p1',
+      );
+      expect(progNorm.pendingApprovalCount).toBe(1);
+      expect(progNorm.workers[0].recentOutputLines).toEqual(['line 1', 'line 2']);
+      expect(progNorm.workers[0].pendingInteractionDetail?.id).toBe('int-1');
+      expect(progNorm.workers[0].verifyResult?.status).toBe('passed');
+      expect(progNorm.recentWorkers).toHaveLength(1);
+      expect(progNorm.deadLetters).toHaveLength(1);
+
+      const diffNorm = normalizeDispatchDiff(
+        {
+          workerSessionKey: 'vibe:w1',
+          files: [{ path: 'src/a.ts', status: 'M', additions: 3, deletions: 1, patch: '+const a = 1;\n-const a = 0;' }],
+          source: 'git',
+        },
+        'vibe:w1',
+      );
+      expect(diffNorm.totalAdditions).toBe(3);
+      expect(diffNorm.totalDeletions).toBe(1);
+      expect(diffNorm.files[0].patch).toContain('+const a = 1;');
+
+      const boardNorm = normalizeMissionBoard(
+        {
+          parentSessionKey: 'claude:p1',
+          tasks: [
+            {
+              taskId: 'task-2',
+              targetAlias: 'Tester',
+              status: 'blocked',
+              dependsOn: ['task-1'],
+              task: 'Run tests',
+            },
+          ],
+          notes: [{ id: 'n1', seq: 1, author: 'Coder', kind: 'decision', text: 'Use SSE' }],
+        },
+        'claude:p1',
+      );
+      expect(boardNorm.tasks[0].dependsOn).toEqual(['task-1']);
+      expect(boardNorm.notes[0].kind).toBe('decision');
+
+      // 6) API methods + SSE subscribeProgressEvents with fallback
+      const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes('/api/agent-dispatch/steer') && init?.method === 'POST') {
+          expect(init.headers).toBeUndefined();
+          return new Response(JSON.stringify({ ok: true, workerSessionKey: 'vibe:w1' }), { status: 200 });
+        }
+        if (url.includes('/api/agent-dispatch/interact') && init?.method === 'POST') {
+          expect(init.headers).toBeUndefined();
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        }
+        if (url.includes('/api/agent-dispatch/diff') && init?.method === 'GET') {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              workerSessionKey: 'vibe:w1',
+              files: [{ path: 'src/a.ts', status: 'M', additions: 2, deletions: 0, patch: '+ok' }],
+              totalAdditions: 2,
+              totalDeletions: 0,
+              source: 'git',
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes('/api/agent-dispatch/board') && init?.method === 'GET') {
+          return new Response(
+            JSON.stringify({ ok: true, parentSessionKey: 'claude:p1', tasks: [], notes: [] }),
+            { status: 200 },
+          );
+        }
+        if (url.includes('/api/agent-dispatch/progress') && init?.method === 'GET') {
+          return new Response(
+            JSON.stringify({ ok: true, parentSessionKey: 'claude:p1', runningCount: 0, workers: [] }),
+            { status: 200 },
+          );
+        }
+        return new Response('not found', { status: 404 });
+      });
+
+      (globalThis as Record<string, unknown>).window = {
+        jay: {
+          getServerInfo: async () => ({ phase: 'ready', url: 'http://127.0.0.1:4899', token: 'tok-v2' }),
+        },
+      };
+      globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+      const steerRes = await agentDispatchApi.steerWorker({
+        parentSessionKey: 'claude:p1',
+        workerSessionKey: 'vibe:w1',
+        instruction: 'Focus on tests',
+      });
+      expect(steerRes.ok).toBe(true);
+
+      const interactRes = await agentDispatchApi.interactWorker({
+        parentSessionKey: 'claude:p1',
+        workerSessionKey: 'vibe:w1',
+        decision: 'approve',
+      });
+      expect(interactRes.ok).toBe(true);
+
+      const diffRes = await agentDispatchApi.getWorkerDiff('vibe:w1');
+      expect(diffRes.totalAdditions).toBe(2);
+
+      const boardRes = await agentDispatchApi.getMissionBoard('claude:p1');
+      expect(boardRes.parentSessionKey).toBe('claude:p1');
+
+      // Mock EventSource to verify SSE delivery
+      const sseListeners: Record<string, Array<(ev: MessageEvent) => void>> = {};
+      let closedCount = 0;
+      class MockEventSource {
+        url: string;
+        onmessage: ((ev: MessageEvent) => void) | null = null;
+        onopen: (() => void) | null = null;
+        onerror: (() => void) | null = null;
+        constructor(url: string) {
+          this.url = url;
+          setTimeout(() => {
+            this.onopen?.();
+            const payload = JSON.stringify({
+              ok: true,
+              parentSessionKey: 'claude:p1',
+              runningCount: 1,
+              workers: [
+                {
+                  workerSessionKey: 'vibe:sse-1',
+                  parentSessionKey: 'claude:p1',
+                  workerAgent: 'vibe',
+                  status: 'running',
+                },
+              ],
+            });
+            for (const fn of sseListeners.progress ?? []) {
+              fn({ data: payload } as MessageEvent);
+            }
+          }, 5);
+        }
+        addEventListener(type: string, fn: (ev: MessageEvent) => void) {
+          (sseListeners[type] ||= []).push(fn);
+        }
+        close() {
+          closedCount += 1;
+        }
+      }
+      (globalThis as Record<string, unknown>).EventSource = MockEventSource;
+
+      const received: number[] = [];
+      const unsub = agentDispatchApi.subscribeProgressEvents('claude:p1', (res) => {
+        received.push(res.runningCount);
+      });
+      await new Promise((r) => setTimeout(r, 30));
+      unsub();
+      expect(received).toContain(1);
+      expect(closedCount).toBeGreaterThanOrEqual(1);
+
+      // 7) CSS classes for new drawer/approval/steer/diff/board/roles exist
+      const cssSrc = fs.readFileSync(path.join(root, 'src', 'extras', 'extras.css'), 'utf8');
+      expect(cssSrc).toContain('.ad-live-drawer');
+      expect(cssSrc).toContain('.ad-approval-bar');
+      expect(cssSrc).toContain('.ad-steer-row');
+      expect(cssSrc).toContain('.ad-diff-panel');
+      expect(cssSrc).toContain('.ad-board-list');
+      expect(cssSrc).toContain('.ad-role-pills');
+    } finally {
+      resetExtrasServerCache();
+      if (originalWindow === undefined) {
+        delete (globalThis as Record<string, unknown>).window;
+      } else {
+        (globalThis as Record<string, unknown>).window = originalWindow;
+      }
+      globalThis.fetch = originalFetch;
+      if (originalEventSource === undefined) {
+        delete (globalThis as Record<string, unknown>).EventSource;
+      } else {
+        (globalThis as Record<string, unknown>).EventSource = originalEventSource;
+      }
+    }
   });
 });

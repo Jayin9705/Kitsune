@@ -11,15 +11,21 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  DEFAULT_MAX_CONCURRENCY,
   DEFAULT_MAX_CORRECTION_ROUNDS,
   DEFAULT_SUPERVISION_CHECK_INTERVAL_SEC,
   DEFAULT_SUPERVISION_MODE,
+  DISPATCH_ROLE_TEMPLATES,
   MAX_DISPATCH_CUSTOM_PROMPT_CHARS,
+  MAX_MAX_CONCURRENCY,
+  MIN_MAX_CONCURRENCY,
+  PERMISSION_TIERS,
   createDefaultCliDispatchConfig,
   formatDispatchModelLabel,
   type CliDispatchConfig,
   type DispatchAgentOption,
   type DispatchCatalogResponse,
+  type DispatchRoleTemplate,
   type DispatchStateResponse,
   type DispatchSupervisionMode,
   type DispatchTargetConfig,
@@ -75,6 +81,10 @@ interface StageCopy {
   supervisionModeMilestone: string;
   checkIntervalLabel: string;
   maxCorrectionsLabel: string;
+  maxConcurrencyTitle: string;
+  maxConcurrencySub: string;
+  defaultVerifyTitle: string;
+  defaultVerifyPlaceholder: string;
   customPromptTitle: string;
   customPromptPlaceholder: string;
   customPromptResetBtn: string;
@@ -88,6 +98,12 @@ interface StageCopy {
   uninstalledBanner: (names: string) => string;
   uninstalledBadge: string;
   uninstalledOption: (id: string) => string;
+  fieldRoleTemplate: string;
+  roleTemplateLabels: Record<DispatchRoleTemplate, string>;
+  fieldPermissionCap: string;
+  permissionCapInherit: string;
+  fieldVerifyCommand: string;
+  fieldVerifyCommandPlaceholder: string;
   fieldAlias: string;
   fieldAliasPlaceholder: string;
   fieldAgent: string;
@@ -151,10 +167,14 @@ const STAGE_COPY: Record<ExtrasLocale, StageCopy> = {
     supervisionTitle: '主智能体监督纠偏',
     supervisionSub: '自动监测执行器停滞/连续报错，并定期唤醒主智能体核查与及时纠偏',
     supervisionModeOff: '关闭',
-    supervisionModeWatchdog: '仅异常巡检',
+    supervisionModeWatchdog: '事件看门狗 (推荐)',
     supervisionModeMilestone: '异常 + 定时巡检',
     checkIntervalLabel: '巡检间隔（秒）',
     maxCorrectionsLabel: '最大纠偏轮次',
+    maxConcurrencyTitle: '最大并发执行数',
+    maxConcurrencySub: '同一对话同时运行的子执行器上限（1–12）',
+    defaultVerifyTitle: '默认验证命令（可选）',
+    defaultVerifyPlaceholder: '例如：npm test 或 npx tsc --noEmit（执行器完成后自动运行验证）',
     customPromptTitle: '自定义派遣提示词（可选）',
     customPromptPlaceholder: '留空使用默认策略，例如：前端样式优先交给 Vibe，验收由主模型完成',
     customPromptResetBtn: '恢复默认',
@@ -167,6 +187,17 @@ const STAGE_COPY: Record<ExtrasLocale, StageCopy> = {
     uninstalledBanner: (names) => `部分已保存的执行器引用了未安装的 CLI（${names}），运行时将自动跳过。`,
     uninstalledBadge: '未安装',
     uninstalledOption: (id) => `${id}（未安装）`,
+    fieldRoleTemplate: '角色模板',
+    roleTemplateLabels: {
+      general: '通用',
+      coder: 'Coder',
+      reviewer: 'Reviewer',
+      tester: 'Tester',
+    },
+    fieldPermissionCap: '权限上限',
+    permissionCapInherit: '继承主智能体',
+    fieldVerifyCommand: '验证命令（可选）',
+    fieldVerifyCommandPlaceholder: '例如：npx vitest run',
     fieldAlias: '别名',
     fieldAliasPlaceholder: '例如：Vibe 编码手',
     fieldAgent: '目标智能体 CLI',
@@ -227,10 +258,14 @@ const STAGE_COPY: Record<ExtrasLocale, StageCopy> = {
     supervisionTitle: 'Coordinator Supervision & Steer',
     supervisionSub: 'Watch for stalls/error loops and wake the coordinator to verify & correct workers',
     supervisionModeOff: 'Off',
-    supervisionModeWatchdog: 'Watchdog Only',
+    supervisionModeWatchdog: 'Event Watchdog (Recommended)',
     supervisionModeMilestone: 'Watchdog + Periodic Check-in',
     checkIntervalLabel: 'Check-in (sec)',
     maxCorrectionsLabel: 'Max Steer Rounds',
+    maxConcurrencyTitle: 'Max Concurrent Workers',
+    maxConcurrencySub: 'Maximum simultaneous workers per chat (1–12)',
+    defaultVerifyTitle: 'Default Verify Command (optional)',
+    defaultVerifyPlaceholder: 'e.g. npm test or npx tsc --noEmit (runs after worker finishes)',
     customPromptTitle: 'Custom Dispatch Prompt (optional)',
     customPromptPlaceholder: 'Optional rules, e.g. "Send UI edits to Vibe; keep final review in the brain."',
     customPromptResetBtn: 'Reset to Default',
@@ -243,6 +278,17 @@ const STAGE_COPY: Record<ExtrasLocale, StageCopy> = {
     uninstalledBanner: (names) => `Some saved targets reference uninstalled CLIs (${names}) and will be skipped at runtime.`,
     uninstalledBadge: 'Uninstalled',
     uninstalledOption: (id) => `${id} (uninstalled)`,
+    fieldRoleTemplate: 'Role Template',
+    roleTemplateLabels: {
+      general: 'General',
+      coder: 'Coder',
+      reviewer: 'Reviewer',
+      tester: 'Tester',
+    },
+    fieldPermissionCap: 'Permission Cap',
+    permissionCapInherit: 'Inherit from Brain',
+    fieldVerifyCommand: 'Verify Command (optional)',
+    fieldVerifyCommandPlaceholder: 'e.g. npx vitest run',
     fieldAlias: 'Alias',
     fieldAliasPlaceholder: 'e.g. Vibe Coder',
     fieldAgent: 'Target CLI',
@@ -303,10 +349,14 @@ const STAGE_COPY: Record<ExtrasLocale, StageCopy> = {
     supervisionTitle: 'メイン監督と自動修正',
     supervisionSub: '停滞や連続エラーを検知し、メインが定期的に確認・軌道修正を行います',
     supervisionModeOff: 'オフ',
-    supervisionModeWatchdog: '異常検知のみ',
+    supervisionModeWatchdog: 'イベント監視 (推奨)',
     supervisionModeMilestone: '異常検知 + 定期確認',
     checkIntervalLabel: '確認間隔（秒）',
     maxCorrectionsLabel: '最大修正回数',
+    maxConcurrencyTitle: '最大同時実行数',
+    maxConcurrencySub: '同一会話で同時に実行できるワーカー数上限（1–12）',
+    defaultVerifyTitle: '既定の検証コマンド（任意）',
+    defaultVerifyPlaceholder: '例: npm test や npx tsc --noEmit（完了後に自動検証）',
     customPromptTitle: 'カスタム派遣プロンプト（任意）',
     customPromptPlaceholder: '空欄で既定動作。例：「UI修正はVibeへ、最終確認はメインで実施」',
     customPromptResetBtn: '既定に戻す',
@@ -319,6 +369,17 @@ const STAGE_COPY: Record<ExtrasLocale, StageCopy> = {
     uninstalledBanner: (names) => `未インストールの CLI（${names}）を参照するターゲットは実行時にスキップされます。`,
     uninstalledBadge: '未導入',
     uninstalledOption: (id) => `${id}（未導入）`,
+    fieldRoleTemplate: '役割テンプレート',
+    roleTemplateLabels: {
+      general: '汎用',
+      coder: 'Coder',
+      reviewer: 'Reviewer',
+      tester: 'Tester',
+    },
+    fieldPermissionCap: '権限上限',
+    permissionCapInherit: 'メインから継承',
+    fieldVerifyCommand: '検証コマンド（任意）',
+    fieldVerifyCommandPlaceholder: '例: npx vitest run',
     fieldAlias: 'エイリアス',
     fieldAliasPlaceholder: '例: Vibe 実装役',
     fieldAgent: '実行 CLI',
@@ -352,6 +413,67 @@ const STAGE_COPY: Record<ExtrasLocale, StageCopy> = {
     daysAgo: (n) => `${n} 日前`,
   },
 };
+
+const ROLE_TEMPLATE_DEFAULTS: Record<
+  DispatchRoleTemplate,
+  { permissionCap?: PermissionTier | null; roleNote: Record<ExtrasLocale, string>; verifyCommand?: string }
+> = {
+  general: {
+    permissionCap: undefined,
+    roleNote: { 'zh-CN': '', en: '', ja: '' },
+    verifyCommand: undefined,
+  },
+  coder: {
+    permissionCap: 'workspace-edit',
+    roleNote: {
+      'zh-CN': '负责功能开发与代码修改，完成后自测并汇报变更摘要',
+      en: 'Implement code changes cleanly and self-check before reporting',
+      ja: 'コード実装・修正を担当し、完了前に自己検証して報告',
+    },
+    verifyCommand: undefined,
+  },
+  reviewer: {
+    permissionCap: 'read-only',
+    roleNote: {
+      'zh-CN': '只读审查代码变更、边界条件与潜在缺陷，不直接修改文件',
+      en: 'Read-only review for bugs, edge cases, and regressions without editing files',
+      ja: 'ファイルを変更せず、バグ・境界条件・リグレッションをレビュー',
+    },
+    verifyCommand: undefined,
+  },
+  tester: {
+    permissionCap: 'workspace-edit',
+    roleNote: {
+      'zh-CN': '编写并运行单元测试与类型检查，定位失败根因',
+      en: 'Write and run unit/regression tests and type checks, diagnosing failures',
+      ja: 'ユニットテストと型チェックを作成・実行し、失敗原因を特定',
+    },
+    verifyCommand: 'npm test',
+  },
+};
+
+export function applyRoleTemplatePreset(
+  target: DispatchTargetConfig,
+  template: DispatchRoleTemplate,
+  locale?: string,
+): DispatchTargetConfig {
+  const loc = normalizeLocale(locale);
+  const preset = ROLE_TEMPLATE_DEFAULTS[template];
+  if (template === 'general') {
+    return {
+      ...target,
+      roleTemplate: 'general',
+      permissionCap: undefined,
+    };
+  }
+  return {
+    ...target,
+    roleTemplate: template,
+    permissionCap: preset.permissionCap,
+    roleNote: preset.roleNote[loc],
+    ...(preset.verifyCommand !== undefined ? { verifyCommand: preset.verifyCommand } : {}),
+  };
+}
 
 const AGENT_MONOGRAM: Record<string, { abbr: string; tone: string }> = {
   claude: { abbr: 'CL', tone: 'claude' },
@@ -1072,8 +1194,8 @@ export function AgentDispatchStage({
                             )
                           }
                         >
-                          <option value="milestone">{copy.supervisionModeMilestone}</option>
                           <option value="watchdog">{copy.supervisionModeWatchdog}</option>
+                          <option value="milestone">{copy.supervisionModeMilestone}</option>
                           <option value="off">{copy.supervisionModeOff}</option>
                         </select>
                         {(activeConfig.supervisionMode ?? DEFAULT_SUPERVISION_MODE) === 'milestone' && (
@@ -1115,6 +1237,49 @@ export function AgentDispatchStage({
                           </label>
                         )}
                       </div>
+                    </div>
+
+                    {/* Max Concurrent Workers */}
+                    <div className="kx-row">
+                      <div className="kx-row-copy">
+                        <div className="kx-row-title">{copy.maxConcurrencyTitle}</div>
+                        <div className="kx-row-sub">{copy.maxConcurrencySub}</div>
+                      </div>
+                      <div className="kx-row-ctrl">
+                        <input
+                          type="number"
+                          className="kx-input ad-sup-input is-sm"
+                          aria-label={copy.maxConcurrencyTitle}
+                          data-dispatch-max-concurrency=""
+                          min={MIN_MAX_CONCURRENCY}
+                          max={MAX_MAX_CONCURRENCY}
+                          step={1}
+                          value={activeConfig.maxConcurrency ?? DEFAULT_MAX_CONCURRENCY}
+                          onChange={(ev) => {
+                            const v = Number(ev.target.value);
+                            if (Number.isFinite(v)) patchConfig({ maxConcurrency: v }, false);
+                          }}
+                          onBlur={flushPendingSave}
+                        />
+                      </div>
+                    </div>
+
+                    {/* Default Verify Command */}
+                    <div className="kx-row-block ad-prompt-block">
+                      <div className="ad-prompt-hd">
+                        <div className="kx-row-title">{copy.defaultVerifyTitle}</div>
+                      </div>
+                      <input
+                        type="text"
+                        className="kx-input ad-input"
+                        data-dispatch-default-verify=""
+                        value={activeConfig.verifyCommand ?? ''}
+                        placeholder={copy.defaultVerifyPlaceholder}
+                        onChange={(ev) =>
+                          patchConfig({ verifyCommand: ev.target.value || undefined }, false)
+                        }
+                        onBlur={flushPendingSave}
+                      />
                     </div>
 
                     {/* Optional Custom Dispatch Prompt */}
@@ -1248,6 +1413,31 @@ export function AgentDispatchStage({
                               </button>
                             </div>
 
+                            {/* Role Template Pills */}
+                            <div className="ad-field ad-field-full">
+                              <span className="ad-field-lbl">{copy.fieldRoleTemplate}</span>
+                              <div className="ad-role-pills" role="group" aria-label={copy.fieldRoleTemplate}>
+                                {DISPATCH_ROLE_TEMPLATES.map((tpl) => {
+                                  const isActive = (target.roleTemplate ?? 'general') === tpl;
+                                  return (
+                                    <button
+                                      key={tpl}
+                                      type="button"
+                                      className={`ad-role-pill${isActive ? ' is-active' : ''}`}
+                                      data-dispatch-role-pill={`${target.id}:${tpl}`}
+                                      aria-pressed={isActive}
+                                      onClick={() => {
+                                        const next = applyRoleTemplatePreset(target, tpl, loc);
+                                        handleUpdateTarget(target.id, next, true);
+                                      }}
+                                    >
+                                      {copy.roleTemplateLabels[tpl]}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+
                             <div className="ad-target-grid">
                               {/* Alias */}
                               <label className="ad-field">
@@ -1350,6 +1540,52 @@ export function AgentDispatchStage({
                                     </option>
                                   ))}
                                 </select>
+                              </label>
+                            </div>
+
+                            {/* Permission Cap + Verify Command */}
+                            <div className="ad-target-grid">
+                              <label className="ad-field">
+                                <span className="ad-field-lbl">{copy.fieldPermissionCap}</span>
+                                <select
+                                  className="kx-select ad-select"
+                                  data-dispatch-target-cap={target.id}
+                                  value={target.permissionCap ?? ''}
+                                  onChange={(ev) => {
+                                    const raw = ev.target.value.trim();
+                                    handleUpdateTarget(
+                                      target.id,
+                                      { permissionCap: raw ? (raw as PermissionTier) : undefined },
+                                      true,
+                                    );
+                                  }}
+                                >
+                                  <option value="">{copy.permissionCapInherit}</option>
+                                  {PERMISSION_TIERS.map((tier) => (
+                                    <option key={tier} value={tier}>
+                                      {copy.tierLabels[tier]}
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+
+                              <label className="ad-field">
+                                <span className="ad-field-lbl">{copy.fieldVerifyCommand}</span>
+                                <input
+                                  type="text"
+                                  className="kx-input ad-input"
+                                  data-dispatch-target-verify={target.id}
+                                  value={target.verifyCommand ?? ''}
+                                  placeholder={copy.fieldVerifyCommandPlaceholder}
+                                  onChange={(ev) =>
+                                    handleUpdateTarget(
+                                      target.id,
+                                      { verifyCommand: ev.target.value || undefined },
+                                      false,
+                                    )
+                                  }
+                                  onBlur={flushPendingSave}
+                                />
                               </label>
                             </div>
 

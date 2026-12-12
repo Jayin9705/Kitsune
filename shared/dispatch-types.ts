@@ -25,7 +25,16 @@ export const PERMISSION_TIERS: readonly PermissionTier[] = [
 
 export type DispatchTriggerMode = 'active' | 'on-demand';
 
-export type DispatchWorkerStatus = 'idle' | 'running' | 'error';
+export type DispatchRoleTemplate = 'general' | 'coder' | 'reviewer' | 'tester';
+
+export const DISPATCH_ROLE_TEMPLATES: readonly DispatchRoleTemplate[] = [
+  'general',
+  'coder',
+  'reviewer',
+  'tester',
+] as const;
+
+export type DispatchWorkerStatus = 'idle' | 'running' | 'stopping' | 'error';
 
 export type DispatchSupervisionMode = 'off' | 'watchdog' | 'milestone';
 
@@ -37,12 +46,15 @@ export const DISPATCH_SUPERVISION_MODES: readonly DispatchSupervisionMode[] = [
 
 export type DispatchWatchdogAlert = 'stalled' | 'blocked_interaction' | 'error_loop' | 'milestone';
 
-export const DEFAULT_SUPERVISION_MODE: DispatchSupervisionMode = 'milestone';
+export const DEFAULT_SUPERVISION_MODE: DispatchSupervisionMode = 'watchdog';
 export const DEFAULT_SUPERVISION_CHECK_INTERVAL_SEC = 90;
 export const MIN_SUPERVISION_CHECK_INTERVAL_SEC = 30;
 export const MAX_SUPERVISION_CHECK_INTERVAL_SEC = 600;
 export const DEFAULT_MAX_CORRECTION_ROUNDS = 2;
 export const MAX_CORRECTION_ROUNDS_LIMIT = 5;
+export const DEFAULT_MAX_CONCURRENCY = 4;
+export const MIN_MAX_CONCURRENCY = 1;
+export const MAX_MAX_CONCURRENCY = 12;
 
 export interface DispatchTargetConfig {
   id: string;
@@ -54,6 +66,12 @@ export interface DispatchTargetConfig {
   enabled: boolean;
   /** Optional upper-bound permission ceiling (effective tier = min(brainTier, permissionCap)). */
   permissionCap?: PermissionTier | null;
+  /** Optional preset role template guiding worker behavior. */
+  roleTemplate?: DispatchRoleTemplate;
+  /** Optional shell command to verify worker output before reporting completion. */
+  verifyCommand?: string;
+  /** Optional flag to isolate worker edits in a dedicated git worktree. */
+  isolateWorktree?: boolean;
 }
 
 export interface CliDispatchConfig {
@@ -65,12 +83,16 @@ export interface CliDispatchConfig {
   customPrompt: string;
   /** Optional upper-bound permission ceiling for all workers spawned by this brain CLI. */
   permissionCap?: PermissionTier | null;
-  /** Supervision mode for running workers: 'off' | 'watchdog' | 'milestone' (default: 'milestone'). */
+  /** Supervision mode for running workers: 'off' | 'watchdog' | 'milestone' (default: 'watchdog'). */
   supervisionMode?: DispatchSupervisionMode;
   /** Interval in seconds between milestone check-ins when supervisionMode === 'milestone' (default: 90, range: 30-600). */
   checkIntervalSec?: number;
   /** Maximum brain-initiated steer/correction rounds per worker before escalating to user (default: 2, range: 0-5). */
   maxCorrectionRounds?: number;
+  /** Maximum number of concurrently running workers per parent session (default: 4, range: 1-12). */
+  maxConcurrency?: number;
+  /** Optional default shell verification command applied to workers without a target-specific verifyCommand. */
+  verifyCommand?: string;
 }
 
 export interface AgentDispatchConfigFile {
@@ -161,6 +183,38 @@ export interface DispatchLiveToolSummary {
   summary?: string;
 }
 
+export interface DispatchPendingInteractionOption {
+  id: string;
+  label: string;
+  kind?: string;
+}
+
+export interface DispatchPendingInteraction {
+  id?: string;
+  kind: string;
+  title: string;
+  detail?: string;
+  options?: DispatchPendingInteractionOption[];
+}
+
+export type DispatchVerifyStatus = 'pending' | 'passed' | 'failed' | 'skipped';
+
+export interface DispatchVerifyResult {
+  status: DispatchVerifyStatus;
+  command?: string;
+  exitCode?: number;
+  durationMs?: number;
+  outputTail?: string;
+}
+
+export interface DispatchDeadLetterSummary {
+  id: string;
+  workerSessionKey: string;
+  targetAlias: string;
+  error: string;
+  failedAt: number;
+}
+
 export interface DispatchWorkerLiveProgress {
   workerSessionKey: string;
   parentSessionKey: string;
@@ -186,6 +240,24 @@ export interface DispatchWorkerLiveProgress {
   alert: DispatchWatchdogAlert | null;
   alertDetail: string | null;
   error: string | null;
+  /** Tail of recent worker output lines for live inspection. */
+  recentOutputLines?: string[];
+  /** Structured details for an active pending approval / interaction request. */
+  pendingInteractionDetail?: DispatchPendingInteraction | null;
+  /** Verification gate outcome for this worker run. */
+  verifyResult?: DispatchVerifyResult | null;
+  /** Files explicitly claimed by this worker. */
+  claimedFiles?: string[];
+  /** Optional task graph node ID associated with this worker. */
+  taskId?: string;
+  /** Optional upstream task IDs this worker depends on. */
+  dependsOn?: string[];
+  /** Timestamp of the worker's last settled run (used for recentWorkers). */
+  lastCompletedAt?: number;
+  /** Settlement status of the worker's last run. */
+  lastStatus?: 'completed' | 'error' | 'stopped';
+  /** Short summary of the worker's last completed run. */
+  lastSummary?: string;
 }
 
 export interface DispatchProgressResponse {
@@ -194,6 +266,101 @@ export interface DispatchProgressResponse {
   runningCount: number;
   workers: DispatchWorkerLiveProgress[];
   updatedAt: number;
+  /** Recently completed/stopped/errored workers for post-run inspection. */
+  recentWorkers?: DispatchWorkerLiveProgress[];
+  /** Failed worker reports moved to the dead-letter queue after max retries. */
+  deadLetters?: DispatchDeadLetterSummary[];
+  /** Count of workers currently blocked awaiting user approval/interaction. */
+  pendingApprovalCount?: number;
+}
+
+export interface DispatchDiffFile {
+  path: string;
+  status: string;
+  additions: number;
+  deletions: number;
+  patch: string;
+}
+
+export interface DispatchDiffResponse {
+  ok?: true;
+  workerSessionKey: string;
+  files: DispatchDiffFile[];
+  totalAdditions: number;
+  totalDeletions: number;
+  source: 'git' | 'inferred';
+  truncated?: boolean;
+}
+
+export type DispatchTaskStatus =
+  | 'pending'
+  | 'blocked'
+  | 'running'
+  | 'completed'
+  | 'failed'
+  | 'stopped';
+
+export interface DispatchTaskNode {
+  taskId: string;
+  parentSessionKey: string;
+  targetAlias: string;
+  workerSessionKey?: string;
+  status: DispatchTaskStatus;
+  dependsOn: string[];
+  task: string;
+  context?: string;
+  claimedFiles?: string[];
+  verifyResult?: DispatchVerifyResult | null;
+  createdAt: number;
+  updatedAt: number;
+  error?: string;
+  summary?: string;
+}
+
+export type DispatchBoardNoteKind = 'note' | 'decision' | 'file-claim' | 'alert';
+
+export interface DispatchBoardNote {
+  id: string;
+  seq: number;
+  parentSessionKey: string;
+  author: string;
+  kind: DispatchBoardNoteKind;
+  text: string;
+  files?: string[];
+  createdAt: number;
+}
+
+export interface DispatchMissionBoardResponse {
+  ok?: true;
+  parentSessionKey: string;
+  tasks: DispatchTaskNode[];
+  notes: DispatchBoardNote[];
+}
+
+export interface DispatchSteerWorkerRequest {
+  parentSessionKey: string;
+  workerSessionKey: string;
+  instruction: string;
+  stopFirst?: boolean;
+}
+
+export interface DispatchSteerWorkerResponse {
+  ok: boolean;
+  workerSessionKey?: string;
+  error?: string;
+}
+
+export interface DispatchInteractWorkerRequest {
+  parentSessionKey: string;
+  workerSessionKey: string;
+  interactionId?: string;
+  decision: 'approve' | 'approve_turn' | 'reject';
+  note?: string;
+}
+
+export interface DispatchInteractWorkerResponse {
+  ok: boolean;
+  error?: string;
 }
 
 export interface DispatchStopWorkerRequest {
@@ -211,6 +378,12 @@ export interface DispatchStopWorkerResponse {
 
 export const MAX_DISPATCH_CUSTOM_PROMPT_CHARS = 2000;
 
+export function clampDispatchMaxConcurrency(value: unknown): number {
+  const num = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(num)) return DEFAULT_MAX_CONCURRENCY;
+  return Math.max(MIN_MAX_CONCURRENCY, Math.min(MAX_MAX_CONCURRENCY, Math.round(num)));
+}
+
 export const DEFAULT_CLI_DISPATCH_CONFIG: Readonly<CliDispatchConfig> = Object.freeze({
   enabled: false,
   triggerMode: 'active',
@@ -220,6 +393,7 @@ export const DEFAULT_CLI_DISPATCH_CONFIG: Readonly<CliDispatchConfig> = Object.f
   supervisionMode: DEFAULT_SUPERVISION_MODE,
   checkIntervalSec: DEFAULT_SUPERVISION_CHECK_INTERVAL_SEC,
   maxCorrectionRounds: DEFAULT_MAX_CORRECTION_ROUNDS,
+  maxConcurrency: DEFAULT_MAX_CONCURRENCY,
 });
 
 export function createDefaultCliDispatchConfig(): CliDispatchConfig {
@@ -232,6 +406,7 @@ export function createDefaultCliDispatchConfig(): CliDispatchConfig {
     supervisionMode: DEFAULT_SUPERVISION_MODE,
     checkIntervalSec: DEFAULT_SUPERVISION_CHECK_INTERVAL_SEC,
     maxCorrectionRounds: DEFAULT_MAX_CORRECTION_ROUNDS,
+    maxConcurrency: DEFAULT_MAX_CONCURRENCY,
   };
 }
 

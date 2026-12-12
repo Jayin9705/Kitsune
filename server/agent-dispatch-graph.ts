@@ -1,0 +1,548 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import type {
+  DispatchBoardNote,
+  DispatchBoardNoteKind,
+  DispatchDeadLetterSummary,
+  DispatchTaskNode,
+  DispatchVerifyResult,
+} from '../shared/dispatch-types';
+
+const REPORTS_FILENAME = 'agent-dispatch-reports.json';
+const DEFAULT_SAVE_DEBOUNCE_MS = 120;
+const MAX_DEAD_LETTERS_PER_PARENT = 50;
+const MAX_NOTES_PER_PARENT = 200;
+
+// ============================================================================
+// PersistentReportQueue
+// ============================================================================
+
+export interface QueuedWorkerReport<TPayload = Record<string, unknown>> {
+  id: string;
+  parentSessionKey: string;
+  workerSessionKey: string;
+  targetAlias: string;
+  payload: TPayload;
+  attempts: number;
+  createdAt: number;
+  lastAttemptAt?: number;
+  lastError?: string;
+}
+
+export interface DeadLetterReport<TPayload = Record<string, unknown>>
+  extends DispatchDeadLetterSummary {
+  parentSessionKey: string;
+  attempts: number;
+  payload?: TPayload;
+}
+
+export interface EnqueueWorkerReportInput<TPayload = Record<string, unknown>> {
+  id?: string;
+  workerSessionKey: string;
+  targetAlias: string;
+  payload: TPayload;
+  createdAt?: number;
+}
+
+export interface RequeueResult<TPayload = Record<string, unknown>> {
+  deadLettered: boolean;
+  report?: QueuedWorkerReport<TPayload>;
+  deadLetter?: DeadLetterReport<TPayload>;
+}
+
+interface PersistedReportsFile<TPayload = Record<string, unknown>> {
+  version: 1;
+  pendingReportsByParent: Record<string, QueuedWorkerReport<TPayload>[]>;
+  deadLettersByParent: Record<string, DeadLetterReport<TPayload>[]>;
+}
+
+function generateId(prefix: string): string {
+  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function writeFileAtomically(filePath: string, content: string): void {
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpPath, content, 'utf8');
+  try {
+    fs.renameSync(tmpPath, filePath);
+  } catch {
+    // Windows fallback when destination is briefly locked by antivirus/reader
+    try {
+      fs.copyFileSync(tmpPath, filePath);
+    } finally {
+      try {
+        fs.unlinkSync(tmpPath);
+      } catch {
+        // ignore cleanup failure
+      }
+    }
+  }
+}
+
+export class PersistentReportQueue<TPayload = Record<string, unknown>> {
+  private readonly filePath: string;
+  private readonly debounceMs: number;
+  private pendingReportsByParent = new Map<string, QueuedWorkerReport<TPayload>[]>();
+  private deadLettersByParent = new Map<string, DeadLetterReport<TPayload>[]>();
+  private saveTimer: ReturnType<typeof setTimeout> | null = null;
+
+  constructor(homeDir: string, options?: { debounceMs?: number }) {
+    this.filePath = path.join(homeDir, REPORTS_FILENAME);
+    this.debounceMs = Math.max(0, options?.debounceMs ?? DEFAULT_SAVE_DEBOUNCE_MS);
+  }
+
+  load(): void {
+    this.pendingReportsByParent.clear();
+    this.deadLettersByParent.clear();
+
+    if (!fs.existsSync(this.filePath)) {
+      return;
+    }
+
+    try {
+      const raw = fs.readFileSync(this.filePath, 'utf8');
+      if (!raw.trim()) return;
+      const parsed = JSON.parse(raw) as Partial<PersistedReportsFile<TPayload>>;
+      if (parsed.pendingReportsByParent && typeof parsed.pendingReportsByParent === 'object') {
+        for (const [parentKey, list] of Object.entries(parsed.pendingReportsByParent)) {
+          if (Array.isArray(list) && list.length > 0) {
+            this.pendingReportsByParent.set(parentKey, list.map((item) => ({ ...item })));
+          }
+        }
+      }
+      if (parsed.deadLettersByParent && typeof parsed.deadLettersByParent === 'object') {
+        for (const [parentKey, list] of Object.entries(parsed.deadLettersByParent)) {
+          if (Array.isArray(list) && list.length > 0) {
+            this.deadLettersByParent.set(
+              parentKey,
+              list.slice(-MAX_DEAD_LETTERS_PER_PARENT).map((item) => ({ ...item })),
+            );
+          }
+        }
+      }
+    } catch {
+      // Corrupt or unreadable state file: start clean rather than crashing startup.
+    }
+  }
+
+  enqueue(
+    parentSessionKey: string,
+    input: EnqueueWorkerReportInput<TPayload>,
+  ): QueuedWorkerReport<TPayload> {
+    const report: QueuedWorkerReport<TPayload> = {
+      id: input.id?.trim() || generateId('rep'),
+      parentSessionKey,
+      workerSessionKey: input.workerSessionKey,
+      targetAlias: input.targetAlias,
+      payload: input.payload,
+      attempts: 0,
+      createdAt: input.createdAt ?? Date.now(),
+    };
+    const list = this.pendingReportsByParent.get(parentSessionKey) ?? [];
+    list.push(report);
+    this.pendingReportsByParent.set(parentSessionKey, list);
+    this.scheduleSave();
+    return report;
+  }
+
+  peek(parentSessionKey: string): QueuedWorkerReport<TPayload> | undefined {
+    const list = this.pendingReportsByParent.get(parentSessionKey);
+    return list && list.length > 0 ? list[0] : undefined;
+  }
+
+  getPending(parentSessionKey: string): QueuedWorkerReport<TPayload>[] {
+    const list = this.pendingReportsByParent.get(parentSessionKey);
+    return list ? [...list] : [];
+  }
+
+  getPendingParents(): string[] {
+    return Array.from(this.pendingReportsByParent.keys());
+  }
+
+  ack(parentSessionKey: string, id?: string): boolean {
+    const list = this.pendingReportsByParent.get(parentSessionKey);
+    if (!list || list.length === 0) return false;
+    const idx = id ? list.findIndex((item) => item.id === id) : 0;
+    if (idx < 0) return false;
+    list.splice(idx, 1);
+    if (list.length === 0) {
+      this.pendingReportsByParent.delete(parentSessionKey);
+    }
+    this.scheduleSave();
+    return true;
+  }
+
+  requeueOrDeadLetter(
+    parentSessionKey: string,
+    id: string,
+    error: string,
+    maxAttempts = 3,
+  ): RequeueResult<TPayload> {
+    const list = this.pendingReportsByParent.get(parentSessionKey);
+    if (!list || list.length === 0) {
+      return { deadLettered: false };
+    }
+    const idx = list.findIndex((item) => item.id === id);
+    if (idx < 0) {
+      return { deadLettered: false };
+    }
+
+    const [item] = list.splice(idx, 1);
+    const limit = Math.max(1, Math.floor(maxAttempts));
+    const now = Date.now();
+    item.attempts += 1;
+    item.lastAttemptAt = now;
+    item.lastError = error;
+
+    if (item.attempts >= limit) {
+      if (list.length === 0) {
+        this.pendingReportsByParent.delete(parentSessionKey);
+      }
+      const deadLetter: DeadLetterReport<TPayload> = {
+        id: item.id,
+        parentSessionKey,
+        workerSessionKey: item.workerSessionKey,
+        targetAlias: item.targetAlias,
+        error,
+        attempts: item.attempts,
+        failedAt: now,
+        payload: item.payload,
+      };
+      const dlList = this.deadLettersByParent.get(parentSessionKey) ?? [];
+      dlList.push(deadLetter);
+      if (dlList.length > MAX_DEAD_LETTERS_PER_PARENT) {
+        dlList.splice(0, dlList.length - MAX_DEAD_LETTERS_PER_PARENT);
+      }
+      this.deadLettersByParent.set(parentSessionKey, dlList);
+      this.scheduleSave();
+      return { deadLettered: true, deadLetter };
+    }
+
+    // Requeue at the back so other reports for the same parent are not starved.
+    list.push(item);
+    this.pendingReportsByParent.set(parentSessionKey, list);
+    this.scheduleSave();
+    return { deadLettered: false, report: item };
+  }
+
+  getDeadLetters(parentSessionKey?: string): DeadLetterReport<TPayload>[] {
+    if (parentSessionKey) {
+      const list = this.deadLettersByParent.get(parentSessionKey);
+      return list ? [...list] : [];
+    }
+    const all: DeadLetterReport<TPayload>[] = [];
+    for (const list of this.deadLettersByParent.values()) {
+      all.push(...list);
+    }
+    return all.sort((a, b) => a.failedAt - b.failedAt);
+  }
+
+  clearParent(parentSessionKey: string): void {
+    const changed =
+      this.pendingReportsByParent.delete(parentSessionKey) ||
+      this.deadLettersByParent.delete(parentSessionKey);
+    if (changed) {
+      this.scheduleSave();
+    }
+  }
+
+  flush(): void {
+    if (this.saveTimer) {
+      clearTimeout(this.saveTimer);
+      this.saveTimer = null;
+    }
+    const payload: PersistedReportsFile<TPayload> = {
+      version: 1,
+      pendingReportsByParent: Object.fromEntries(this.pendingReportsByParent.entries()),
+      deadLettersByParent: Object.fromEntries(this.deadLettersByParent.entries()),
+    };
+    try {
+      writeFileAtomically(this.filePath, JSON.stringify(payload, null, 2));
+    } catch {
+      // Best-effort persistence; do not crash dispatch loop on disk errors.
+    }
+  }
+
+  private scheduleSave(): void {
+    if (this.debounceMs === 0) {
+      this.flush();
+      return;
+    }
+    if (this.saveTimer) {
+      clearTimeout(this.saveTimer);
+    }
+    this.saveTimer = setTimeout(() => {
+      this.saveTimer = null;
+      this.flush();
+    }, this.debounceMs);
+    if (typeof this.saveTimer.unref === 'function') {
+      this.saveTimer.unref();
+    }
+  }
+}
+
+// ============================================================================
+// DispatchTaskGraph
+// ============================================================================
+
+export interface AddDispatchTaskInput {
+  parentSessionKey: string;
+  taskId?: string;
+  targetAlias: string;
+  task: string;
+  context?: string;
+  dependsOn?: string[];
+  claimedFiles?: string[];
+  workerSessionKey?: string;
+}
+
+export interface SettleDispatchTaskInput {
+  status: 'completed' | 'failed' | 'stopped';
+  summary?: string;
+  error?: string;
+  verifyResult?: DispatchVerifyResult | null;
+}
+
+export class DispatchTaskGraph {
+  private tasksByParent = new Map<string, Map<string, DispatchTaskNode>>();
+
+  addTask(input: AddDispatchTaskInput): DispatchTaskNode {
+    const parentSessionKey = input.parentSessionKey.trim();
+    const taskId = input.taskId?.trim() || generateId('task');
+    const dependsOn = Array.from(
+      new Set((input.dependsOn ?? []).map((d) => d.trim()).filter(Boolean)),
+    );
+
+    if (dependsOn.includes(taskId)) {
+      throw new Error(`Dependency cycle detected: task "${taskId}" cannot depend on itself.`);
+    }
+
+    let parentMap = this.tasksByParent.get(parentSessionKey);
+    if (!parentMap) {
+      parentMap = new Map<string, DispatchTaskNode>();
+      this.tasksByParent.set(parentSessionKey, parentMap);
+    }
+
+    // Check whether adding taskId -> dependsOn introduces a cycle in the existing graph.
+    if (this.wouldCreateCycle(parentMap, taskId, dependsOn)) {
+      throw new Error(
+        `Dependency cycle detected while adding task "${taskId}" with dependencies [${dependsOn.join(', ')}].`,
+      );
+    }
+
+    const now = Date.now();
+    const allDepsCompleted = this.areDependenciesCompleted(parentMap, dependsOn);
+    const node: DispatchTaskNode = {
+      taskId,
+      parentSessionKey,
+      targetAlias: input.targetAlias,
+      workerSessionKey: input.workerSessionKey,
+      status: dependsOn.length === 0 || allDepsCompleted ? 'pending' : 'blocked',
+      dependsOn,
+      task: input.task,
+      context: input.context,
+      claimedFiles: input.claimedFiles ? [...input.claimedFiles] : undefined,
+      verifyResult: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    parentMap.set(taskId, node);
+    return { ...node };
+  }
+
+  markRunning(
+    parentSessionKey: string,
+    taskId: string,
+    workerSessionKey: string,
+    claimedFiles?: string[],
+  ): DispatchTaskNode | null {
+    const node = this.tasksByParent.get(parentSessionKey)?.get(taskId);
+    if (!node) return null;
+    node.status = 'running';
+    node.workerSessionKey = workerSessionKey;
+    if (claimedFiles) {
+      node.claimedFiles = [...claimedFiles];
+    }
+    node.updatedAt = Date.now();
+    return { ...node };
+  }
+
+  markSettled(
+    parentSessionKey: string,
+    taskId: string,
+    outcome: SettleDispatchTaskInput,
+  ): { task: DispatchTaskNode | null; unblockedTasks: DispatchTaskNode[] } {
+    const parentMap = this.tasksByParent.get(parentSessionKey);
+    const node = parentMap?.get(taskId);
+    if (!parentMap || !node) {
+      return { task: null, unblockedTasks: [] };
+    }
+
+    const now = Date.now();
+    node.status = outcome.status;
+    node.updatedAt = now;
+    if (outcome.summary !== undefined) {
+      node.summary = outcome.summary;
+    }
+    if (outcome.error !== undefined) {
+      node.error = outcome.error;
+    }
+    if (outcome.verifyResult !== undefined) {
+      node.verifyResult = outcome.verifyResult;
+    }
+
+    const unblockedTasks: DispatchTaskNode[] = [];
+    if (outcome.status === 'completed') {
+      for (const candidate of parentMap.values()) {
+        if (candidate.status !== 'blocked') continue;
+        if (!candidate.dependsOn.includes(taskId)) continue;
+        if (this.areDependenciesCompleted(parentMap, candidate.dependsOn)) {
+          candidate.status = 'pending';
+          candidate.updatedAt = now;
+          unblockedTasks.push({ ...candidate });
+        }
+      }
+    }
+
+    return {
+      task: { ...node },
+      unblockedTasks,
+    };
+  }
+
+  getReadyTasks(parentSessionKey: string): DispatchTaskNode[] {
+    const parentMap = this.tasksByParent.get(parentSessionKey);
+    if (!parentMap) return [];
+    const ready: DispatchTaskNode[] = [];
+    for (const node of parentMap.values()) {
+      if (node.status === 'pending' && this.areDependenciesCompleted(parentMap, node.dependsOn)) {
+        ready.push({ ...node });
+      }
+    }
+    return ready;
+  }
+
+  getTasks(parentSessionKey: string): DispatchTaskNode[] {
+    const parentMap = this.tasksByParent.get(parentSessionKey);
+    if (!parentMap) return [];
+    return Array.from(parentMap.values(), (node) => ({ ...node }));
+  }
+
+  getTask(parentSessionKey: string, taskId: string): DispatchTaskNode | undefined {
+    const node = this.tasksByParent.get(parentSessionKey)?.get(taskId);
+    return node ? { ...node } : undefined;
+  }
+
+  clearParent(parentSessionKey: string): void {
+    this.tasksByParent.delete(parentSessionKey);
+  }
+
+  private areDependenciesCompleted(
+    parentMap: Map<string, DispatchTaskNode>,
+    dependsOn: string[],
+  ): boolean {
+    if (dependsOn.length === 0) return true;
+    for (const depId of dependsOn) {
+      const dep = parentMap.get(depId);
+      if (!dep || dep.status !== 'completed') {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private wouldCreateCycle(
+    parentMap: Map<string, DispatchTaskNode>,
+    newTaskId: string,
+    newDependsOn: string[],
+  ): boolean {
+    // A cycle exists iff starting from any node in newDependsOn we can reach newTaskId
+    // by following existing dependsOn edges.
+    const visited = new Set<string>();
+    const stack = [...newDependsOn];
+    while (stack.length > 0) {
+      const current = stack.pop()!;
+      if (current === newTaskId) return true;
+      if (visited.has(current)) continue;
+      visited.add(current);
+      const node = parentMap.get(current);
+      if (!node) continue;
+      for (const nextDep of node.dependsOn) {
+        if (!visited.has(nextDep)) {
+          stack.push(nextDep);
+        }
+      }
+    }
+    return false;
+  }
+}
+
+// ============================================================================
+// DispatchBlackboard
+// ============================================================================
+
+export interface PostBoardNoteInput {
+  parentSessionKey: string;
+  author: string;
+  kind: DispatchBoardNoteKind;
+  text: string;
+  files?: string[];
+}
+
+interface ParentBlackboardState {
+  nextSeq: number;
+  notes: DispatchBoardNote[];
+}
+
+export class DispatchBlackboard {
+  private readonly maxNotesPerParent: number;
+  private boardsByParent = new Map<string, ParentBlackboardState>();
+
+  constructor(maxNotesPerParent = MAX_NOTES_PER_PARENT) {
+    this.maxNotesPerParent = Math.max(1, Math.floor(maxNotesPerParent));
+  }
+
+  postNote(input: PostBoardNoteInput): DispatchBoardNote {
+    const parentSessionKey = input.parentSessionKey.trim();
+    let state = this.boardsByParent.get(parentSessionKey);
+    if (!state) {
+      state = { nextSeq: 1, notes: [] };
+      this.boardsByParent.set(parentSessionKey, state);
+    }
+
+    const note: DispatchBoardNote = {
+      id: generateId('note'),
+      seq: state.nextSeq++,
+      parentSessionKey,
+      author: input.author,
+      kind: input.kind,
+      text: input.text,
+      files: input.files && input.files.length > 0 ? [...input.files] : undefined,
+      createdAt: Date.now(),
+    };
+
+    state.notes.push(note);
+    if (state.notes.length > this.maxNotesPerParent) {
+      state.notes.splice(0, state.notes.length - this.maxNotesPerParent);
+    }
+
+    return { ...note };
+  }
+
+  readNotes(parentSessionKey: string, sinceSeq?: number): DispatchBoardNote[] {
+    const state = this.boardsByParent.get(parentSessionKey);
+    if (!state) return [];
+    const filtered =
+      typeof sinceSeq === 'number' && Number.isFinite(sinceSeq)
+        ? state.notes.filter((n) => n.seq > sinceSeq)
+        : state.notes;
+    return filtered.map((n) => ({ ...n }));
+  }
+
+  clearParent(parentSessionKey: string): void {
+    this.boardsByParent.delete(parentSessionKey);
+  }
+}

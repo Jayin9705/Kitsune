@@ -13,8 +13,13 @@
  */
 
 import React, { useCallback, useMemo, useState } from 'react';
-import { formatDispatchModelLabel } from '../../shared/dispatch-types';
+import {
+  formatDispatchModelLabel,
+  type DispatchDiffResponse,
+  type DispatchVerifyStatus,
+} from '../../shared/dispatch-types';
 import { DispatchRouteIcon, type NativeBrandIconComponent } from './AgentDispatchPicker';
+import { agentDispatchApi } from './agentDispatchStore';
 import { normalizeLocale, type ExtrasLocale } from './api';
 
 // ---------------------------------------------------------------------------
@@ -46,6 +51,8 @@ export interface ParsedDispatchResultItem {
   turns: number;
   durationMs: number;
   error: string | null;
+  verify: DispatchVerifyStatus | null;
+  verifyDetail: string | null;
   changedFiles: ParsedDispatchChangedFile[];
   usage: ParsedDispatchUsage | null;
   reply: string;
@@ -238,11 +245,23 @@ function parseUsageLine(rawUsage: string): ParsedDispatchUsage | null {
   return matched ? usage : null;
 }
 
+function parseVerifyStatus(raw: string | undefined): DispatchVerifyStatus | null {
+  if (!raw) return null;
+  const norm = raw.trim().toLowerCase();
+  if (norm === 'passed' || norm === 'pass' || norm === 'ok') return 'passed';
+  if (norm === 'failed' || norm === 'fail' || norm === 'error') return 'failed';
+  if (norm === 'pending' || norm === 'running') return 'pending';
+  if (norm === 'skipped' || norm === 'skip') return 'skipped';
+  return null;
+}
+
 function parseDispatchBody(
   rawBody: string,
   allowErrorHeader: boolean,
 ): {
   error: string | null;
+  verify: DispatchVerifyStatus | null;
+  verifyDetail: string | null;
   changedFiles: ParsedDispatchChangedFile[];
   usage: ParsedDispatchUsage | null;
   reply: string;
@@ -252,9 +271,12 @@ function parseDispatchBody(
   while (idx < lines.length && lines[idx].trim() === '') idx += 1;
 
   let error: string | null = null;
+  let verify: DispatchVerifyStatus | null = null;
+  let verifyDetail: string | null = null;
   let changedFiles: ParsedDispatchChangedFile[] = [];
   let usage: ParsedDispatchUsage | null = null;
   let seenError = false;
+  let seenVerify = false;
   let seenFiles = false;
   let seenUsage = false;
 
@@ -265,6 +287,18 @@ function parseDispatchBody(
       seenError = true;
       idx += 1;
       continue;
+    }
+    if (!seenVerify && line.startsWith('Verify: ')) {
+      const rest = line.slice('Verify: '.length).trim();
+      const firstWord = rest.split(/[\s(]/)[0];
+      const parsedVerify = parseVerifyStatus(firstWord);
+      if (parsedVerify) {
+        verify = parsedVerify;
+        verifyDetail = rest;
+        seenVerify = true;
+        idx += 1;
+        continue;
+      }
     }
     if (!seenFiles && line.startsWith('Changed files: ')) {
       changedFiles = parseChangedFilesLine(line.slice('Changed files: '.length));
@@ -286,7 +320,7 @@ function parseDispatchBody(
 
   const remaining = lines.slice(idx).join('\n').trim();
   const reply = remaining === '(no text output)' ? '' : remaining;
-  return { error, changedFiles, usage, reply };
+  return { error, verify, verifyDetail, changedFiles, usage, reply };
 }
 
 function findAnchoredClosingTag(src: string, bodyStart: number): { closeLineStart: number; afterClose: number } | null {
@@ -385,7 +419,11 @@ export function parseDispatchResultMessage(text: string): ParsedDispatchResultMe
       bodyEnd -= 1;
     }
     const rawBody = src.slice(bodyStart, bodyEnd);
-    const { error, changedFiles, usage, reply } = parseDispatchBody(rawBody, attrs.status !== 'completed');
+    const { error, verify: bodyVerify, verifyDetail, changedFiles, usage, reply } = parseDispatchBody(
+      rawBody,
+      attrs.status !== 'completed',
+    );
+    const verify = parseVerifyStatus(attrs.verify) ?? bodyVerify;
 
     const status: 'completed' | 'error' = attrs.status === 'error' || (Boolean(error) && attrs.status !== 'completed')
       ? 'error'
@@ -407,6 +445,8 @@ export function parseDispatchResultMessage(text: string): ParsedDispatchResultMe
       turns,
       durationMs,
       error,
+      verify,
+      verifyDetail,
       changedFiles,
       usage,
       reply,
@@ -536,7 +576,14 @@ interface ResultCardCopy {
   openSubSession: string;
   openFullSubSession: string;
   batchTitleAllDone: (n: number) => string;
-  batchTitlePartial: (done: number, total: number) => string;
+  batchTitlePrefix: string;
+  batchDoneCount: (n: number) => string;
+  batchFailedCount: (n: number) => string;
+  batchRunningCount: (n: number) => string;
+  verifyLabels: Record<DispatchVerifyStatus, string>;
+  diffLoading: string;
+  diffEmpty: string;
+  diffClose: string;
   expandAll: string;
   collapseAll: string;
   expandDetails: string;
@@ -556,6 +603,7 @@ interface ResultCardCopy {
   checkBadgeErrorLoop: string;
   checkActiveToolLabel: string;
   checkRecentToolsLabel: string;
+  checkPendingInteractionLabel: string;
   checkLatestOutputLabel: string;
 }
 
@@ -568,7 +616,19 @@ const RESULT_COPY: Record<ExtrasLocale, ResultCardCopy> = {
     openSubSession: '查看子会话',
     openFullSubSession: '打开完整子会话',
     batchTitleAllDone: (n) => `协同执行完成 · ${n} 个执行器`,
-    batchTitlePartial: (done, total) => `协同执行汇总 · ${done}/${total} 完成`,
+    batchTitlePrefix: '协同执行汇总',
+    batchDoneCount: (n) => `${n} 已完成`,
+    batchFailedCount: (n) => `${n} 失败`,
+    batchRunningCount: (n) => `${n} 运行中`,
+    verifyLabels: {
+      pending: '验证中',
+      passed: '验证通过',
+      failed: '验证失败',
+      skipped: '跳过验证',
+    },
+    diffLoading: '正在加载 Diff…',
+    diffEmpty: '暂无可展示的代码变更',
+    diffClose: '收起',
     expandAll: '全部展开',
     collapseAll: '全部收起',
     expandDetails: '展开执行详情',
@@ -588,6 +648,7 @@ const RESULT_COPY: Record<ExtrasLocale, ResultCardCopy> = {
     checkBadgeErrorLoop: '连续出错',
     checkActiveToolLabel: '当前工具',
     checkRecentToolsLabel: '最近步骤',
+    checkPendingInteractionLabel: '待审批操作',
     checkLatestOutputLabel: '最新输出',
   },
   en: {
@@ -598,7 +659,19 @@ const RESULT_COPY: Record<ExtrasLocale, ResultCardCopy> = {
     openSubSession: 'View Sub-session',
     openFullSubSession: 'Open full sub-session',
     batchTitleAllDone: (n) => `Dispatch Complete · ${n} executors`,
-    batchTitlePartial: (done, total) => `Dispatch Summary · ${done}/${total} done`,
+    batchTitlePrefix: 'Dispatch Summary',
+    batchDoneCount: (n) => `${n} done`,
+    batchFailedCount: (n) => `${n} failed`,
+    batchRunningCount: (n) => `${n} running`,
+    verifyLabels: {
+      pending: 'Verifying',
+      passed: 'Verify Passed',
+      failed: 'Verify Failed',
+      skipped: 'Verify Skipped',
+    },
+    diffLoading: 'Loading diff…',
+    diffEmpty: 'No diff available',
+    diffClose: 'Close',
     expandAll: 'Expand all',
     collapseAll: 'Collapse all',
     expandDetails: 'Expand details',
@@ -618,6 +691,7 @@ const RESULT_COPY: Record<ExtrasLocale, ResultCardCopy> = {
     checkBadgeErrorLoop: 'Error Loop',
     checkActiveToolLabel: 'Active tool',
     checkRecentToolsLabel: 'Recent tools',
+    checkPendingInteractionLabel: 'Pending approval',
     checkLatestOutputLabel: 'Latest output',
   },
   ja: {
@@ -628,7 +702,19 @@ const RESULT_COPY: Record<ExtrasLocale, ResultCardCopy> = {
     openSubSession: '子セッション',
     openFullSubSession: '子セッションを開く',
     batchTitleAllDone: (n) => `連携実行完了 · ${n} 件の実行先`,
-    batchTitlePartial: (done, total) => `連携実行結果 · ${done}/${total} 完了`,
+    batchTitlePrefix: '連携実行結果',
+    batchDoneCount: (n) => `${n} 完了`,
+    batchFailedCount: (n) => `${n} 失敗`,
+    batchRunningCount: (n) => `${n} 実行中`,
+    verifyLabels: {
+      pending: '検証中',
+      passed: '検証通過',
+      failed: '検証失敗',
+      skipped: '検証スキップ',
+    },
+    diffLoading: '差分を読み込み中…',
+    diffEmpty: '表示できる差分がありません',
+    diffClose: '閉じる',
     expandAll: 'すべて展開',
     collapseAll: 'すべて折りたたむ',
     expandDetails: '詳細を展開',
@@ -648,9 +734,31 @@ const RESULT_COPY: Record<ExtrasLocale, ResultCardCopy> = {
     checkBadgeErrorLoop: '連続エラー',
     checkActiveToolLabel: '実行中ツール',
     checkRecentToolsLabel: '直近ステップ',
+    checkPendingInteractionLabel: '承認待ち操作',
     checkLatestOutputLabel: '最新出力',
   },
 };
+
+export function formatBatchHeaderSummary(
+  doneCount: number,
+  failedCount: number,
+  runningCount: number,
+  totalCount: number,
+  locale?: string,
+): string {
+  const copy = RESULT_COPY[normalizeLocale(locale)];
+  if (failedCount === 0 && runningCount === 0 && doneCount === totalCount) {
+    return copy.batchTitleAllDone(totalCount);
+  }
+  const segments: string[] = [];
+  if (doneCount > 0) segments.push(copy.batchDoneCount(doneCount));
+  if (failedCount > 0) segments.push(copy.batchFailedCount(failedCount));
+  if (runningCount > 0) segments.push(copy.batchRunningCount(runningCount));
+  if (segments.length === 0) {
+    segments.push(copy.batchDoneCount(0));
+  }
+  return `${copy.batchTitlePrefix} · ${segments.join(' · ')}`;
+}
 
 function fallbackFormatDuration(ms: number): string {
   if (!Number.isFinite(ms) || ms <= 0) return '';
@@ -882,6 +990,33 @@ function ResultItemRow({
   showCollapsedPreview,
 }: ResultItemRowProps): React.ReactElement {
   const [copied, setCopied] = useState(false);
+  const [selectedDiffFile, setSelectedDiffFile] = useState<string | null>(null);
+  const [diffData, setDiffData] = useState<DispatchDiffResponse | null>(null);
+  const [diffLoading, setDiffLoading] = useState(false);
+  const [diffError, setDiffError] = useState<string | null>(null);
+
+  const handleInspectFile = useCallback(
+    async (filePath: string) => {
+      if (!item.workerSessionKey) return;
+      if (selectedDiffFile === filePath) {
+        setSelectedDiffFile(null);
+        return;
+      }
+      setSelectedDiffFile(filePath);
+      if (diffData) return;
+      setDiffLoading(true);
+      setDiffError(null);
+      try {
+        const res = await agentDispatchApi.getWorkerDiff(item.workerSessionKey);
+        setDiffData(res);
+      } catch (err) {
+        setDiffError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setDiffLoading(false);
+      }
+    },
+    [diffData, item.workerSessionKey, selectedDiffFile],
+  );
 
   const liveTitle = item.workerSessionKey ? liveTitles?.get(item.workerSessionKey)?.trim() || '' : '';
   const displayTitle = liveTitle || item.target || item.agent;
@@ -969,6 +1104,15 @@ function ResultItemRow({
             <span className={`ad-rc-status ${isError ? 'is-err' : 'is-ok'}`}>
               {isError ? copy.statusFailed : copy.statusDone}
             </span>
+            {item.verify && (
+              <span
+                className={`ad-live-verify is-${item.verify}`}
+                title={item.verifyDetail ?? copy.verifyLabels[item.verify]}
+                data-dispatch-verify={item.verify}
+              >
+                {copy.verifyLabels[item.verify]}
+              </span>
+            )}
             {modelLabel && (
               <span className="ad-rc-chip ad-rc-model" title={modelLabel}>
                 {modelLabel}
@@ -1023,22 +1167,101 @@ function ResultItemRow({
 
           {item.changedFiles.length > 0 && (
             <div className="ad-rc-files" aria-label={copy.changedFilesLabel}>
-              {item.changedFiles.map((file, idx) => (
-                <span
-                  key={`${file.path}-${idx}`}
-                  className="ad-rc-file-chip"
-                  title={file.path}
-                >
-                  <span className="ad-rc-file-name">{getFileBasename(file.path)}</span>
-                  {(file.added !== undefined || file.removed !== undefined) && (
-                    <span className="ad-rc-file-stat">
-                      <span className="ad-rc-diff-add">+{file.added ?? 0}</span>
-                      <span className="ad-rc-diff-del">-{file.removed ?? 0}</span>
-                    </span>
-                  )}
-                  {file.binary && <span className="ad-rc-file-bin">{copy.binaryTag}</span>}
-                </span>
-              ))}
+              {item.changedFiles.map((file, idx) =>
+                item.workerSessionKey ? (
+                  <button
+                    key={`${file.path}-${idx}`}
+                    type="button"
+                    className={`ad-rc-file-chip is-clickable${selectedDiffFile === file.path ? ' is-active' : ''}`}
+                    data-dispatch-file-chip={file.path}
+                    title={file.path}
+                    onClick={() => void handleInspectFile(file.path)}
+                  >
+                    <span className="ad-rc-file-name">{getFileBasename(file.path)}</span>
+                    {(file.added !== undefined || file.removed !== undefined) && (
+                      <span className="ad-rc-file-stat">
+                        <span className="ad-rc-diff-add">+{file.added ?? 0}</span>
+                        <span className="ad-rc-diff-del">-{file.removed ?? 0}</span>
+                      </span>
+                    )}
+                    {file.binary && <span className="ad-rc-file-bin">{copy.binaryTag}</span>}
+                  </button>
+                ) : (
+                  <span
+                    key={`${file.path}-${idx}`}
+                    className="ad-rc-file-chip"
+                    title={file.path}
+                  >
+                    <span className="ad-rc-file-name">{getFileBasename(file.path)}</span>
+                    {(file.added !== undefined || file.removed !== undefined) && (
+                      <span className="ad-rc-file-stat">
+                        <span className="ad-rc-diff-add">+{file.added ?? 0}</span>
+                        <span className="ad-rc-diff-del">-{file.removed ?? 0}</span>
+                      </span>
+                    )}
+                    {file.binary && <span className="ad-rc-file-bin">{copy.binaryTag}</span>}
+                  </span>
+                ),
+              )}
+            </div>
+          )}
+
+          {selectedDiffFile && (
+            <div className="ad-diff-panel" data-dispatch-rc-diff="">
+              <div className="ad-diff-hd">
+                <span className="ad-diff-title">{selectedDiffFile}</span>
+                <button type="button" className="ad-live-btn" onClick={() => setSelectedDiffFile(null)}>
+                  {copy.diffClose}
+                </button>
+              </div>
+              {diffLoading ? (
+                <div className="ad-diff-empty">{copy.diffLoading}</div>
+              ) : diffError ? (
+                <div className="ad-live-inline-err" role="alert">
+                  {diffError}
+                </div>
+              ) : (() => {
+                const matched = diffData?.files.filter(
+                  (f) => f.path === selectedDiffFile || f.path.endsWith(`/${selectedDiffFile}`) || selectedDiffFile.endsWith(`/${f.path}`),
+                );
+                const toRender = matched && matched.length > 0 ? matched : diffData?.files ?? [];
+                if (toRender.length === 0) {
+                  return <div className="ad-diff-empty">{copy.diffEmpty}</div>;
+                }
+                return (
+                  <div className="ad-diff-files">
+                    {toRender.map((file, idx) => (
+                      <div key={`${file.path}-${idx}`} className="ad-diff-file">
+                        <div className="ad-diff-file-hd">
+                          <span className="ad-diff-file-path">{file.path}</span>
+                          <span className="ad-diff-file-stat">
+                            <span className="ad-rc-diff-add">+{file.additions}</span>
+                            <span className="ad-rc-diff-del">-{file.deletions}</span>
+                          </span>
+                        </div>
+                        {file.patch && (
+                          <pre className="ad-diff-code">
+                            {file.patch.split('\n').map((line, lIdx) => {
+                              const cls = line.startsWith('+') && !line.startsWith('+++')
+                                ? 'is-add'
+                                : line.startsWith('-') && !line.startsWith('---')
+                                  ? 'is-del'
+                                  : line.startsWith('@@')
+                                    ? 'is-hunk'
+                                    : '';
+                              return (
+                                <div key={lIdx} className={`ad-diff-line${cls ? ` ${cls}` : ''}`}>
+                                  {line}
+                                </div>
+                              );
+                            })}
+                          </pre>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                );
+              })()}
             </div>
           )}
 
@@ -1215,6 +1438,11 @@ export function AgentDispatchResultCard({
 
                 {expanded && (
                   <div className="ad-rc-body" data-dispatch-check-body="">
+                    {chk.pendingInteraction && (
+                      <div className="ad-rc-check-line is-pending" data-dispatch-check-pending="">
+                        <strong>{copy.checkPendingInteractionLabel}:</strong> {chk.pendingInteraction}
+                      </div>
+                    )}
                     {chk.trigger && <div className="ad-rc-check-line">{chk.trigger}</div>}
                     {chk.activeTool && (
                       <div className="ad-rc-check-line">
@@ -1265,6 +1493,8 @@ export function AgentDispatchResultCard({
   const itemKeys = items.map((it, i) => `${it.workerSessionKey || it.target || it.agent}#${i}`);
   const allExpanded = isBatch && itemKeys.every((k) => Boolean(expandedMap[k]));
   const doneCount = items.filter((it) => it.status === 'completed').length;
+  const failedCount = items.filter((it) => it.status === 'error').length;
+  const runningCount = pending?.running ?? 0;
   const allFiles = isBatch ? items.flatMap((it) => it.changedFiles) : [];
 
   const handleToggleAll = () => {
@@ -1287,9 +1517,7 @@ export function AgentDispatchResultCard({
               <DispatchRouteIcon size={13} />
             </span>
             <span className="ad-rc-batch-title">
-              {doneCount === items.length
-                ? copy.batchTitleAllDone(items.length)
-                : copy.batchTitlePartial(doneCount, items.length)}
+              {formatBatchHeaderSummary(doneCount, failedCount, runningCount, items.length, loc)}
             </span>
           </div>
           <div className="ad-rc-batch-r">
