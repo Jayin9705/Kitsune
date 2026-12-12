@@ -971,11 +971,14 @@ describe('v1.2.5 sandboxed patch-ui.mjs integration (rail tab, stage mount, pick
       expect(daSrc).toContain('workspaces:null,network:null,extensions:null,dispatch:null};');
       expect(daSrc).toContain('e.tab==="dispatch"?n("m.tab.dispatch"):');
 
-      // 5) back-link-CjrrYOzb.js: left badge kept, cramped PickerBar stripped from Dde & Ide, ToolbarControl mounted after Une, HUD v7 + live streaming TPS + live dispatch banner
+      // 5) back-link-CjrrYOzb.js: left badge kept, cramped PickerBar stripped from Dde & Ide, ToolbarControl mounted after Une, HUD v8 + spike-free live streaming TPS + live dispatch banner above composer card
       const blSrc = fs.readFileSync(path.join(sandboxAssets, 'back-link-CjrrYOzb.js'), 'utf8');
-      expect(blSrc).toContain('/*kitsune-ui-v7*/');
+      expect(blSrc).toContain('/*kitsune-ui-v8*/');
+      expect(blSrc).not.toContain('/*kitsune-ui-v7*/');
       expect(blSrc).not.toContain('/*kitsune-ui-v6*/');
-      expect(blSrc).toContain('/*kitsune-dispatch-live-v1*/');
+      expect(blSrc).toContain('/*kitsune-dispatch-live-v2*/');
+      expect(blSrc).not.toContain('/*kitsune-dispatch-live-v1*/');
+      expect(blSrc.indexOf('/*kitsune-dispatch-live-v2*/')).toBeLessThan(blSrc.indexOf('"data-composer":"root"'));
       expect(blSrc).toContain('turns:_kt,liveStartedAt:_kl,liveHasOutput:_ko,liveTaskId:_ki');
       expect(blSrc).toContain('/*kitsune-dispatch-picker-v3*/');
       expect(blSrc).not.toContain('/*kitsune-dispatch-picker-v1*/');
@@ -1196,7 +1199,8 @@ describe('v1.2.5 sandboxed patch-ui.mjs integration (rail tab, stage mount, pick
     expect(indexSrc).toContain('export function AgentDispatchLiveBanner');
     const patchSrc = fs.readFileSync(path.join(root, 'scripts', 'patch-ui.mjs'), 'utf8');
     expect(patchSrc).toContain('kitsuneDispatchLiveLazy');
-    expect(patchSrc).toContain('/*kitsune-dispatch-live-v1*/');
+    expect(patchSrc).toContain('/*kitsune-dispatch-live-v2*/');
+    expect(patchSrc).toContain('t.jsxs("div",{ref:ta,"data-composer":"root",');
     expect(patchSrc).toContain('dispatch.openSession');
     expect(patchSrc).toContain('/<dispatch-(?:result|check)\\\\b/');
   });

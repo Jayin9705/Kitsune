@@ -1,14 +1,21 @@
 /**
- * Main-Chat Mission Dock & Expandable Task Drawer for Kitsune Agent Dispatch.
+ * Main-Chat Collaboration Dock ("协同面板") for Kitsune Agent Dispatch.
  *
- * Mounted directly above the main chat composer in `vendor/renderer/assets/back-link-CjrrYOzb.js`.
- * Features:
- * - Real-time SSE push via `agentDispatchApi.subscribeProgressEvents` with adaptive polling fallback
- * - Compact 1-line mission bar (`N 任务 · X 运行 · Y 待审批`) that stays visible after completion with `×` dismiss
- * - Inline amber Needs-You Approval Strip (`批准本次 / 本轮允许 / 拒绝`)
- * - Expandable worker cards with status/verify badges, tool timeline, auto-scrolling output tail (`aria-live="off"`),
- *   inline unified Diff Preview Panel, 1-line Direct Steer input, View Sub-session, and Stop controls
- * - Mission Board / Blackboard sub-tab showing DAG task dependencies & shared notes + dead-letter alerts
+ * Mounted directly ABOVE `[data-composer="root"]` in `vendor/renderer/assets/back-link-CjrrYOzb.js`
+ * (patch marker `kitsune-dispatch-live-v2`) so the chat composer always stays anchored at the bottom.
+ *
+ * Design language (Swarm-card architecture):
+ * - Single matte rounded dark/theme-native card with zero nested boxy containers
+ * - Unified header bar (`协同 · 多智能体任务`, tabular metrics, collapse chevron, settled `×` dismiss)
+ * - Hairline underline tab bar (`概览` | `任务清单 N` | `笔记 N`) with crisp 2px active underline
+ * - Full-width borderless emerald progress bar (`X/Y 完成 · N 个在运行`)
+ * - Spacious 2-line executor rows (28px avatar badge + corner live dot, bold alias · task brief,
+ *   live `>_` short tool verb + human-readable activity summary, clickable file count, uniform
+ *   status pill, and `›` click-to-expand inline action/detail panel with Steer / Diff / Sub-session / Stop)
+ * - Fixed-width aligned numbered task checklist (`1.`, `2.`, `3.`) with live `>_` micro-line for active tasks
+ * - Dedicated Notes tab for shared blackboard entries
+ * - Always-visible inline Needs-You Approval Strip & Dead-Letter warning bar
+ * - Compact 42px single-line collapsed bar with mini emerald progress bar & live ticker
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -26,7 +33,7 @@ import {
   type DispatchWorkerLiveProgress,
 } from '../../shared/dispatch-types';
 import { normalizeLocale, type ExtrasLocale } from './api';
-import { DispatchRouteIcon, type NativeBrandIconComponent } from './AgentDispatchPicker';
+import { type NativeBrandIconComponent } from './AgentDispatchPicker';
 import { agentDispatchApi, agentDispatchStore, getAgentDispatchSummary } from './agentDispatchStore';
 
 export interface AgentDispatchLiveBannerProps {
@@ -40,11 +47,14 @@ export interface AgentDispatchLiveBannerProps {
 }
 
 export interface LiveBannerCopy {
+  dockTitle: string;
   dockTasks: (n: number) => string;
   dockRunning: (n: number) => string;
+  dockRunningLong: (n: number) => string;
   dockPendingApproval: (n: number) => string;
   dockAllDone: string;
   dockFailed: (n: number) => string;
+  progressDone: string;
   filesCount: (n: number) => string;
   toolsCount: (n: number) => string;
   openSubSession: string;
@@ -67,10 +77,14 @@ export interface LiveBannerCopy {
   diffEmpty: string;
   diffClose: string;
   diffTruncated: string;
+  tabOverview: string;
   tabWorkers: string;
   tabBoard: string;
+  tabChecklist: string;
+  tabNotes: string;
   boardLoading: string;
   boardEmpty: string;
+  notesEmpty: string;
   boardTasksTitle: string;
   boardNotesTitle: string;
   boardDependsOn: string;
@@ -79,6 +93,7 @@ export interface LiveBannerCopy {
   boardActive: (n: number) => string;
   boardRound: (n: number) => string;
   boardWaitingDeps: string;
+  boardWaitingRefs: (refs: string) => string;
   steerToggle: string;
   detailsShow: string;
   detailsHide: string;
@@ -91,6 +106,7 @@ export interface LiveBannerCopy {
   statusFailed: string;
   statusStopped: string;
   statusIdle: string;
+  statusAwaitingApproval: string;
   verifyLabels: Record<DispatchVerifyStatus, string>;
   taskStatusLabels: Record<DispatchTaskStatus, string>;
   noteKindLabels: Record<DispatchBoardNoteKind, string>;
@@ -99,18 +115,21 @@ export interface LiveBannerCopy {
 
 export const LIVE_COPY: Record<ExtrasLocale, LiveBannerCopy> = {
   'zh-CN': {
+    dockTitle: '协同 · 多智能体任务',
     dockTasks: (n) => `${n} 任务`,
     dockRunning: (n) => `${n} 运行`,
+    dockRunningLong: (n) => `${n} 个在运行`,
     dockPendingApproval: (n) => `${n} 待审批`,
     dockAllDone: '已完成',
     dockFailed: (n) => `${n} 失败`,
+    progressDone: '完成',
     filesCount: (n) => `${n} 文件`,
     toolsCount: (n) => `${n} 步工具`,
     openSubSession: '查看子会话',
     stopWorker: '停止',
     stopping: '停止中…',
-    expand: '展开任务抽屉',
-    collapse: '收起任务抽屉',
+    expand: '展开协同面板',
+    collapse: '收起协同面板',
     dismiss: '关闭摘要',
     phaseWorking: '执行中…',
     correctionBadge: (n) => `纠偏 #${n}`,
@@ -126,18 +145,23 @@ export const LIVE_COPY: Record<ExtrasLocale, LiveBannerCopy> = {
     diffEmpty: '暂无可展示的代码变更',
     diffClose: '收起',
     diffTruncated: '已截断部分超长 Diff',
+    tabOverview: '概览',
     tabWorkers: '执行器',
     tabBoard: '任务板',
-    boardLoading: '加载任务板中…',
-    boardEmpty: '暂无协作任务或黑板记录',
-    boardTasksTitle: '任务依赖图',
-    boardNotesTitle: '共享黑板',
+    tabChecklist: '任务清单',
+    tabNotes: '笔记',
+    boardLoading: '加载任务清单中…',
+    boardEmpty: '暂无任务清单记录',
+    notesEmpty: '暂无共享笔记',
+    boardTasksTitle: '任务清单',
+    boardNotesTitle: '共享笔记',
     boardDependsOn: '依赖',
     boardSummary: '任务摘要',
     boardCompleted: (done, total) => `已完成 ${done}/${total}`,
     boardActive: (n) => `进行中 ${n}`,
     boardRound: (n) => `第 ${n} 轮`,
     boardWaitingDeps: '等待前置',
+    boardWaitingRefs: (refs) => `等待 ${refs}`,
     steerToggle: '纠偏',
     detailsShow: '详情',
     detailsHide: '收起',
@@ -150,6 +174,7 @@ export const LIVE_COPY: Record<ExtrasLocale, LiveBannerCopy> = {
     statusFailed: '失败',
     statusStopped: '已停止',
     statusIdle: '空闲',
+    statusAwaitingApproval: '待审批',
     verifyLabels: {
       pending: '验证中',
       passed: '验证通过',
@@ -178,18 +203,21 @@ export const LIVE_COPY: Record<ExtrasLocale, LiveBannerCopy> = {
     },
   },
   en: {
+    dockTitle: 'Collaboration · Multi-Agent',
     dockTasks: (n) => `${n} task${n === 1 ? '' : 's'}`,
     dockRunning: (n) => `${n} running`,
+    dockRunningLong: (n) => `${n} running`,
     dockPendingApproval: (n) => `${n} awaiting approval`,
     dockAllDone: 'Completed',
     dockFailed: (n) => `${n} failed`,
+    progressDone: 'done',
     filesCount: (n) => `${n} file${n === 1 ? '' : 's'}`,
     toolsCount: (n) => `${n} tool${n === 1 ? '' : 's'}`,
     openSubSession: 'View Sub-session',
     stopWorker: 'Stop',
     stopping: 'Stopping…',
-    expand: 'Expand task drawer',
-    collapse: 'Collapse task drawer',
+    expand: 'Expand collaboration panel',
+    collapse: 'Collapse collaboration panel',
     dismiss: 'Dismiss summary',
     phaseWorking: 'Working…',
     correctionBadge: (n) => `Steer #${n}`,
@@ -205,18 +233,23 @@ export const LIVE_COPY: Record<ExtrasLocale, LiveBannerCopy> = {
     diffEmpty: 'No diff available yet',
     diffClose: 'Close',
     diffTruncated: 'Diff output truncated',
+    tabOverview: 'Overview',
     tabWorkers: 'Workers',
     tabBoard: 'Mission Board',
-    boardLoading: 'Loading mission board…',
-    boardEmpty: 'No DAG tasks or blackboard notes yet',
-    boardTasksTitle: 'Task Graph',
-    boardNotesTitle: 'Shared Blackboard',
+    tabChecklist: 'Checklist',
+    tabNotes: 'Notes',
+    boardLoading: 'Loading checklist…',
+    boardEmpty: 'No checklist tasks yet',
+    notesEmpty: 'No shared notes yet',
+    boardTasksTitle: 'Task Checklist',
+    boardNotesTitle: 'Shared Notes',
     boardDependsOn: 'Depends on',
     boardSummary: 'Task summary',
     boardCompleted: (done, total) => `Done ${done}/${total}`,
     boardActive: (n) => `Active ${n}`,
     boardRound: (n) => `Round ${n}`,
     boardWaitingDeps: 'Waiting on dependency',
+    boardWaitingRefs: (refs) => `Waiting ${refs}`,
     steerToggle: 'Steer',
     detailsShow: 'Details',
     detailsHide: 'Hide',
@@ -229,6 +262,7 @@ export const LIVE_COPY: Record<ExtrasLocale, LiveBannerCopy> = {
     statusFailed: 'Failed',
     statusStopped: 'Stopped',
     statusIdle: 'Idle',
+    statusAwaitingApproval: 'Approval',
     verifyLabels: {
       pending: 'Verifying',
       passed: 'Verify Passed',
@@ -257,18 +291,21 @@ export const LIVE_COPY: Record<ExtrasLocale, LiveBannerCopy> = {
     },
   },
   ja: {
+    dockTitle: '連携 · マルチエージェント',
     dockTasks: (n) => `${n} タスク`,
     dockRunning: (n) => `${n} 実行中`,
+    dockRunningLong: (n) => `${n} 件実行中`,
     dockPendingApproval: (n) => `${n} 承認待ち`,
     dockAllDone: '完了',
     dockFailed: (n) => `${n} 失敗`,
+    progressDone: '完了',
     filesCount: (n) => `${n} ファイル`,
     toolsCount: (n) => `${n} ステップ`,
     openSubSession: '子セッション',
     stopWorker: '停止',
     stopping: '停止中…',
-    expand: 'タスクドロワーを展開',
-    collapse: 'タスクドロワーを折りたたむ',
+    expand: '連携パネルを展開',
+    collapse: '連携パネルを折りたたむ',
     dismiss: '閉じる',
     phaseWorking: '実行中…',
     correctionBadge: (n) => `修正 #${n}`,
@@ -284,18 +321,23 @@ export const LIVE_COPY: Record<ExtrasLocale, LiveBannerCopy> = {
     diffEmpty: '表示できる差分がありません',
     diffClose: '閉じる',
     diffTruncated: '一部の差分が省略されました',
+    tabOverview: '概要',
     tabWorkers: '実行者',
     tabBoard: 'タスクボード',
-    boardLoading: 'タスクボードを読み込み中…',
-    boardEmpty: 'タスクや共有メモはまだありません',
-    boardTasksTitle: 'タスク依存グラフ',
-    boardNotesTitle: '共有ブラックボード',
+    tabChecklist: 'タスク一覧',
+    tabNotes: 'メモ',
+    boardLoading: 'タスク一覧を読み込み中…',
+    boardEmpty: 'タスクはまだありません',
+    notesEmpty: '共有メモはまだありません',
+    boardTasksTitle: 'タスク一覧',
+    boardNotesTitle: '共有メモ',
     boardDependsOn: '依存',
     boardSummary: 'タスク概要',
     boardCompleted: (done, total) => `完了 ${done}/${total}`,
     boardActive: (n) => `実行中 ${n}`,
     boardRound: (n) => `第 ${n} ラウンド`,
     boardWaitingDeps: '依存待ち',
+    boardWaitingRefs: (refs) => `${refs} 待ち`,
     steerToggle: '修正',
     detailsShow: '詳細',
     detailsHide: '閉じる',
@@ -308,6 +350,7 @@ export const LIVE_COPY: Record<ExtrasLocale, LiveBannerCopy> = {
     statusFailed: '失敗',
     statusStopped: '停止済み',
     statusIdle: '待機中',
+    statusAwaitingApproval: '承認待ち',
     verifyLabels: {
       pending: '検証中',
       passed: '検証通過',
@@ -348,9 +391,18 @@ function stripLeadingChecklistMarker(line: string): string {
     .trim();
 }
 
+function stripFencedCodeHeaders(raw: string): string {
+  // Remove complete fenced code blocks (including language specifiers like ```ts / ```bash)
+  let out = raw.replace(/(?:```|~~~)[A-Za-z0-9_+#.-]*\s*\n[\s\S]*?(?:\n[ \t]*(?:```|~~~)[ \t]*(?=\n|$)|$)/g, '\n');
+  // Also strip inline/same-line fence openers/closers such as "Fix foo ```ts" or "```json ... ```"
+  out = out.replace(/(?:```|~~~)[A-Za-z0-9_+#.-]*/g, ' ');
+  return out;
+}
+
 function findRawTaskLine(raw: string): string {
+  const sanitized = stripFencedCodeHeaders(raw);
   let inFence = false;
-  for (const rawLine of raw.split(/\r?\n/)) {
+  for (const rawLine of sanitized.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (/^(```|~~~)/.test(line)) {
       inFence = !inFence;
@@ -361,6 +413,7 @@ function findRawTaskLine(raw: string): string {
       line
         .replace(/<!--.*?-->/g, ' ')
         .replace(/<[^>]+>/g, ' ')
+        .replace(/(?:```|~~~)[A-Za-z0-9_+#.-]*/g, ' ')
         .replace(/[*_`~]/g, ''),
     ).replace(/\s+/g, ' ');
     if (/^[|:\-\s]+$/.test(cleaned)) continue;
@@ -371,7 +424,11 @@ function findRawTaskLine(raw: string): string {
 
 function clampTaskTitle(raw: string, maxLen = DEFAULT_TASK_TITLE_LEN): string {
   const limit = Number.isFinite(maxLen) && maxLen > 0 ? Math.floor(maxLen) : DEFAULT_TASK_TITLE_LEN;
-  const flat = raw.replace(/<\/?([A-Za-z][\w:-]*)\b[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+  const flat = raw
+    .replace(/<\/?([A-Za-z][\w:-]*)\b[^>]*>/g, ' ')
+    .replace(/(?:```|~~~)[A-Za-z0-9_+#.-]*/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
   const sentence =
     /^(.{1,240}?[.!?。！？](?=\s|$))(?:\s|$)/.exec(flat)?.[1]?.trim() ||
     flat.split(/\s+(?:[-*+]\s+|#{1,6}\s+)/)[0]?.trim() ||
@@ -384,7 +441,8 @@ function clampTaskTitle(raw: string, maxLen = DEFAULT_TASK_TITLE_LEN): string {
 
 /**
  * Converts a raw dispatch prompt into one concise checklist title. Fenced code,
- * markup and display-only Markdown are removed before selecting the first meaningful line.
+ * language info tags (e.g. ```ts), markup, and display-only Markdown are removed
+ * before selecting the first meaningful line.
  */
 export function summarizeTaskTitle(rawTask: string, maxLen = DEFAULT_TASK_TITLE_LEN): string {
   if (typeof rawTask !== 'string' || !rawTask.trim()) return '';
@@ -395,15 +453,11 @@ export function summarizeTaskTitle(rawTask: string, maxLen = DEFAULT_TASK_TITLE_
 
 function summarizeTaskSnippet(rawTask: string, maxLen = TASK_SNIPPET_LEN): string {
   if (typeof rawTask !== 'string' || !rawTask.trim()) return '';
-  let inFence = false;
+  const sanitized = stripFencedCodeHeaders(rawTask.replace(/\r\n?/g, '\n'));
   const lines: string[] = [];
-  for (const rawLine of rawTask.replace(/\r\n?/g, '\n').split('\n')) {
+  for (const rawLine of sanitized.split('\n')) {
     const line = rawLine.trim();
-    if (/^(```|~~~)/.test(line)) {
-      inFence = !inFence;
-      continue;
-    }
-    if (inFence) continue;
+    if (!line || /^(```|~~~)/.test(line)) continue;
     const cleaned = stripLeadingChecklistMarker(
       line
         .replace(/<!--.*?-->/g, ' ')
@@ -509,66 +563,6 @@ export function getMissionRound(
   return Math.max(1, ...candidates.map((round) => Math.round(round)));
 }
 
-function taskStatusSymbol(status: DispatchTaskStatus): string {
-  if (status === 'completed') return '✓';
-  if (status === 'running') return '';
-  if (status === 'failed') return '✕';
-  if (status === 'stopped') return '—';
-  return '○';
-}
-
-function getBoardTaskMeta(
-  task: DispatchTaskNode,
-  worker: DispatchWorkerLiveProgress | null,
-  copy: LiveBannerCopy,
-  now: number,
-  taskRound: number,
-): { label: string; tone: string; round: number; title: string } {
-  const round = worker ? Math.max(1, worker.correctionRounds + 1) : taskRound;
-  if (task.status === 'completed') {
-    return { label: copy.statusCompleted, tone: 'ok', round, title: copy.statusCompleted };
-  }
-  if (task.status === 'failed') {
-    return { label: copy.statusFailed, tone: 'err', round, title: task.error || copy.statusFailed };
-  }
-  if (task.status === 'stopped') {
-    return { label: copy.statusStopped, tone: 'muted', round, title: task.summary || copy.statusStopped };
-  }
-  if (task.status === 'blocked') {
-    return {
-      label: copy.taskStatusLabels.blocked,
-      tone: 'blocked',
-      round,
-      title: task.dependsOn.length > 0 ? `${copy.boardDependsOn}: ${task.dependsOn.join(', ')}` : copy.statusIdle,
-    };
-  }
-  if (task.status === 'pending') {
-    return {
-      label: task.dependsOn.length > 0 ? copy.boardWaitingDeps : copy.taskStatusLabels.pending,
-      tone: 'muted',
-      round,
-      title: task.dependsOn.length > 0 ? `${copy.boardDependsOn}: ${task.dependsOn.join(', ')}` : '',
-    };
-  }
-  if (!worker) {
-    return { label: copy.statusRunning, tone: 'running', round, title: '' };
-  }
-  const liveElapsed =
-    worker.status === 'running' && worker.startedAt > 0
-      ? Math.max(worker.elapsedMs, now - worker.startedAt)
-      : worker.elapsedMs;
-  if (worker.status === 'running') {
-    return {
-      label: `${copy.statusRunning} · ${formatElapsed(liveElapsed)}`,
-      tone: 'running',
-      round,
-      title: describeWorkerStep(worker, copy.phaseWorking),
-    };
-  }
-  const display = resolveWorkerDisplayStatus(worker, copy);
-  return { ...display, round, title: describeWorkerStep(worker, display.label) };
-}
-
 function findTaskByRef(tasks: readonly DispatchTaskNode[], ref: string): DispatchTaskNode | null {
   const clean = ref.trim();
   const suffix = clean.replace(/^[A-Za-z][A-Za-z0-9_-]*[-:]/, '');
@@ -583,6 +577,24 @@ function findTaskByRef(tasks: readonly DispatchTaskNode[], ref: string): Dispatc
 function formatDependencyLabel(tasks: readonly DispatchTaskNode[], dependency: string): string {
   const task = findTaskByRef(tasks, dependency);
   return task ? summarizeTaskTitle(task.task, 34) : dependency;
+}
+
+function formatDependencyIndices(tasks: readonly DispatchTaskNode[], dependsOn: readonly string[]): string {
+  if (!Array.isArray(dependsOn) || dependsOn.length === 0) return '';
+  const refs: string[] = [];
+  for (const dep of dependsOn) {
+    const matched = findTaskByRef(tasks, dep);
+    if (matched) {
+      const idx = tasks.indexOf(matched);
+      if (idx >= 0) {
+        refs.push(`#${idx + 1}`);
+        continue;
+      }
+    }
+    const clean = dep.trim();
+    if (clean) refs.push(clean.length > 12 ? `${clean.slice(0, 11)}…` : clean);
+  }
+  return refs.join(', ');
 }
 
 /**
@@ -602,32 +614,137 @@ export function formatShortToolName(rawName: string): string {
   return chars.length > 16 ? `${chars.slice(0, 15).join('')}…` : chars.join('');
 }
 
-function formatActivitySummary(
+function cleanSingleLine(raw: string | null | undefined, maxLen = 140): string {
+  if (typeof raw !== 'string') return '';
+  const flat = raw
+    .replace(/(?:```|~~~)[A-Za-z0-9_+#.-]*/g, ' ')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!flat) return '';
+  const chars = Array.from(flat);
+  return chars.length > maxLen ? `${chars.slice(0, Math.max(1, maxLen - 1)).join('')}…` : flat;
+}
+
+function extractToolDetailFromName(rawName: string, shortVerb: string): string {
+  if (typeof rawName !== 'string') return '';
+  const compact = rawName.replace(/\s+/g, ' ').trim();
+  if (!compact) return '';
+  const colonIdx = compact.indexOf(':');
+  if (colonIdx > 0) {
+    const afterColon = compact.slice(colonIdx + 1).trim();
+    if (afterColon && afterColon.toLowerCase() !== shortVerb.toLowerCase()) {
+      return cleanSingleLine(afterColon, 110);
+    }
+  }
+  const rest = compact.slice(shortVerb.length).trim().replace(/^[:\-—]\s*/, '');
+  if (rest && rest.toLowerCase() !== shortVerb.toLowerCase()) {
+    return cleanSingleLine(rest, 110);
+  }
+  return '';
+}
+
+function pickLatestOutputLine(worker: DispatchWorkerLiveProgress): string {
+  const lines = Array.isArray(worker.recentOutputLines) ? worker.recentOutputLines : [];
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const candidate = cleanSingleLine(lines[i], 120);
+    if (candidate && candidate.length >= 3 && !/^[\s\-=_*#|`~•·.]+$/.test(candidate)) {
+      return candidate;
+    }
+  }
+  return cleanSingleLine(worker.textPreview, 120);
+}
+
+interface WorkerLiveAction {
+  prefix: string;
+  verb: string | null;
+  text: string;
+  isDone: boolean;
+  fullTitle: string;
+}
+
+function extractWorkerLiveAction(
   worker: DispatchWorkerLiveProgress,
   copy: LiveBannerCopy,
-  now: number,
-): string {
-  const elapsed =
-    worker.status === 'running' && worker.startedAt > 0
-      ? Math.max(worker.elapsedMs, now - worker.startedAt)
-      : worker.elapsedMs;
-  const did = worker.status === 'running' ? copy.statusRunning : resolveWorkerDisplayStatus(worker, copy).label;
+): WorkerLiveAction {
   if (worker.pendingInteractionDetail?.title) {
-    return `等待审批：${worker.pendingInteractionDetail.title}`;
+    const detail = cleanSingleLine(worker.pendingInteractionDetail.detail, 90);
+    const title = cleanSingleLine(worker.pendingInteractionDetail.title, 80);
+    const text = detail ? `${title} — ${detail}` : title;
+    return {
+      prefix: '!',
+      verb: copy.approvalRequired,
+      text,
+      isDone: false,
+      fullTitle: `${copy.approvalRequired}: ${text}`,
+    };
   }
-  if (worker.pendingInteraction) return `等待审批：${worker.pendingInteraction}`;
-  if (worker.error) return `执行失败：${worker.error}`;
-  const tool = worker.activeTool ?? worker.recentTools[worker.recentTools.length - 1] ?? null;
+  if (worker.pendingInteraction) {
+    const text = cleanSingleLine(worker.pendingInteraction, 110);
+    return {
+      prefix: '!',
+      verb: copy.approvalRequired,
+      text,
+      isDone: false,
+      fullTitle: `${copy.approvalRequired}: ${text}`,
+    };
+  }
+  if (worker.error) {
+    const text = cleanSingleLine(worker.error, 120);
+    return {
+      prefix: '✕',
+      verb: copy.statusFailed,
+      text,
+      isDone: false,
+      fullTitle: `${copy.statusFailed}: ${text}`,
+    };
+  }
+
+  const isRunning = worker.status === 'running' || worker.status === 'stopping';
+  const recentTools = Array.isArray(worker.recentTools) ? worker.recentTools : [];
+  const tool = worker.activeTool ?? recentTools[recentTools.length - 1] ?? null;
+  const latestOutput = pickLatestOutputLine(worker);
+  const lastSummary = cleanSingleLine(worker.lastSummary, 120);
+  const changedFiles = Array.isArray(worker.changedFiles) ? worker.changedFiles : [];
+  const latestFile = changedFiles.length > 0 ? cleanSingleLine(changedFiles[changedFiles.length - 1]?.path, 80) : '';
+
+  if (!isRunning && (worker.lastStatus === 'completed' || worker.lastCompletedAt)) {
+    const text = lastSummary || latestOutput || latestFile || copy.statusCompleted;
+    return {
+      prefix: '✓',
+      verb: null,
+      text,
+      isDone: true,
+      fullTitle: text,
+    };
+  }
+
   if (tool) {
-    const name = formatShortToolName(tool.name) || 'tool';
-    const summary = tool.summary?.replace(/\s+/g, ' ').trim();
-    return summary
-      ? `${did} ${name} · ${summary} · ${formatElapsed(elapsed)}`
-      : `${did} ${name} · ${formatElapsed(elapsed)}`;
+    const verb = formatShortToolName(tool.name) || 'tool';
+    const rawToolSummary = cleanSingleLine(tool.summary, 110) || extractToolDetailFromName(tool.name, verb);
+    let detail = rawToolSummary;
+    if (detail && latestOutput && detail.length < 48 && !latestOutput.toLowerCase().includes(detail.toLowerCase())) {
+      detail = `${detail} — ${latestOutput}`;
+    } else if (!detail) {
+      detail = latestOutput || latestFile || lastSummary || copy.phaseWorking;
+    }
+    return {
+      prefix: '>_',
+      verb,
+      text: detail,
+      isDone: false,
+      fullTitle: `${verb} ${detail}`,
+    };
   }
-  if (worker.lastSummary) return `${did} · ${worker.lastSummary} · ${formatElapsed(elapsed)}`;
-  if (worker.textPreview) return `${did} · ${worker.textPreview} · ${formatElapsed(elapsed)}`;
-  return `${did} · ${copy.phaseWorking} · ${formatElapsed(elapsed)}`;
+
+  const fallbackText = latestOutput || lastSummary || latestFile || copy.phaseWorking;
+  return {
+    prefix: '>_',
+    verb: null,
+    text: fallbackText,
+    isDone: false,
+    fullTitle: fallbackText,
+  };
 }
 
 export function formatDockSummary(
@@ -668,6 +785,15 @@ function getAgentMonogram(agent: string): string {
   return (clean.slice(0, 2) || 'AI').padEnd(2, '·').slice(0, 2);
 }
 
+function resolveAgentAvatarTone(agent: string): 'claude' | 'mistral' | 'codex' | 'gemini' | 'default' {
+  const lower = (agent || '').toLowerCase();
+  if (lower.includes('claude')) return 'claude';
+  if (lower.includes('vibe') || lower.includes('mistral')) return 'mistral';
+  if (lower.includes('codex') || lower.includes('openai')) return 'codex';
+  if (lower.includes('gemini') || lower.includes('antigravity')) return 'gemini';
+  return 'default';
+}
+
 function describeWorkerStep(worker: DispatchWorkerLiveProgress, fallback: string): string {
   if (worker.pendingInteractionDetail?.title) {
     return worker.pendingInteractionDetail.detail
@@ -685,7 +811,8 @@ function describeWorkerStep(worker: DispatchWorkerLiveProgress, fallback: string
       ? `${worker.activeTool.name}: ${worker.activeTool.summary}`
       : worker.activeTool.name;
   }
-  const lastTool = worker.recentTools[worker.recentTools.length - 1];
+  const tools = Array.isArray(worker.recentTools) ? worker.recentTools : [];
+  const lastTool = tools[tools.length - 1];
   if (lastTool) {
     return lastTool.summary ? `${lastTool.name}: ${lastTool.summary}` : lastTool.name;
   }
@@ -698,10 +825,15 @@ function describeWorkerStep(worker: DispatchWorkerLiveProgress, fallback: string
   return fallback;
 }
 
+type StatusPillTone = 'running' | 'stopping' | 'ok' | 'err' | 'muted' | 'warn';
+
 function resolveWorkerDisplayStatus(
   w: DispatchWorkerLiveProgress,
   copy: LiveBannerCopy,
-): { label: string; tone: 'running' | 'stopping' | 'ok' | 'err' | 'muted' } {
+): { label: string; tone: StatusPillTone } {
+  if (w.pendingInteraction || w.pendingInteractionDetail || w.alert === 'blocked_interaction') {
+    return { label: copy.statusAwaitingApproval, tone: 'warn' };
+  }
   if (w.status === 'running') return { label: copy.statusRunning, tone: 'running' };
   if (w.status === 'stopping') return { label: copy.statusStopping, tone: 'stopping' };
   if (w.status === 'error' || w.lastStatus === 'error') return { label: copy.statusFailed, tone: 'err' };
@@ -710,23 +842,132 @@ function resolveWorkerDisplayStatus(
   return { label: copy.statusIdle, tone: 'muted' };
 }
 
-function ChevronIcon({ expanded }: { expanded: boolean }): React.ReactElement {
+function resolveTaskStatusBadge(
+  task: DispatchTaskNode,
+  copy: LiveBannerCopy,
+): { label: string; tone: StatusPillTone } {
+  if (task.status === 'completed') return { label: copy.taskStatusLabels.completed, tone: 'ok' };
+  if (task.status === 'running') return { label: copy.taskStatusLabels.running, tone: 'running' };
+  if (task.status === 'failed') return { label: copy.taskStatusLabels.failed, tone: 'err' };
+  if (task.status === 'stopped') return { label: copy.taskStatusLabels.stopped, tone: 'muted' };
+  if (task.status === 'blocked') return { label: copy.taskStatusLabels.blocked, tone: 'muted' };
+  return { label: copy.taskStatusLabels.pending, tone: 'muted' };
+}
+
+function SwarmGridIcon(): React.ReactElement {
+  return (
+    <svg width={14} height={14} viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+      <circle cx="4.5" cy="3.5" r="1.15" opacity="0.7" />
+      <circle cx="8" cy="3.5" r="1.15" opacity="0.9" />
+      <circle cx="11.5" cy="3.5" r="1.15" opacity="0.7" />
+      <circle cx="4.5" cy="8" r="1.15" opacity="0.9" />
+      <circle cx="8" cy="8" r="1.15" />
+      <circle cx="11.5" cy="8" r="1.15" opacity="0.9" />
+      <circle cx="4.5" cy="12.5" r="1.15" opacity="0.65" />
+      <circle cx="8" cy="12.5" r="1.15" opacity="0.85" />
+      <circle cx="11.5" cy="12.5" r="1.15" opacity="0.65" />
+    </svg>
+  );
+}
+
+function ChevronIcon({ expanded, direction = 'right' }: { expanded: boolean; direction?: 'right' | 'down' }): React.ReactElement {
   return (
     <svg
       width={12}
       height={12}
-      viewBox="0 0 24 24"
+      viewBox="0 0 16 16"
       fill="none"
       stroke="currentColor"
-      strokeWidth={2.2}
+      strokeWidth={1.65}
       strokeLinecap="round"
       strokeLinejoin="round"
-      className={`ad-live-chev${expanded ? ' is-open' : ''}`}
+      className={`ad-live-chev${direction === 'down' ? ' is-down' : ''}${expanded ? ' is-open' : ''}`}
       aria-hidden="true"
     >
-      <path d="m9 18 6-6-6-6" />
+      {direction === 'down' ? (
+        <path d="M4.2 6.2 8 10l3.8-3.8" />
+      ) : (
+        <path d="M6.2 4.2 10 8l-3.8 3.8" />
+      )}
     </svg>
   );
+}
+
+function StatusPillGlyph({ tone }: { tone: StatusPillTone }): React.ReactElement {
+  if (tone === 'running') {
+    return <span className="ad-pill-dot is-running" aria-hidden="true" />;
+  }
+  if (tone === 'warn' || tone === 'stopping') {
+    return <span className="ad-pill-dot is-warn" aria-hidden="true" />;
+  }
+  if (tone === 'ok') {
+    return (
+      <svg width={10} height={10} viewBox="0 0 12 12" fill="none" aria-hidden="true">
+        <path
+          d="M2.2 6.2 4.7 8.7 9.8 3.4"
+          stroke="currentColor"
+          strokeWidth={1.8}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
+    );
+  }
+  if (tone === 'err') {
+    return (
+      <svg width={9} height={9} viewBox="0 0 12 12" fill="none" aria-hidden="true">
+        <path
+          d="M3 3 9 9M9 3 3 9"
+          stroke="currentColor"
+          strokeWidth={1.7}
+          strokeLinecap="round"
+        />
+      </svg>
+    );
+  }
+  return (
+    <svg width={9} height={9} viewBox="0 0 12 12" fill="none" aria-hidden="true">
+      <circle cx="6" cy="6" r="4" stroke="currentColor" strokeWidth={1.5} />
+    </svg>
+  );
+}
+
+function TaskStatusGlyph({ status }: { status: DispatchTaskStatus }): React.ReactElement {
+  if (status === 'completed') {
+    return (
+      <span className="ad-board-status is-completed" aria-hidden="true">
+        <svg width={9.5} height={9.5} viewBox="0 0 12 12" fill="none">
+          <path
+            d="M2.3 6.2 4.8 8.7 9.7 3.4"
+            stroke="currentColor"
+            strokeWidth={2}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      </span>
+    );
+  }
+  if (status === 'running') {
+    return (
+      <span className="ad-board-status is-running is-live" aria-hidden="true">
+        <span className="ad-board-status-core" />
+      </span>
+    );
+  }
+  if (status === 'failed') {
+    return (
+      <span className="ad-board-status is-failed" aria-hidden="true">
+        <svg width={9} height={9} viewBox="0 0 12 12" fill="none">
+          <path d="M3 3 9 9M9 3 3 9" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" />
+        </svg>
+      </span>
+    );
+  }
+  if (status === 'stopped') {
+    return <span className="ad-board-status is-stopped" aria-hidden="true">—</span>;
+  }
+  return <span className="ad-board-status is-pending" aria-hidden="true" />;
 }
 
 function ExternalIcon(): React.ReactElement {
@@ -750,7 +991,7 @@ function ExternalIcon(): React.ReactElement {
 
 function StopIcon(): React.ReactElement {
   return (
-    <svg width={10} height={10} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+    <svg width={9.5} height={9.5} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
       <rect x="5" y="5" width="14" height="14" rx="2.5" />
     </svg>
   );
@@ -891,9 +1132,9 @@ export function AgentDispatchLiveBanner({
   const [activeWorkers, setActiveWorkers] = useState<DispatchWorkerLiveProgress[]>([]);
   const [recentWorkers, setRecentWorkers] = useState<DispatchWorkerLiveProgress[]>([]);
   const [deadLetters, setDeadLetters] = useState<DispatchDeadLetterSummary[]>([]);
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(true);
   const [dismissed, setDismissed] = useState(false);
-  const [activeTab, setActiveTab] = useState<'workers' | 'board'>('workers');
+  const [activeTab, setActiveTab] = useState<'workers' | 'board' | 'notes'>('workers');
   const [stoppingKeys, setStoppingKeys] = useState<Record<string, boolean>>({});
   const [interactingKeys, setInteractingKeys] = useState<Record<string, boolean>>({});
   const [steeringKeys, setSteeringKeys] = useState<Record<string, boolean>>({});
@@ -956,6 +1197,7 @@ export function AgentDispatchLiveBanner({
       setActiveWorkers([]);
       setRecentWorkers([]);
       setDeadLetters([]);
+      setBoardData(null);
       return;
     }
 
@@ -976,25 +1218,40 @@ export function AgentDispatchLiveBanner({
     return () => clearInterval(id);
   }, [activeWorkers.length]);
 
-  const loadBoard = useCallback(async () => {
-    if (!cleanKey) return;
-    setBoardLoading(true);
-    setBoardError(null);
-    try {
-      const res = await agentDispatchApi.getMissionBoard(cleanKey);
-      if (mountedRef.current) setBoardData(res);
-    } catch (err) {
-      if (mountedRef.current) {
-        setBoardError(err instanceof Error ? err.message : String(err));
+  const loadBoard = useCallback(
+    async (silent = false) => {
+      if (!cleanKey) return;
+      if (!silent) {
+        setBoardLoading(true);
+        setBoardError(null);
       }
-    } finally {
-      if (mountedRef.current) setBoardLoading(false);
-    }
-  }, [cleanKey]);
+      try {
+        const res = await agentDispatchApi.getMissionBoard(cleanKey);
+        if (mountedRef.current) {
+          setBoardData(res);
+          setBoardError(null);
+        }
+      } catch (err) {
+        if (mountedRef.current && !silent) {
+          setBoardError(err instanceof Error ? err.message : String(err));
+        }
+      } finally {
+        if (mountedRef.current && !silent) setBoardLoading(false);
+      }
+    },
+    [cleanKey],
+  );
 
+  // Proactively sync mission board while workers exist so Overview briefs, progress bar & tab counts stay live.
   useEffect(() => {
-    if (expanded && activeTab === 'board' && cleanKey) {
-      void loadBoard();
+    if (!cleanKey) return;
+    const hasWorkers = activeWorkers.length > 0 || recentWorkers.length > 0;
+    if (expanded && (activeTab === 'board' || activeTab === 'notes')) {
+      void loadBoard(false);
+      return;
+    }
+    if (hasWorkers) {
+      void loadBoard(true);
     }
   }, [expanded, activeTab, cleanKey, loadBoard, activeWorkers.length, recentWorkers.length]);
 
@@ -1056,7 +1313,6 @@ export function AgentDispatchLiveBanner({
             [worker.workerSessionKey]: { ok: false, text: res.error || 'Interaction failed' },
           }));
         } else {
-          // Refresh immediately after approval/rejection
           void agentDispatchApi.getProgress(cleanKey).then(applyProgress).catch(() => {});
         }
       } catch (err) {
@@ -1176,10 +1432,10 @@ export function AgentDispatchLiveBanner({
       ),
     [activeWorkers],
   );
-  const boardTasks = useMemo(
-    () => orderMissionTasks(boardData?.tasks ?? []),
-    [boardData],
-  );
+
+  const boardTasks = useMemo(() => orderMissionTasks(boardData?.tasks ?? []), [boardData]);
+  const boardNotes = useMemo(() => (Array.isArray(boardData?.notes) ? boardData.notes : []), [boardData]);
+
   const boardProgress = useMemo(() => {
     const progress = getMissionChecklistProgress(boardTasks);
     const liveContext: MissionRoundContext = {
@@ -1190,7 +1446,18 @@ export function AgentDispatchLiveBanner({
       ...progress,
       round: getMissionRound(liveContext),
     };
-  }, [activeWorkers, recentWorkers, ...boardTasks.map((task) => task.status)]);
+  }, [activeWorkers, recentWorkers, boardTasks]);
+
+  const taskByWorkerKey = useMemo(() => {
+    const map = new Map<string, DispatchTaskNode>();
+    for (const task of boardTasks) {
+      const matched = resolveMissionTaskWorker(task, allWorkers);
+      if (matched && !map.has(matched.workerSessionKey)) {
+        map.set(matched.workerSessionKey, task);
+      }
+    }
+    return map;
+  }, [boardTasks, allWorkers]);
 
   if (!cleanKey) return null;
   if (allWorkers.length === 0 && deadLetters.length === 0) return null;
@@ -1198,32 +1465,106 @@ export function AgentDispatchLiveBanner({
 
   const runningCount = activeWorkers.length;
   const failedCount = allWorkers.filter((w) => w.status === 'error' || w.lastStatus === 'error').length;
+  const completedWorkersCount = allWorkers.filter(
+    (w) =>
+      w.status !== 'running' &&
+      w.status !== 'stopping' &&
+      w.status !== 'error' &&
+      w.lastStatus !== 'error' &&
+      (w.lastStatus === 'completed' || Boolean(w.lastCompletedAt)),
+  ).length;
   const hasWarningAlert =
     approvalWorkers.length > 0 ||
     deadLetters.length > 0 ||
     activeWorkers.some(
       (w) => w.alert === 'stalled' || w.alert === 'blocked_interaction' || w.alert === 'error_loop',
     );
-  const totalChangedFiles = allWorkers.reduce((acc, w) => acc + w.changedFilesCount, 0);
-  const dockSummaryText = formatDockSummary(
-    allWorkers.length,
-    runningCount,
-    approvalWorkers.length,
-    failedCount,
-    copy,
+  const totalChangedFiles = allWorkers.reduce((acc, w) => acc + (w.changedFilesCount || 0), 0);
+
+  // Unified progress numbers (prefer mission board tasks when available, otherwise derive from workers)
+  const useBoardCounts = boardProgress.total > 0;
+  const progTotal = useBoardCounts ? boardProgress.total : allWorkers.length;
+  const progDone = useBoardCounts ? boardProgress.completed : completedWorkersCount;
+  const progActive = useBoardCounts ? Math.max(boardProgress.active, runningCount) : runningCount;
+  const progPercent = progTotal > 0 ? Math.min(100, Math.max(0, Math.round((progDone / progTotal) * 100))) : 0;
+  const progActivePercent =
+    progTotal > 0 && progActive > 0
+      ? Math.min(Math.max(0, 100 - progPercent), Math.max(12, Math.round((progActive / progTotal) * 65)))
+      : 0;
+
+  // Mission elapsed time (longest live worker or total settled elapsed)
+  const missionElapsedMs = allWorkers.reduce((maxMs, w) => {
+    const isRun = w.status === 'running' || w.status === 'stopping';
+    const ms = isRun && w.startedAt > 0 ? Math.max(w.elapsedMs, nowTick - w.startedAt) : w.elapsedMs;
+    return Math.max(maxMs, ms || 0);
+  }, 0);
+
+  const primaryWorker = activeWorkers[0] ?? allWorkers[0] ?? null;
+  const primaryAction = primaryWorker ? extractWorkerLiveAction(primaryWorker, copy) : null;
+  const collapsedTicker = primaryWorker && primaryAction
+    ? `${primaryWorker.targetAlias}: ${primaryAction.verb ? `${primaryAction.verb} ` : ''}${primaryAction.text}`
+    : '';
+
+  const renderProgressStrip = (showRound: boolean) => (
+    <div className="ad-board-progress" data-dispatch-board-progress="">
+      <div
+        className="ad-board-bar"
+        role="progressbar"
+        aria-valuemin={0}
+        aria-valuemax={progTotal}
+        aria-valuenow={progDone}
+        aria-label={copy.boardCompleted(progDone, progTotal)}
+      >
+        {progPercent > 0 && (
+          <span className="ad-board-bar-fill" style={{ width: `${progPercent}%` }} />
+        )}
+        {progActivePercent > 0 && (
+          <span
+            className="ad-board-bar-active"
+            style={{
+              left: `${progPercent > 0 ? Math.min(98, progPercent + 0.5) : 0}%`,
+              width: `${progActivePercent}%`,
+            }}
+          />
+        )}
+      </div>
+      <div className="ad-board-progress-stats">
+        <span className="ad-board-completed" data-dispatch-board-completed={progDone}>
+          <span className="ad-board-frac">
+            {progDone}/{progTotal}
+          </span>
+          <span className="ad-board-done-lbl">{copy.progressDone}</span>
+        </span>
+        {progActive > 0 ? (
+          <>
+            {showRound && <span className="ad-live-sep" aria-hidden="true">·</span>}
+            <span className="ad-board-active">{copy.dockRunningLong(progActive)}</span>
+          </>
+        ) : failedCount > 0 ? (
+          <span className="ad-board-failed">{copy.dockFailed(failedCount)}</span>
+        ) : null}
+        {showRound && (
+          <>
+            <span className="ad-live-sep" aria-hidden="true">·</span>
+            <span className="ad-board-round" data-dispatch-board-round={boardProgress.round}>
+              {copy.boardRound(boardProgress.round)}
+            </span>
+          </>
+        )}
+      </div>
+    </div>
   );
-  const primaryStep = allWorkers[0] ? describeWorkerStep(allWorkers[0], copy.phaseWorking) : '';
 
   return (
     <div
-      className={`ad-live-dock ad-live-drawer${hasWarningAlert ? ' has-warn' : ''}${expanded ? ' is-open' : ''}${runningCount === 0 ? ' is-settled' : ''}`}
+      className={`ad-live-dock ad-live-drawer${hasWarningAlert ? ' has-warn' : ''}${expanded ? ' is-open' : ' is-collapsed'}${runningCount === 0 ? ' is-settled' : ''}`}
       data-kitsune-dispatch-live=""
       data-running-count={runningCount}
       data-pending-approval-count={approvalWorkers.length}
       role="status"
       aria-live="polite"
     >
-      {/* Compact 1-line Mission Bar */}
+      {/* Unified Header Bar (Expanded 44px / Collapsed 42px single-line bar) */}
       <div className="ad-live-hd">
         <button
           type="button"
@@ -1232,24 +1573,82 @@ export function AgentDispatchLiveBanner({
           aria-label={expanded ? copy.collapse : copy.expand}
           onClick={() => setExpanded((v) => !v)}
         >
-          <span
-            className={`ad-live-dot${hasWarningAlert ? ' is-warn' : runningCount === 0 ? (failedCount > 0 ? ' is-err' : ' is-done') : ''}`}
-            aria-hidden="true"
-          />
-          <span className="ad-live-ico" aria-hidden="true">
-            <DispatchRouteIcon size={12} />
+          <span className={`ad-live-ico${hasWarningAlert ? ' is-warn' : ''}`} aria-hidden="true">
+            <SwarmGridIcon />
           </span>
-          <span className="ad-live-title">{dockSummaryText}</span>
-          {!expanded && primaryStep && (
-            <span className="ad-live-summary" title={primaryStep}>
-              {primaryStep}
-            </span>
+          <span className="ad-live-title">{copy.dockTitle}</span>
+
+          {!expanded && (
+            <>
+              <span className="ad-live-mini-track" aria-hidden="true">
+                {progPercent > 0 && (
+                  <span className="ad-live-mini-fill" style={{ width: `${progPercent}%` }} />
+                )}
+                {progActivePercent > 0 && (
+                  <span
+                    className="ad-live-mini-active"
+                    style={{
+                      left: `${progPercent}%`,
+                      width: `${progActivePercent}%`,
+                    }}
+                  />
+                )}
+              </span>
+              <span className="ad-live-collapsed-stat">
+                <b>
+                  {progDone}/{progTotal}
+                </b>{' '}
+                {copy.progressDone}
+              </span>
+              {runningCount > 0 ? (
+                <span className="ad-live-collapsed-run">{copy.dockRunningLong(runningCount)}</span>
+              ) : failedCount > 0 ? (
+                <span className="ad-live-collapsed-err">{copy.dockFailed(failedCount)}</span>
+              ) : (
+                <span className="ad-live-collapsed-ok">{copy.dockAllDone}</span>
+              )}
+              {collapsedTicker && (
+                <>
+                  <span className="ad-live-sep" aria-hidden="true">·</span>
+                  <span className="ad-live-summary" title={collapsedTicker}>
+                    {collapsedTicker}
+                  </span>
+                </>
+              )}
+            </>
           )}
+
           <span className="ad-live-meta">
-            {totalChangedFiles > 0 && (
-              <span className="ad-live-chip">{copy.filesCount(totalChangedFiles)}</span>
-            )}
-            <ChevronIcon expanded={expanded} />
+            <span className="ad-live-hd-metrics">
+              {expanded && (
+                <>
+                  <span>
+                    {runningCount > 0
+                      ? copy.dockRunningLong(runningCount)
+                      : failedCount > 0
+                        ? copy.dockFailed(failedCount)
+                        : copy.dockAllDone}
+                  </span>
+                  <span className="ad-live-sep" aria-hidden="true">·</span>
+                </>
+              )}
+              <span>{copy.boardRound(boardProgress.round)}</span>
+              {missionElapsedMs > 0 && (
+                <>
+                  <span className="ad-live-sep" aria-hidden="true">·</span>
+                  <span className="ad-live-hd-mono">{formatElapsed(missionElapsedMs)}</span>
+                </>
+              )}
+              {totalChangedFiles > 0 && expanded && (
+                <>
+                  <span className="ad-live-sep" aria-hidden="true">·</span>
+                  <span className="ad-live-hd-mono">{copy.filesCount(totalChangedFiles)}</span>
+                </>
+              )}
+            </span>
+            <span className="ad-live-hd-chev">
+              <ChevronIcon expanded={!expanded} direction="down" />
+            </span>
           </span>
         </button>
 
@@ -1337,10 +1736,10 @@ export function AgentDispatchLiveBanner({
         </div>
       )}
 
-      {/* Expandable Task Drawer Body */}
+      {/* Expandable Swarm Drawer Body */}
       {expanded && (
         <div className="ad-live-drawer-body" data-dispatch-live-drawer-body="">
-          {/* Sub-tabs: Workers / Mission Board */}
+          {/* Sleek Underline Tab Bar: 概览 | 任务清单 N | 笔记 N */}
           <div className="ad-live-tabs" role="tablist">
             <button
               type="button"
@@ -1349,7 +1748,7 @@ export function AgentDispatchLiveBanner({
               className={`ad-live-tab${activeTab === 'workers' ? ' is-active' : ''}`}
               onClick={() => setActiveTab('workers')}
             >
-              {copy.tabWorkers} ({allWorkers.length})
+              <span>{copy.tabOverview}</span>
             </button>
             <button
               type="button"
@@ -1359,240 +1758,321 @@ export function AgentDispatchLiveBanner({
               className={`ad-live-tab${activeTab === 'board' ? ' is-active' : ''}`}
               onClick={() => setActiveTab('board')}
             >
-              {copy.tabBoard}
-              {boardData && boardData.tasks.length > 0 ? ` (${boardData.tasks.length})` : ''}
+              <span>{copy.tabChecklist}</span>
+              {boardTasks.length > 0 && <span className="ad-live-tab-num">{boardTasks.length}</span>}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'notes'}
+              data-dispatch-tab-notes=""
+              className={`ad-live-tab${activeTab === 'notes' ? ' is-active' : ''}`}
+              onClick={() => setActiveTab('notes')}
+            >
+              <span>{copy.tabNotes}</span>
+              {boardNotes.length > 0 && <span className="ad-live-tab-num">{boardNotes.length}</span>}
             </button>
           </div>
 
           {activeTab === 'workers' ? (
-            <div className="ad-live-list">
-              {allWorkers.length === 0 && <div className="ad-board-empty">{copy.dockAllDone}</div>}
-              {allWorkers.map((w) => {
-                const isRunning = w.status === 'running' || w.status === 'stopping';
-                const isStopping = Boolean(stoppingKeys[w.workerSessionKey]) || w.status === 'stopping';
-                const isSteering = Boolean(steeringKeys[w.workerSessionKey]);
-                const modelLabel = formatDispatchModelLabel(w.workerModel);
-                const liveElapsed =
-                  isRunning && w.startedAt > 0 ? Math.max(w.elapsedMs, nowTick - w.startedAt) : w.elapsedMs;
-                const stepText = describeWorkerStep(w, copy.phaseWorking);
-                const isWarn =
-                  w.alert === 'stalled' || w.alert === 'blocked_interaction' || w.alert === 'error_loop';
-                const statusBadge = resolveWorkerDisplayStatus(w, copy);
-                const feedback = workerFeedback[w.workerSessionKey];
-                const isDiffOpen = openDiffKey === w.workerSessionKey;
-                const isSteerOpen = Boolean(steerOpenKeys[w.workerSessionKey]);
-                const isDetailsOpen = Boolean(detailsOpenKeys[w.workerSessionKey]);
-                const round = getMissionRound(
-                  { activeWorkers, recentWorkers },
-                  w,
-                );
-                const activity = formatActivitySummary(w, copy, nowTick);
+            <div className="ad-live-scroll-area">
+              {progTotal > 0 && renderProgressStrip(false)}
+              <div className="ad-live-list">
+                {allWorkers.length === 0 && <div className="ad-board-empty">{copy.dockAllDone}</div>}
+                {allWorkers.map((w) => {
+                  const isRunning = w.status === 'running' || w.status === 'stopping';
+                  const isStopping = Boolean(stoppingKeys[w.workerSessionKey]) || w.status === 'stopping';
+                  const isSteering = Boolean(steeringKeys[w.workerSessionKey]);
+                  const modelLabel = formatDispatchModelLabel(w.workerModel);
+                  const liveElapsed =
+                    isRunning && w.startedAt > 0 ? Math.max(w.elapsedMs, nowTick - w.startedAt) : w.elapsedMs;
+                  const stepText = describeWorkerStep(w, copy.phaseWorking);
+                  const isWarn =
+                    w.alert === 'stalled' || w.alert === 'blocked_interaction' || w.alert === 'error_loop';
+                  const statusBadge = resolveWorkerDisplayStatus(w, copy);
+                  const feedback = workerFeedback[w.workerSessionKey];
+                  const isDiffOpen = openDiffKey === w.workerSessionKey;
+                  const isSteerOpen = Boolean(steerOpenKeys[w.workerSessionKey]);
+                  const isDetailsOpen = Boolean(detailsOpenKeys[w.workerSessionKey]);
+                  const round = getMissionRound({ activeWorkers, recentWorkers }, w);
+                  const matchedTask = taskByWorkerKey.get(w.workerSessionKey) ?? null;
+                  const liveAction = extractWorkerLiveAction(w, copy);
+                  const taskBrief =
+                    (matchedTask ? summarizeTaskTitle(matchedTask.task, 58) : '') ||
+                    (w.lastSummary && cleanSingleLine(w.lastSummary, 58) !== liveAction.text
+                      ? summarizeTaskTitle(w.lastSummary, 58)
+                      : '') ||
+                    modelLabel ||
+                    '';
+                  const recentTools = Array.isArray(w.recentTools) ? w.recentTools : [];
+                  const outputLines = Array.isArray(w.recentOutputLines) ? w.recentOutputLines : [];
+                  const avatarTone = resolveAgentAvatarTone(w.workerAgent);
+                  const avatarDotClass =
+                    statusBadge.tone === 'running'
+                      ? 'is-running'
+                      : statusBadge.tone === 'warn' || statusBadge.tone === 'stopping'
+                        ? 'is-warn'
+                        : statusBadge.tone === 'err'
+                          ? 'is-err'
+                          : statusBadge.tone === 'ok'
+                            ? 'is-done'
+                            : 'is-muted';
 
-                return (
-                  <div
-                    key={w.workerSessionKey}
-                    className={`ad-live-row${isWarn ? ' is-warn' : ''}${!isRunning ? ' is-settled' : ''}`}
-                    data-dispatch-live-worker={w.workerSessionKey}
-                  >
-                    <div className="ad-live-row-header">
-                      <div className="ad-live-row-main">
-                        <div className="ad-live-row-top">
-                          <span className="ad-live-brand" aria-hidden="true">
-                            {BrandIcon ? (
-                              <BrandIcon brand={w.workerAgent} size={13} />
-                            ) : (
-                              <span className="ad-live-monogram">{getAgentMonogram(w.workerAgent)}</span>
-                            )}
-                          </span>
-                          <span className="ad-live-alias" title={w.targetAlias}>
-                            {w.targetAlias}
-                          </span>
-                          <span className={`ad-live-status is-${statusBadge.tone}`}>{statusBadge.label}</span>
-                          <span className="ad-live-round" data-dispatch-round={round}>
-                            {copy.boardRound(round)}
-                          </span>
-                        </div>
-
-                        <div className="ad-live-row-step" title={activity}>
-                          <span className="ad-live-step-txt">{activity}</span>
-                        </div>
-                      </div>
-
-                      <div className="ad-live-row-meta">
-                        <span className="ad-live-dur">{formatElapsed(liveElapsed)}</span>
-                        {w.toolCallCount > 0 && <span className="ad-live-count">{copy.toolsCount(w.toolCallCount)}</span>}
-                        {w.changedFilesCount > 0 && (
-                          <button
-                            type="button"
-                            className={`ad-live-files-btn${isDiffOpen ? ' is-active' : ''}`}
-                            data-dispatch-live-diff={w.workerSessionKey}
-                            onClick={() => void handleToggleDiff(w.workerSessionKey)}
-                          >
-                            {copy.filesCount(w.changedFilesCount)}
-                          </button>
-                        )}
-                      </div>
-                      <div className="ad-live-row-acts">
-                        {isRunning && (
-                          <button
-                            type="button"
-                            className={`ad-live-btn is-compact${isSteerOpen ? ' is-active' : ''}`}
-                            aria-expanded={isSteerOpen}
-                            data-dispatch-steer-toggle={w.workerSessionKey}
-                            onClick={() => setSteerOpenKeys((prev) => ({ ...prev, [w.workerSessionKey]: !isSteerOpen }))}
-                          >
-                            {copy.steerToggle}
-                          </button>
-                        )}
+                  return (
+                    <div
+                      key={w.workerSessionKey}
+                      className={`ad-live-row${isWarn ? ' is-warn' : ''}${!isRunning ? ' is-settled' : ''}${isDetailsOpen ? ' is-expanded' : ''}`}
+                      data-dispatch-live-worker={w.workerSessionKey}
+                    >
+                      <div className="ad-live-row-header">
                         <button
                           type="button"
-                          className={`ad-live-btn is-compact${isDetailsOpen ? ' is-active' : ''}`}
+                          className="ad-live-row-trigger"
                           aria-expanded={isDetailsOpen}
                           data-dispatch-details-toggle={w.workerSessionKey}
                           onClick={() =>
                             setDetailsOpenKeys((prev) => ({ ...prev, [w.workerSessionKey]: !isDetailsOpen }))
                           }
                         >
-                          {isDetailsOpen ? copy.detailsHide : copy.detailsShow}
-                        </button>
-                        {onOpenSession && (
-                          <button
-                            type="button"
-                            className="ad-live-btn is-compact"
-                            data-dispatch-live-open={w.workerSessionKey}
-                            title={copy.openSubSession}
-                            onClick={(ev) => {
-                              ev.stopPropagation();
-                              onOpenSession(w.workerSessionKey);
-                            }}
-                          >
-                            <ExternalIcon />
-                            <span>{copy.openTaskSession}</span>
-                          </button>
-                        )}
-                        {isRunning && (
-                          <button
-                            type="button"
-                            className="ad-live-btn is-danger is-compact"
-                            data-dispatch-live-stop={w.workerSessionKey}
-                            disabled={isStopping}
-                            title={copy.stopWorker}
-                            onClick={(ev) => {
-                              ev.stopPropagation();
-                              void handleStopWorker(w);
-                            }}
-                          >
-                            <StopIcon />
-                            <span>{isStopping ? copy.stopping : copy.stopWorker}</span>
-                          </button>
-                        )}
-                      </div>
-                    </div>
+                          <span className={`ad-live-avatar is-agent-${avatarTone}`} aria-hidden="true">
+                            {BrandIcon ? (
+                              <BrandIcon brand={w.workerAgent} size={15} />
+                            ) : (
+                              <span className="ad-live-monogram">{getAgentMonogram(w.workerAgent)}</span>
+                            )}
+                            <span className={`ad-live-avatar-dot ${avatarDotClass}`} />
+                          </span>
 
-                    {isDetailsOpen && (
-                      <div className="ad-worker-details" data-dispatch-worker-details={w.workerSessionKey}>
-                        {modelLabel && (
-                          <div className="ad-worker-detail-note" title={modelLabel}>
-                            {modelLabel}
-                          </div>
-                        )}
-                        {w.verifyResult && (
-                          <span
-                            className={`ad-live-verify is-${w.verifyResult.status}`}
-                            title={w.verifyResult.command ?? copy.verifyLabels[w.verifyResult.status]}
-                            data-dispatch-verify={w.verifyResult.status}
-                          >
-                            {copy.verifyLabels[w.verifyResult.status]}
-                          </span>
-                        )}
-                        {w.alert && (
-                          <span
-                            className={`ad-live-alert${isWarn ? ' is-warn' : ' is-info'}`}
-                            title={w.alertDetail ?? copy.alerts[w.alert]}
-                            data-dispatch-live-alert={w.alert}
-                          >
-                            {copy.alerts[w.alert]}
-                          </span>
-                        )}
-                        {w.recentTools.length > 0 && (
-                          <div className="ad-live-tools">
-                            {w.recentTools.slice(-5).map((tool, idx) => (
-                              <span
-                                key={`${tool.name}-${idx}`}
-                                className={`ad-live-tool-pill is-${tool.status}`}
-                                title={tool.summary ? `${tool.name}: ${tool.summary}` : tool.name}
-                              >
-                                {formatShortToolName(tool.name)}
+                          <span className="ad-live-row-main">
+                            <span className="ad-live-row-top">
+                              <span className="ad-live-alias" title={w.targetAlias}>
+                                {w.targetAlias}
                               </span>
-                            ))}
-                          </div>
-                        )}
-                        {w.recentOutputLines && w.recentOutputLines.length > 0 ? (
-                          <LiveOutputTail lines={w.recentOutputLines} />
-                        ) : (
-                          <div className="ad-worker-detail-note" title={stepText}>
-                            {stepText}
-                          </div>
-                        )}
-                      </div>
-                    )}
+                              {taskBrief && (
+                                <>
+                                  <span className="ad-live-sep" aria-hidden="true">·</span>
+                                  <span className="ad-live-brief" title={taskBrief}>
+                                    {taskBrief}
+                                  </span>
+                                </>
+                              )}
+                            </span>
 
-                    {/* Inline Diff Preview Panel */}
-                    {isDiffOpen && (
-                      <DiffPreviewPanel
-                        diff={diffByKey[w.workerSessionKey] ?? null}
-                        loading={diffLoadingKey === w.workerSessionKey}
-                        error={diffError}
-                        copy={copy}
-                        onClose={() => setOpenDiffKey(null)}
-                      />
-                    )}
-
-                    {isRunning && isSteerOpen && (
-                      <form
-                        className="ad-steer-row"
-                        onSubmit={(ev) => {
-                          ev.preventDefault();
-                          void handleSteer(w);
-                        }}
-                      >
-                        <input
-                          type="text"
-                          className="ad-steer-input"
-                          data-dispatch-steer-input={w.workerSessionKey}
-                          placeholder={copy.steerPlaceholder}
-                          value={steerInputs[w.workerSessionKey] ?? ''}
-                          disabled={isSteering}
-                          onChange={(ev) =>
-                            setSteerInputs((prev) => ({ ...prev, [w.workerSessionKey]: ev.target.value }))
-                          }
-                        />
-                        <button
-                          type="submit"
-                          className="ad-live-btn"
-                          data-dispatch-steer-send={w.workerSessionKey}
-                          disabled={isSteering || !(steerInputs[w.workerSessionKey] ?? '').trim()}
-                        >
-                          {copy.steerSend}
+                            <span className="ad-live-row-step" title={liveAction.fullTitle}>
+                              <span
+                                className={`ad-live-cmd-pfx${liveAction.isDone ? ' is-done' : ''}`}
+                                aria-hidden="true"
+                              >
+                                {liveAction.prefix}
+                              </span>
+                              {liveAction.verb && <span className="ad-live-cmd-verb">{liveAction.verb}</span>}
+                              <span className="ad-live-step-txt">{liveAction.text}</span>
+                            </span>
+                          </span>
                         </button>
-                      </form>
-                    )}
 
-                    {/* Visible Feedback / Error Row */}
-                    {feedback && (
-                      <div
-                        className={feedback.ok ? 'ad-live-inline-ok' : 'ad-live-inline-err'}
-                        role={feedback.ok ? 'status' : 'alert'}
-                      >
-                        {feedback.text}
+                        <div className="ad-live-row-meta">
+                          {w.changedFilesCount > 0 && (
+                            <>
+                              <button
+                                type="button"
+                                className={`ad-live-files-btn${isDiffOpen ? ' is-active' : ''}`}
+                                data-dispatch-live-diff={w.workerSessionKey}
+                                title={copy.diffTitle}
+                                onClick={() => void handleToggleDiff(w.workerSessionKey)}
+                              >
+                                {copy.filesCount(w.changedFilesCount)}
+                              </button>
+                              <span className="ad-live-sep" aria-hidden="true">·</span>
+                            </>
+                          )}
+                          <span className="ad-live-dur">{formatElapsed(liveElapsed)}</span>
+                          <span className={`ad-live-status is-${statusBadge.tone}`}>
+                            <StatusPillGlyph tone={statusBadge.tone} />
+                            <span>{statusBadge.label}</span>
+                          </span>
+                          <button
+                            type="button"
+                            className="ad-live-row-chev"
+                            aria-expanded={isDetailsOpen}
+                            aria-label={isDetailsOpen ? copy.detailsHide : copy.detailsShow}
+                            onClick={() =>
+                              setDetailsOpenKeys((prev) => ({ ...prev, [w.workerSessionKey]: !isDetailsOpen }))
+                            }
+                          >
+                            <ChevronIcon expanded={isDetailsOpen} />
+                          </button>
+                        </div>
                       </div>
-                    )}
-                  </div>
-                );
-              })}
+
+                      {/* Expandable inline action & detail sub-panel */}
+                      {isDetailsOpen && (
+                        <div className="ad-worker-details" data-dispatch-worker-details={w.workerSessionKey}>
+                          <div className="ad-worker-detail-bar">
+                            <div className="ad-live-row-acts">
+                              {isRunning && (
+                                <button
+                                  type="button"
+                                  className={`ad-live-btn is-compact${isSteerOpen ? ' is-active' : ''}`}
+                                  aria-expanded={isSteerOpen}
+                                  data-dispatch-steer-toggle={w.workerSessionKey}
+                                  onClick={() =>
+                                    setSteerOpenKeys((prev) => ({ ...prev, [w.workerSessionKey]: !isSteerOpen }))
+                                  }
+                                >
+                                  {copy.steerToggle}
+                                </button>
+                              )}
+                              {w.changedFilesCount > 0 && (
+                                <button
+                                  type="button"
+                                  className={`ad-live-btn is-compact${isDiffOpen ? ' is-active' : ''}`}
+                                  onClick={() => void handleToggleDiff(w.workerSessionKey)}
+                                >
+                                  {copy.diffTitle}
+                                </button>
+                              )}
+                              {onOpenSession && (
+                                <button
+                                  type="button"
+                                  className="ad-live-btn is-compact"
+                                  data-dispatch-live-open={w.workerSessionKey}
+                                  title={copy.openSubSession}
+                                  onClick={() => onOpenSession(w.workerSessionKey)}
+                                >
+                                  <ExternalIcon />
+                                  <span>{copy.openSubSession}</span>
+                                </button>
+                              )}
+                              {isRunning && (
+                                <button
+                                  type="button"
+                                  className="ad-live-btn is-danger is-compact"
+                                  data-dispatch-live-stop={w.workerSessionKey}
+                                  disabled={isStopping}
+                                  title={copy.stopWorker}
+                                  onClick={() => void handleStopWorker(w)}
+                                >
+                                  <StopIcon />
+                                  <span>{isStopping ? copy.stopping : copy.stopWorker}</span>
+                                </button>
+                              )}
+                            </div>
+
+                            <div className="ad-worker-detail-badges">
+                              <span className="ad-live-round" data-dispatch-round={round}>
+                                {copy.boardRound(round)}
+                              </span>
+                              {w.toolCallCount > 0 && (
+                                <span className="ad-live-count">{copy.toolsCount(w.toolCallCount)}</span>
+                              )}
+                              {modelLabel && (
+                                <span className="ad-worker-detail-model" title={modelLabel}>
+                                  {modelLabel}
+                                </span>
+                              )}
+                              {w.verifyResult && (
+                                <span
+                                  className={`ad-live-verify is-${w.verifyResult.status}`}
+                                  title={w.verifyResult.command ?? copy.verifyLabels[w.verifyResult.status]}
+                                  data-dispatch-verify={w.verifyResult.status}
+                                >
+                                  {copy.verifyLabels[w.verifyResult.status]}
+                                </span>
+                              )}
+                              {w.alert && (
+                                <span
+                                  className={`ad-live-alert${isWarn ? ' is-warn' : ' is-info'}`}
+                                  title={w.alertDetail ?? copy.alerts[w.alert]}
+                                  data-dispatch-live-alert={w.alert}
+                                >
+                                  {copy.alerts[w.alert]}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          {isRunning && isSteerOpen && (
+                            <form
+                              className="ad-steer-row"
+                              onSubmit={(ev) => {
+                                ev.preventDefault();
+                                void handleSteer(w);
+                              }}
+                            >
+                              <input
+                                type="text"
+                                className="ad-steer-input"
+                                data-dispatch-steer-input={w.workerSessionKey}
+                                placeholder={copy.steerPlaceholder}
+                                value={steerInputs[w.workerSessionKey] ?? ''}
+                                disabled={isSteering}
+                                onChange={(ev) =>
+                                  setSteerInputs((prev) => ({ ...prev, [w.workerSessionKey]: ev.target.value }))
+                                }
+                              />
+                              <button
+                                type="submit"
+                                className="ad-live-btn"
+                                data-dispatch-steer-send={w.workerSessionKey}
+                                disabled={isSteering || !(steerInputs[w.workerSessionKey] ?? '').trim()}
+                              >
+                                {copy.steerSend}
+                              </button>
+                            </form>
+                          )}
+
+                          {recentTools.length > 0 && (
+                            <div className="ad-live-tools">
+                              {recentTools.slice(-6).map((tool, idx) => (
+                                <span
+                                  key={`${tool.name}-${idx}`}
+                                  className={`ad-live-tool-pill is-${tool.status}`}
+                                  title={tool.summary ? `${tool.name}: ${tool.summary}` : tool.name}
+                                >
+                                  {formatShortToolName(tool.name)}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+
+                          {outputLines.length > 0 ? (
+                            <LiveOutputTail lines={outputLines} />
+                          ) : (
+                            <div className="ad-worker-detail-note" title={stepText}>
+                              {stepText}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Inline Diff Preview Panel */}
+                      {isDiffOpen && (
+                        <DiffPreviewPanel
+                          diff={diffByKey[w.workerSessionKey] ?? null}
+                          loading={diffLoadingKey === w.workerSessionKey}
+                          error={diffError}
+                          copy={copy}
+                          onClose={() => setOpenDiffKey(null)}
+                        />
+                      )}
+
+                      {/* Visible Feedback / Error Row */}
+                      {feedback && (
+                        <div
+                          className={feedback.ok ? 'ad-live-inline-ok' : 'ad-live-inline-err'}
+                          role={feedback.ok ? 'status' : 'alert'}
+                        >
+                          {feedback.text}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
             </div>
-          ) : (
-            /* Mission Board / Blackboard Sub-tab */
+          ) : activeTab === 'board' ? (
+            /* Tab 2: Task Checklist (Swarm aesthetic) */
             <div className="ad-board-list" data-dispatch-board-panel="">
               {boardLoading && !boardData ? (
                 <div className="ad-board-empty">{copy.boardLoading}</div>
@@ -1600,137 +2080,169 @@ export function AgentDispatchLiveBanner({
                 <div className="ad-live-inline-err" role="alert">
                   {boardError}
                 </div>
-              ) : !boardData || (boardData.tasks.length === 0 && boardData.notes.length === 0) ? (
+              ) : boardTasks.length === 0 ? (
                 <div className="ad-board-empty">{copy.boardEmpty}</div>
               ) : (
                 <>
-                  {boardData.tasks.length > 0 && (
-                    <div className="ad-board-sec">
-                      <div className="ad-board-progress" data-dispatch-board-progress="">
-                        <div className="ad-board-progress-top">
-                          <span className="ad-board-completed" data-dispatch-board-completed={boardProgress.completed}>
-                            {copy.boardCompleted(boardProgress.completed, boardProgress.total)}
-                          </span>
-                          <span className="ad-board-active">{copy.boardActive(boardProgress.active)}</span>
-                          <span className="ad-board-round" data-dispatch-board-round={boardProgress.round}>
-                            {copy.boardRound(boardProgress.round)}
-                          </span>
-                          <span className="ad-board-count">{boardProgress.completed}/{boardProgress.total}</span>
-                        </div>
-                        <div
-                          className="ad-board-bar"
-                          role="progressbar"
-                          aria-valuemin={0}
-                          aria-valuemax={boardProgress.total}
-                          aria-valuenow={boardProgress.completed}
-                          aria-label={copy.boardCompleted(boardProgress.completed, boardProgress.total)}
-                        >
-                          <span className="ad-board-bar-fill" style={{ width: `${boardProgress.percent}%` }} />
-                        </div>
-                      </div>
+                  {renderProgressStrip(true)}
+                  <div className="ad-board-checklist">
+                    {boardTasks.map((task, idx) => {
+                      const worker = resolveMissionTaskWorker(task, allWorkers);
+                      const round = getMissionRound({ activeWorkers, recentWorkers }, worker);
+                      const badge = resolveTaskStatusBadge(task, copy);
+                      const title = summarizeTaskTitle(task.task);
+                      const taskExpanded = Boolean(expandedTaskIds[task.taskId]);
+                      const liveElapsed =
+                        worker && (worker.status === 'running' || worker.status === 'stopping') && worker.startedAt > 0
+                          ? Math.max(worker.elapsedMs, nowTick - worker.startedAt)
+                          : worker?.elapsedMs ?? 0;
+                      const liveSub =
+                        task.status === 'running' && worker ? extractWorkerLiveAction(worker, copy) : null;
+                      const waitRefs =
+                        (task.status === 'pending' || task.status === 'blocked') && task.dependsOn.length > 0
+                          ? formatDependencyIndices(boardTasks, task.dependsOn)
+                          : '';
 
-                      <div className="ad-board-checklist">
-                        {boardTasks.map((task, idx) => {
-                          const worker = resolveMissionTaskWorker(
-                            task,
-                            allWorkers,
-                          );
-                          const round = getMissionRound(
-                            { activeWorkers, recentWorkers },
-                            worker,
-                          );
-                          const meta = getBoardTaskMeta(task, worker, copy, nowTick, round);
-                          const title = summarizeTaskTitle(task.task);
-                          const expanded = Boolean(expandedTaskIds[task.taskId]);
-                          return (
+                      return (
+                        <div
+                          key={task.taskId}
+                          className={`ad-board-row is-${task.status}${taskExpanded ? ' is-open' : ''}`}
+                          data-dispatch-task={task.taskId}
+                          data-dispatch-task-status={task.status}
+                        >
+                          <button
+                            type="button"
+                            className="ad-board-row-main"
+                            aria-expanded={taskExpanded}
+                            aria-controls={`ad-board-detail-${task.taskId}`}
+                            data-dispatch-task-toggle={task.taskId}
+                            onClick={() =>
+                              setExpandedTaskIds((prev) => ({ ...prev, [task.taskId]: !taskExpanded }))
+                            }
+                          >
+                            <span className="ad-board-glyph-cell">
+                              <TaskStatusGlyph status={task.status} />
+                            </span>
+                            <span className="ad-board-idx">{idx + 1}.</span>
+                            <span className="ad-board-center">
+                              <span className="ad-board-title" title={title}>
+                                {title}
+                              </span>
+                              {liveSub && (
+                                <span className="ad-board-live-sub" title={liveSub.fullTitle}>
+                                  <span className="ad-live-cmd-pfx" aria-hidden="true">
+                                    {liveSub.prefix}
+                                  </span>
+                                  {liveSub.verb && <span className="ad-live-cmd-verb">{liveSub.verb}</span>}
+                                  <span className="ad-board-live-txt">{liveSub.text}</span>
+                                </span>
+                              )}
+                            </span>
+                            <span className="ad-board-row-meta">
+                              {waitRefs ? (
+                                <span className="ad-board-owner">{copy.boardWaitingRefs(waitRefs)}</span>
+                              ) : (
+                                <span className="ad-board-owner">
+                                  <span className="ad-board-alias" title={task.targetAlias}>
+                                    {task.targetAlias}
+                                  </span>
+                                  {' · '}
+                                  {copy.boardRound(round)}
+                                  {task.status === 'running' && liveElapsed > 0 ? (
+                                    <>
+                                      {' · '}
+                                      <span className="ad-board-elapsed">{formatElapsed(liveElapsed)}</span>
+                                    </>
+                                  ) : null}
+                                </span>
+                              )}
+                              <span className={`ad-board-state is-${badge.tone}`}>
+                                <StatusPillGlyph tone={badge.tone} />
+                                <span>{badge.label}</span>
+                              </span>
+                              <span className="ad-live-row-chev-static" aria-hidden="true">
+                                <ChevronIcon expanded={taskExpanded} />
+                              </span>
+                            </span>
+                          </button>
+
+                          {taskExpanded && (
                             <div
-                              key={task.taskId}
-                              className={`ad-board-row is-${task.status}${expanded ? ' is-open' : ''}${meta.tone === 'blocked' ? ' is-blocked' : ''}`}
-                              data-dispatch-task={task.taskId}
-                              data-dispatch-task-status={task.status}
+                              id={`ad-board-detail-${task.taskId}`}
+                              className="ad-board-detail"
+                              data-dispatch-task-detail={task.taskId}
                             >
-                              <button
-                                type="button"
-                                className="ad-board-row-main"
-                                aria-expanded={expanded}
-                                aria-controls={`ad-board-detail-${task.taskId}`}
-                                data-dispatch-task-toggle={task.taskId}
-                                onClick={() =>
-                                  setExpandedTaskIds((prev) => ({ ...prev, [task.taskId]: !expanded }))
-                                }
-                              >
-                                <span
-                                  className={`ad-board-status is-${task.status}${task.status === 'running' ? ' is-live' : ''}`}
-                                  aria-hidden="true"
-                                >
-                                  {taskStatusSymbol(task.status)}
-                                </span>
-                                <span className="ad-board-idx">{idx + 1}.</span>
-                                <span className="ad-board-title" title={title}>{title}</span>
-                                <span className="ad-board-row-meta">
-                                  <span className="ad-board-alias" title={task.targetAlias}>{task.targetAlias}</span>
-                                  <span className="ad-board-round-pill">{copy.boardRound(meta.round)}</span>
-                                  <span className={`ad-board-state is-${meta.tone}`} title={meta.title}>{meta.label}</span>
-                                </span>
-                              </button>
-                              {expanded && (
-                                <div
-                                  id={`ad-board-detail-${task.taskId}`}
-                                  className="ad-board-detail"
-                                  data-dispatch-task-detail={task.taskId}
-                                >
-                                  <div className="ad-board-detail-copy">
-                                    {summarizeTaskSnippet(task.task) || title}
-                                  </div>
-                                  {task.summary && (
-                                    <div className="ad-board-detail-note" title={task.summary}>
-                                      <strong>{copy.boardSummary}:</strong> {task.summary}
-                                    </div>
-                                  )}
-                                  {task.error && (
-                                    <div className="ad-live-inline-err" role="alert">{task.error}</div>
-                                  )}
-                                  {task.dependsOn.length > 0 && (
-                                    <div className="ad-board-detail-note">
-                                      <strong>{copy.boardDependsOn}:</strong>{' '}
-                                      {task.dependsOn.map((dep) => formatDependencyLabel(boardTasks, dep)).join(' · ')}
-                                    </div>
-                                  )}
-                                  {onOpenSession && task.workerSessionKey && (
-                                    <button
-                                      type="button"
-                                      className="ad-live-btn is-compact"
-                                      data-dispatch-task-open={task.workerSessionKey}
-                                      onClick={() => onOpenSession(task.workerSessionKey!)}
-                                    >
-                                      <ExternalIcon />
-                                      <span>{copy.openSubSession}</span>
-                                    </button>
-                                  )}
+                              <div className="ad-board-detail-copy">
+                                {summarizeTaskSnippet(task.task) || title}
+                              </div>
+                              {task.summary && (
+                                <div className="ad-board-detail-note" title={task.summary}>
+                                  <strong>{copy.boardSummary}:</strong> {task.summary}
                                 </div>
                               )}
+                              {task.error && (
+                                <div className="ad-live-inline-err" role="alert">
+                                  {task.error}
+                                </div>
+                              )}
+                              {task.dependsOn.length > 0 && (
+                                <div className="ad-board-detail-note">
+                                  <strong>{copy.boardDependsOn}:</strong>{' '}
+                                  {task.dependsOn.map((dep) => formatDependencyLabel(boardTasks, dep)).join(' · ')}
+                                </div>
+                              )}
+                              {onOpenSession && task.workerSessionKey && (
+                                <button
+                                  type="button"
+                                  className="ad-live-btn is-compact"
+                                  data-dispatch-task-open={task.workerSessionKey}
+                                  onClick={() => onOpenSession(task.workerSessionKey!)}
+                                >
+                                  <ExternalIcon />
+                                  <span>{copy.openSubSession}</span>
+                                </button>
+                              )}
                             </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-
-                  {boardData.notes.length > 0 && (
-                    <div className="ad-board-sec">
-                      <div className="ad-board-sec-hd">{copy.boardNotesTitle}</div>
-                      {boardData.notes.map((note) => (
-                        <div key={note.id} className="ad-board-note" data-dispatch-note={note.id}>
-                          <span className={`ad-board-note-kind is-${note.kind}`}>
-                            {copy.noteKindLabels[note.kind]}
-                          </span>
-                          <span className="ad-board-note-author">{note.author}</span>
-                          <span className="ad-board-note-txt">{note.text}</span>
+                          )}
                         </div>
-                      ))}
-                    </div>
-                  )}
+                      );
+                    })}
+                  </div>
                 </>
+              )}
+            </div>
+          ) : (
+            /* Tab 3: Shared Blackboard Notes */
+            <div className="ad-notes-list" data-dispatch-notes-panel="">
+              {boardLoading && !boardData ? (
+                <div className="ad-board-empty">{copy.boardLoading}</div>
+              ) : boardError ? (
+                <div className="ad-live-inline-err" role="alert">
+                  {boardError}
+                </div>
+              ) : boardNotes.length === 0 ? (
+                <div className="ad-board-empty">{copy.notesEmpty}</div>
+              ) : (
+                boardNotes.map((note) => (
+                  <div key={note.id} className="ad-board-note" data-dispatch-note={note.id}>
+                    <div className="ad-board-note-head">
+                      <span className={`ad-board-note-kind is-${note.kind}`}>
+                        {copy.noteKindLabels[note.kind]}
+                      </span>
+                      <span className="ad-board-note-author">{note.author}</span>
+                    </div>
+                    <div className="ad-board-note-txt">{note.text}</div>
+                    {Array.isArray(note.files) && note.files.length > 0 && (
+                      <div className="ad-board-note-files">
+                        {note.files.map((file, idx) => (
+                          <span key={`${file}-${idx}`} className="ad-board-note-file">
+                            {file}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ))
               )}
             </div>
           )}

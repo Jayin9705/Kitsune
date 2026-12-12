@@ -30,7 +30,7 @@ interface FooterHelpers {
   kitsuneEstimateTokens: (text: unknown, reasoning?: unknown) => number;
   kitsuneLiveTokenCount: (estTokens: unknown, usage: unknown, agent: unknown) => number;
   kitsuneStepLiveTps: (
-    st: { firstOutTs: number; lastChunkTs: number; lastTokens: number; activeMs: number },
+    st: { firstOutTs: number; lastChunkTs: number; lastTokens: number; scoredTokens?: number; activeMs: number },
     now: number,
     tokens: number,
     hasOut: boolean,
@@ -408,30 +408,52 @@ describe('v1.2.1 Option A+ composer footer helpers', () => {
     expect(h.kitsuneLiveTokenCount(10, { outputTokens: 50, reasoningTokens: 30 }, 'claude')).toBe(50);
     expect(h.kitsuneLiveTokenCount(90, { outputTokens: 50 }, 'claude')).toBe(90);
 
-    // Live streaming TPS accumulator excludes TTFT and tool-call pauses (>1500ms)
-    const st = { firstOutTs: 0, lastChunkTs: 0, lastTokens: 0, activeMs: 0 };
+    // Live streaming TPS accumulator excludes TTFT, tool pauses (>1500ms), bulk jumps, and initial hydration
+    const st = { firstOutTs: 0, lastChunkTs: 0, lastTokens: 0, scoredTokens: 0, activeMs: 0 };
     // Before output
     expect(h.kitsuneStepLiveTps(st, 1000, 0, false)).toBeNull();
-    // First chunk sets anchor, returns null
+    // First chunk sets anchor (scoredTokens = 0), returns null
     expect(h.kitsuneStepLiveTps(st, 5000, 5, true)).toBeNull();
     expect(st.firstOutTs).toBe(5000);
+    expect(st.scoredTokens).toBe(0);
     // 200ms later, < 400ms threshold -> null
-    expect(h.kitsuneStepLiveTps(st, 5200, 20, true)).toBeNull();
-    // 500ms total active decode, 40 tokens -> 80 tok/s
-    expect(h.kitsuneStepLiveTps(st, 5500, 40, true)).toBeCloseTo(80, 4);
+    expect(h.kitsuneStepLiveTps(st, 5200, 21, true)).toBeNull();
+    // 500ms total active decode, 40 incremental tokens -> 80 tok/s
+    expect(h.kitsuneStepLiveTps(st, 5500, 45, true)).toBeCloseTo(80, 4);
     // 10s tool-call pause with no new tokens -> keeps steady 80 tok/s
-    expect(h.kitsuneStepLiveTps(st, 15500, 40, true)).toBeCloseTo(80, 4);
-    // Resumes streaming after 10s pause -> gap > 1500ms adds 100ms nominal frame instead of 10000ms
-    expect(h.kitsuneStepLiveTps(st, 15600, 48, true)).toBeCloseTo(48 / 0.6, 4);
+    expect(h.kitsuneStepLiveTps(st, 15500, 45, true)).toBeCloseTo(80, 4);
+    // 10s tool pause followed by +22,000 token bulk jump -> re-anchors cleanly without spiking!
+    expect(h.kitsuneStepLiveTps(st, 15600, 22045, true)).toBeCloseTo(80, 4);
+    expect(st.activeMs).toBe(500);
+    expect(st.scoredTokens).toBe(40);
+    // Normal streaming after re-anchor resumes measuring real decode speed (~80 tok/s)
+    expect(h.kitsuneStepLiveTps(st, 15850, 22065, true)).toBeCloseTo(80, 4);
+    // Bulk jump inside <=1500ms window (e.g. replay) is also rejected without spiking
+    expect(h.kitsuneStepLiveTps(st, 16050, 44065, true)).toBeCloseTo(80, 4);
+    // Same-ms (dt === 0) small delta waits for next real timestamp tick; bulk same-ms re-anchors
+    expect(h.kitsuneStepLiveTps(st, 16050, 44075, true)).toBeCloseTo(80, 4);
+    expect(h.kitsuneStepLiveTps(st, 16300, 44085, true)).toBeCloseTo(80, 4);
+    expect(h.kitsuneStepLiveTps(st, 16300, 54085, true)).toBeCloseTo(80, 4);
+    // Buffer reset on new sub-step (t < lastTokens) re-anchors cleanly without spiking
+    expect(h.kitsuneStepLiveTps(st, 16400, 10, true)).toBeCloseTo(80, 4);
+    expect(h.kitsuneStepLiveTps(st, 16650, 30, true)).toBeCloseTo(80, 4);
+
+    // Hydrating an existing 5,000-token message on first render starts at scoredTokens = 0 and never spikes
+    const hydrated = { firstOutTs: 0, lastChunkTs: 0, lastTokens: 0, scoredTokens: 0, activeMs: 0 };
+    expect(h.kitsuneStepLiveTps(hydrated, 10000, 5000, true)).toBeNull();
+    expect(hydrated.scoredTokens).toBe(0);
+    expect(hydrated.activeMs).toBe(0);
+    expect(h.kitsuneStepLiveTps(hydrated, 10500, 5040, true)).toBeCloseTo(80, 4);
+    expect(hydrated.scoredTokens).toBe(40);
   });
 });
 
 describe('v1.2.1 patch-ui.mjs & purify-server.mjs anchors and CSS invariants', () => {
-  it('defines Option A+ v7 composer footer markers, decode TPS + live streaming TPS, responsive breakpoints, and keeps Work Log patches intact', () => {
+  it('defines Option A+ v8 composer footer markers, spike-free live streaming TPS, responsive breakpoints, and keeps Work Log patches intact', () => {
     const patchUi = fs.readFileSync(patchUiPath, 'utf8');
 
-    // v7 footer markers & accuracy fixes
-    expect(patchUi).toContain('/*kitsune-ui-v7*/');
+    // v8 footer markers & accuracy fixes
+    expect(patchUi).toContain('/*kitsune-ui-v8*/');
     expect(patchUi).toContain('/* === Kitsune Composer Footer UI (patch-ui v5) === */');
     expect(patchUi).toContain('kitsuneLeftQuota');
     expect(patchUi).toContain('kitsuneRightHud');
@@ -439,6 +461,8 @@ describe('v1.2.1 patch-ui.mjs & purify-server.mjs anchors and CSS invariants', (
     expect(patchUi).toContain('kitsuneDecodeMs');
     expect(patchUi).toContain('kitsuneEstimateTokens');
     expect(patchUi).toContain('kitsuneStepLiveTps');
+    expect(patchUi).toContain('kitsuneStepLiveTps(liveRef.current,Date.now(),liveEstTok,liveHasOut)');
+    expect(patchUi).not.toContain('kitsuneLiveTokenCount(liveEstTok,liveUsage');
     expect(patchUi).toContain('kitsuneFmtWinTok');
     expect(patchUi).toContain('kitsuneIsSeparateThoughtAgent');
     expect(patchUi).toContain('liveTaskId:_ki,liveEstTokens:_ke,liveUsage:_ku,liveTtfbMs:_ktf');
@@ -457,7 +481,8 @@ describe('v1.2.1 patch-ui.mjs & purify-server.mjs anchors and CSS invariants', (
     expect(patchUi).toContain('@container session-pane (max-width:759px)');
     expect(patchUi).toContain('@container session-pane (max-width:539px)');
 
-    // Upgrade compatibility with existing v6/v5/v4/v3 patched vendor files
+    // Upgrade compatibility with existing v7/v6/v5/v4/v3 patched vendor files
+    expect(patchUi).toContain("'/*kitsune-ui-v7*/'");
     expect(patchUi).toContain("'/*kitsune-ui-v6*/'");
     expect(patchUi).toContain("'/*kitsune-ui-v5*/'");
     expect(patchUi).toContain("'/*kitsune-ui-v4*/'");
@@ -489,7 +514,7 @@ describe('v1.2.1 patch-ui.mjs & purify-server.mjs anchors and CSS invariants', (
     expect(purifyServer).toContain('__kitsuneTtfb');
   });
 
-  it('matches vendor bundles cleanly (ready for v6->v7 upgrade or already at v7)', () => {
+  it('matches vendor bundles cleanly (ready for v7->v8 upgrade or already at v8)', () => {
     if (!fs.existsSync(path.join(rendererAssetsDir, 'back-link-CjrrYOzb.js'))) {
       return;
     }
@@ -498,14 +523,18 @@ describe('v1.2.1 patch-ui.mjs & purify-server.mjs anchors and CSS invariants', (
     const css = fs.readFileSync(path.join(rendererAssetsDir, 'index-Y0VoBNNF.css'), 'utf8');
     const serverMain = fs.readFileSync(serverMainPath, 'utf8');
 
+    const isV8 = backLink.includes('/*kitsune-ui-v8*/');
     const isV7 = backLink.includes('/*kitsune-ui-v7*/');
     const isV6 = backLink.includes('/*kitsune-ui-v6*/');
     const isV5 = backLink.includes('/*kitsune-ui-v5*/');
-    if (isV7 || isV6 || isV5) {
+    if (isV8 || isV7 || isV6 || isV5) {
       expect(backLink).not.toContain('/*kitsune-ui-v4*/');
       expect(backLink).toContain('kitsuneRightHud');
       expect(backLink).toContain('function Bce(e,n){return kitsuneSummarizeTraffic(e,n)}');
-      if (isV7) {
+      if (isV8) {
+        expect(backLink).not.toContain('/*kitsune-ui-v7*/');
+        expect(backLink).toContain('turns:_kt,liveStartedAt:_kl,liveHasOutput:_ko,liveTaskId:_ki,liveEstTokens:_ke,liveUsage:_ku,liveTtfbMs:_ktf');
+      } else if (isV7) {
         expect(backLink).not.toContain('/*kitsune-ui-v6*/');
         expect(backLink).toContain('turns:_kt,liveStartedAt:_kl,liveHasOutput:_ko,liveTaskId:_ki,liveEstTokens:_ke,liveUsage:_ku,liveTtfbMs:_ktf');
       } else if (isV6) {
