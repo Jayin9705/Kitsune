@@ -5018,10 +5018,16 @@
 }
 
 .ad-live-status.is-muted,
-.ad-board-state.is-muted {
+.ad-board-state.is-muted,
+.ad-live-status.is-superseded,
+.ad-board-state.is-superseded {
   color: var(--th-fg-4);
   background: color-mix(in oklab, var(--th-fg-4) 8%, transparent);
   border: 1px solid var(--edge-subtle);
+}
+
+.ad-live-row.is-superseded {
+  opacity: 0.74;
 }
 
 .ad-pill-dot {
@@ -5489,6 +5495,12 @@
   color: var(--th-err);
 }
 
+.ad-board-status.is-superseded {
+  background: color-mix(in oklab, var(--th-fg-4) 11%, transparent);
+  border: 1px solid color-mix(in oklab, var(--th-fg-4) 30%, transparent);
+  color: var(--th-fg-4);
+}
+
 .ad-board-status.is-pending {
   width: 14px;
   height: 14px;
@@ -5534,6 +5546,18 @@
 .ad-board-row.is-blocked .ad-board-title {
   color: var(--th-fg-4);
   font-weight: 450;
+}
+
+.ad-board-row.is-superseded .ad-board-title {
+  color: var(--th-fg-5);
+  font-weight: 450;
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in oklab, var(--th-fg-5) 55%, transparent);
+}
+
+.ad-board-row.is-superseded .ad-board-idx,
+.ad-board-row.is-superseded .ad-board-owner {
+  opacity: 0.72;
 }
 
 .ad-board-live-sub {

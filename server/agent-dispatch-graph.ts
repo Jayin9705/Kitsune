@@ -305,6 +305,123 @@ export interface SettleDispatchTaskInput {
   verifyResult?: DispatchVerifyResult | null;
 }
 
+const RETRY_SUFFIX_RE = /[-_](?:retry|fallback|reassign)(?:[-_a-z0-9]*)?$/i;
+const LEADING_RETRY_PREFIX_RE =
+  /^(?:\[(?:retry|reassigned|fallback)\]\s*|(?:retry|re-?run|reassigned|fallback)\s*[:\-—]\s*|(?:重试|改派)\s*[:：\-—]?\s*)/i;
+
+function normalizeClaimedFilePath(filePath: string): string {
+  return filePath
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^(?:\.\/)+/, '')
+    .replace(/\/+/g, '/')
+    .replace(/\/$/, '')
+    .toLowerCase();
+}
+
+function isRetryTaskIdVariant(candidateId: string, baseId: string): boolean {
+  if (!baseId || !candidateId || candidateId === baseId) return false;
+  for (const sep of ['-', '_']) {
+    for (const kw of ['retry', 'fallback', 'reassign']) {
+      if (candidateId.startsWith(`${baseId}${sep}${kw}`)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function normalizeTaskTitleForMatch(rawTask: string): string {
+  if (typeof rawTask !== 'string') return '';
+  const firstLine =
+    rawTask
+      .replace(/\r\n?/g, '\n')
+      .split('\n')
+      .map((line) =>
+        line
+          .trim()
+          .replace(/^#{1,6}\s+/, '')
+          .replace(/^(?:[-*+]\s+|\d+[.)]\s+)/, '')
+          .replace(/<[^>]+>/g, ' ')
+          .replace(/[*_`~]/g, '')
+          .replace(/\s+/g, ' ')
+          .trim(),
+      )
+      .find(Boolean) ?? '';
+  return firstLine.replace(LEADING_RETRY_PREFIX_RE, '').trim().toLowerCase();
+}
+
+function normalizeTaskPrefixForMatch(rawTask: string): string {
+  if (typeof rawTask !== 'string') return '';
+  return rawTask
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(LEADING_RETRY_PREFIX_RE, '')
+    .trim()
+    .toLowerCase()
+    .slice(0, 160);
+}
+
+/**
+ * Determines whether a newly dispatched task replaces an earlier `failed` task
+ * via (1) full claimed-files coverage, (2) retry/reassign taskId naming pattern,
+ * or (3) matching normalized task title/description prefix.
+ */
+export function doesTaskSupersedeFailed(
+  failedTask: Pick<DispatchTaskNode, 'taskId' | 'status' | 'task' | 'claimedFiles'>,
+  replacementTask: Pick<DispatchTaskNode, 'taskId' | 'task' | 'dependsOn' | 'claimedFiles'>,
+): boolean {
+  if (failedTask.status !== 'failed') return false;
+  if (replacementTask.taskId && failedTask.taskId === replacementTask.taskId) return false;
+  if (
+    Array.isArray(replacementTask.dependsOn) &&
+    replacementTask.dependsOn.includes(failedTask.taskId)
+  ) {
+    return false;
+  }
+
+  // 1) Same or superset claimedFiles (non-empty failedTask.claimedFiles fully covered)
+  const failedFiles = (failedTask.claimedFiles ?? [])
+    .map(normalizeClaimedFilePath)
+    .filter(Boolean);
+  const newFiles = (replacementTask.claimedFiles ?? [])
+    .map(normalizeClaimedFilePath)
+    .filter(Boolean);
+  if (failedFiles.length > 0 && newFiles.length > 0) {
+    const newFileSet = new Set(newFiles);
+    if (failedFiles.every((f) => newFileSet.has(f))) {
+      return true;
+    }
+  }
+
+  // 2) Retry / reassign taskId naming pattern (e.g. `ui-shell` -> `ui-shell-retry`, `ui-shell_retry_2`)
+  const oldId = failedTask.taskId.trim().toLowerCase();
+  const newId = replacementTask.taskId.trim().toLowerCase();
+  if (oldId && newId) {
+    if (isRetryTaskIdVariant(newId, oldId)) {
+      return true;
+    }
+    const baseOld = oldId.replace(RETRY_SUFFIX_RE, '');
+    if (baseOld && baseOld !== oldId && (newId === baseOld || isRetryTaskIdVariant(newId, baseOld))) {
+      return true;
+    }
+  }
+
+  // 3) Matching normalized task title or leading task description prefix
+  const oldTitle = normalizeTaskTitleForMatch(failedTask.task);
+  const newTitle = normalizeTaskTitleForMatch(replacementTask.task);
+  if (oldTitle.length >= 6 && oldTitle === newTitle) {
+    return true;
+  }
+  const oldPrefix = normalizeTaskPrefixForMatch(failedTask.task);
+  const newPrefix = normalizeTaskPrefixForMatch(replacementTask.task);
+  if (oldPrefix.length >= 24 && oldPrefix === newPrefix) {
+    return true;
+  }
+
+  return false;
+}
+
 export class DispatchTaskGraph {
   private tasksByParent = new Map<string, Map<string, DispatchTaskNode>>();
 
@@ -350,7 +467,48 @@ export class DispatchTaskGraph {
     };
 
     parentMap.set(taskId, node);
+
+    // Automatically mark earlier matching failed tasks as superseded by this replacement task.
+    for (const existing of parentMap.values()) {
+      if (existing.taskId === taskId || existing.status !== 'failed') continue;
+      if (doesTaskSupersedeFailed(existing, node)) {
+        existing.status = 'superseded';
+        existing.supersededBy = taskId;
+        existing.updatedAt = now;
+      }
+    }
+
     return { ...node };
+  }
+
+  markSuperseded(
+    parentSessionKey: string,
+    failedTaskId: string,
+    supersededByTaskId: string,
+  ): DispatchTaskNode | null {
+    const parentMap = this.tasksByParent.get(parentSessionKey);
+    const node = parentMap?.get(failedTaskId);
+    const replacementId = supersededByTaskId.trim();
+    if (!node || !replacementId || failedTaskId === replacementId) return null;
+    if (node.status !== 'failed') return null;
+    node.status = 'superseded';
+    node.supersededBy = replacementId;
+    node.updatedAt = Date.now();
+    return { ...node };
+  }
+
+  hasMatchingFailedTask(
+    parentSessionKey: string,
+    candidate: Pick<DispatchTaskNode, 'taskId' | 'task' | 'dependsOn' | 'claimedFiles'>,
+  ): boolean {
+    const parentMap = this.tasksByParent.get(parentSessionKey);
+    if (!parentMap) return false;
+    for (const existing of parentMap.values()) {
+      if (existing.status === 'failed' && doesTaskSupersedeFailed(existing, candidate)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   markRunning(
@@ -398,7 +556,7 @@ export class DispatchTaskGraph {
     if (outcome.status === 'completed') {
       for (const candidate of parentMap.values()) {
         if (candidate.status !== 'blocked') continue;
-        if (!candidate.dependsOn.includes(taskId)) continue;
+        if (candidate.dependsOn.length === 0) continue;
         if (this.areDependenciesCompleted(parentMap, candidate.dependsOn)) {
           candidate.status = 'pending';
           candidate.updatedAt = now;
@@ -446,10 +604,23 @@ export class DispatchTaskGraph {
   ): boolean {
     if (dependsOn.length === 0) return true;
     for (const depId of dependsOn) {
-      const dep = parentMap.get(depId);
-      if (!dep || dep.status !== 'completed') {
-        return false;
+      let dep = parentMap.get(depId);
+      if (!dep) return false;
+      if (dep.status === 'completed') continue;
+      if (dep.status === 'superseded' && dep.supersededBy) {
+        const visited = new Set<string>([depId]);
+        while (
+          dep &&
+          dep.status === 'superseded' &&
+          dep.supersededBy &&
+          !visited.has(dep.supersededBy)
+        ) {
+          visited.add(dep.supersededBy);
+          dep = parentMap.get(dep.supersededBy);
+        }
+        if (dep && dep.status === 'completed') continue;
       }
+      return false;
     }
     return true;
   }

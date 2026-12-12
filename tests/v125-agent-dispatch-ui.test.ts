@@ -1227,6 +1227,9 @@ describe('v1.2.5 sandboxed patch-ui.mjs integration (rail tab, stage mount, pick
           c.steerPlaceholder,
           c.tabWorkers,
           c.tabBoard,
+          c.statusSuperseded,
+          c.taskStatusLabels.superseded,
+          c.boardSupersededBy('Codex'),
           c.verifyLabels.passed,
           c.verifyLabels.failed,
         );
@@ -1538,7 +1541,15 @@ describe('v1.2.5 sandboxed patch-ui.mjs integration (rail tab, stage mount, pick
       { taskId: 'task-2', parentSessionKey: 'claude:p1', targetAlias: 'Tester', status: 'running' as const, dependsOn: ['task-1'], task: 'Run tests', createdAt: 2, updatedAt: 2 },
       { taskId: 'task-3', parentSessionKey: 'claude:p1', targetAlias: 'Reviewer', status: 'pending' as const, dependsOn: ['task-2'], task: 'Review diff', createdAt: 3, updatedAt: 3 },
     ];
-    expect(getMissionChecklistProgress(tasks)).toEqual({ total: 3, completed: 1, active: 1, percent: 33, round: 1 });
+    expect(getMissionChecklistProgress(tasks)).toEqual({
+      total: 3,
+      completed: 1,
+      active: 1,
+      failed: 0,
+      superseded: 0,
+      percent: 33,
+      round: 1,
+    });
     expect(resolveMissionTaskWorker(tasks[1], [{
       workerSessionKey: 'vibe:w2', taskId: 'task-2', correctionRounds: 1, status: 'running',
     }] as any)?.workerSessionKey).toBe('vibe:w2');

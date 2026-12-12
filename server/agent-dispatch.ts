@@ -371,6 +371,23 @@ export interface AgentDispatchMountContext extends AgentDispatchServiceOptions {
   app: AgentDispatchHonoAppLike;
 }
 
+export interface DispatchBackgroundJob {
+  id: string;
+  description: string | null;
+  kind: 'local_agent';
+  status: 'running' | 'completed' | 'failed' | 'killed';
+  detail: string | null;
+  endedAt: number | null;
+  startedAt: number | null;
+  toolUseId: string | null;
+  model?: string;
+  progress?: {
+    toolUses: number;
+    lastTool: string | null;
+    summary: string | null;
+  };
+}
+
 export interface AgentDispatchRuntimeBridge {
   isDelegatedWorker: (sessionKey: string | null | undefined) => boolean;
   getPermissionTier: (agent: string, sessionId: string | null | undefined) => PermissionTier | null;
@@ -392,6 +409,10 @@ export interface AgentDispatchRuntimeBridge {
     signal?: AbortSignal | null,
   ) => Promise<{ ok: boolean; message: string }>;
   onSessionDeleted: (sessionKey: string | null | undefined) => void;
+  getBackgroundJobsForParent: (
+    parentSessionKey: string | null | undefined,
+  ) => DispatchBackgroundJob[] | null;
+  onParentStopped: (sessionKey: string | null | undefined) => boolean;
 }
 
 declare global {
@@ -1880,6 +1901,22 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
   const inflightDispatches = new Map<string, InflightDispatch>();
   // Count of concurrent `dispatch_agent` launches still awaiting workdir/host.prompt per parentSessionKey.
   const pendingLaunchCountByParent = new Map<string, number>();
+  // Count of workers currently inside async handleWorkerSettled (between inflight removal and report enqueue).
+  const settlingWorkerCountByParent = new Map<string, number>();
+  // Parents with an active (unfinished) dispatch mission; cleared once Brain settles idle with no pending work.
+  const activeMissionParents = new Set<string>();
+  // Parents woken with a <dispatch-result> whose follow-up Brain turn has not yet settled.
+  const awaitingBrainAfterReport = new Map<string, { taskId: string | null; wokenAt: number }>();
+  // Last observed parentBusy state per parentSessionKey for edge-triggered SSE pushes on host.onSession.
+  const lastParentBusyByKey = new Map<string, boolean>();
+  // Last projected backgroundJobs structural signature per parentSessionKey to avoid redundant session list pushes.
+  const lastBgJobsSigByParent = new Map<string, string>();
+  // Re-entrancy guard for cascading stop when user clicks Stop on the Brain session.
+  const stoppingParents = new Set<string>();
+  // Monotonic stop epoch per parentSessionKey to abort in-flight launches/settlements across user Stop.
+  const parentStopEpoch = new Map<string, number>();
+  // Monotonic per-parent turn settlement counter to detect synchronous settlement during host.prompt.
+  const parentSettleSeq = new Map<string, number>();
   // Persistent buffered worker completion reports + dead-letter queue (keyed by parentSessionKey).
   const reportQueue = new PersistentReportQueue<PendingDispatchReport>(homeDir);
   // DAG task dependency graph & shared blackboard notes per parentSessionKey.
@@ -1954,13 +1991,412 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
       ? Math.max(50, Math.floor(options.sseHeartbeatIntervalMs))
       : SSE_HEARTBEAT_INTERVAL_MS;
   let unsubTurnSettled: (() => void) | null = null;
+  let unsubSession: (() => void) | null = null;
 
   function dagPayloadKey(parentSessionKey: string, taskId: string): string {
     return `${parentSessionKey}\0${taskId}`;
   }
 
-  function emitSseEvent(event: 'progress' | 'board', parentSessionKey: string): void {
-    if (disposed || sseSubscribers.size === 0) return;
+  function hasSseSubscriberFor(parentSessionKey: string): boolean {
+    for (const sub of sseSubscribers) {
+      if (!sub.parentSessionKey || sub.parentSessionKey === parentSessionKey) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function incSettlingWorker(parentSessionKey: string): void {
+    settlingWorkerCountByParent.set(
+      parentSessionKey,
+      (settlingWorkerCountByParent.get(parentSessionKey) ?? 0) + 1,
+    );
+  }
+
+  function decSettlingWorker(parentSessionKey: string): void {
+    const next = (settlingWorkerCountByParent.get(parentSessionKey) ?? 0) - 1;
+    if (next > 0) {
+      settlingWorkerCountByParent.set(parentSessionKey, next);
+    } else {
+      settlingWorkerCountByParent.delete(parentSessionKey);
+    }
+  }
+
+  function countPendingDagTasks(parentSessionKey: string): number {
+    let count = 0;
+    for (const node of taskGraph.getTasks(parentSessionKey)) {
+      if (node.status === 'pending' || node.status === 'blocked') {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  function countPendingReports(parentSessionKey: string): number {
+    return (
+      reportQueue.getPending(parentSessionKey).length +
+      (deliveringParents.has(parentSessionKey) ? 1 : 0) +
+      (settlingWorkerCountByParent.get(parentSessionKey) ?? 0)
+    );
+  }
+
+  function isParentBusyOrWaking(parentSessionKey: string): boolean {
+    return isParentBusy(parentSessionKey) || awaitingBrainAfterReport.has(parentSessionKey);
+  }
+
+  function hasPendingDispatchWork(parentSessionKey: string): boolean {
+    if (countRunningWorkersForParent(parentSessionKey) > 0) return true;
+    if ((pendingLaunchCountByParent.get(parentSessionKey) ?? 0) > 0) return true;
+    if ((settlingWorkerCountByParent.get(parentSessionKey) ?? 0) > 0) return true;
+    if (countPendingDagTasks(parentSessionKey) > 0) return true;
+    if (reportQueue.getPending(parentSessionKey).length > 0) return true;
+    if (deliveringParents.has(parentSessionKey)) return true;
+    if ((pendingChecksByParent.get(parentSessionKey)?.size ?? 0) > 0) return true;
+    if (reportQueue.getDeadLetters(parentSessionKey).length > 0) return true;
+    for (const b of workerByKey.values()) {
+      if (
+        b.parentSessionKey === parentSessionKey &&
+        (b.status === 'running' || b.status === 'stopping')
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function syncMissionActive(parentSessionKey: string): boolean {
+    if (hasPendingDispatchWork(parentSessionKey)) {
+      activeMissionParents.add(parentSessionKey);
+      return true;
+    }
+    if (!activeMissionParents.has(parentSessionKey)) {
+      return false;
+    }
+    if (isParentBusyOrWaking(parentSessionKey)) {
+      return true;
+    }
+    activeMissionParents.delete(parentSessionKey);
+    return false;
+  }
+
+  function cleanBackgroundJobBrief(raw: string | null | undefined, maxLen = 56): string {
+    if (typeof raw !== 'string') return '';
+    const line = raw
+      .replace(/\r\n?/g, '\n')
+      .split('\n')
+      .map((l) =>
+        l
+          .trim()
+          .replace(/^#{1,6}\s+/, '')
+          .replace(/^(?:[-*+]\s+|\d+[.)]\s+)/, '')
+          .replace(/<[^>]+>/g, ' ')
+          .replace(/[*_`~]/g, '')
+          .replace(/\s+/g, ' ')
+          .trim(),
+      )
+      .find(Boolean);
+    if (!line) return '';
+    return line.length > maxLen ? `${line.slice(0, maxLen - 1).trimEnd()}…` : line;
+  }
+
+  /**
+   * Projects active dispatched workers, queued/blocked DAG tasks, and pre-wakeup handoff
+   * work onto the parent Brain session's native `backgroundJobs` field.
+   * This keeps the Brain chat in active running state (sidebar running dot, composer Stop
+   * button while still allowing messages, and live background strip) until Brain settles
+   * idle with all dispatched work complete, without marking Brain itself busy for wakeups.
+   */
+  function getBackgroundJobsForParent(
+    parentSessionKey: string | null | undefined,
+  ): DispatchBackgroundJob[] | null {
+    const cleanKey = typeof parentSessionKey === 'string' ? parentSessionKey.trim() : '';
+    if (!cleanKey || disposed) return null;
+
+    const now = Date.now();
+    const jobs: DispatchBackgroundJob[] = [];
+    const seenWorkerKeys = new Set<string>();
+    const tasks = taskGraph.getTasks(cleanKey);
+    const taskByWorker = new Map<string, (typeof tasks)[number]>();
+    for (const t of tasks) {
+      if (t.workerSessionKey) taskByWorker.set(t.workerSessionKey, t);
+    }
+
+    for (const entry of inflightDispatches.values()) {
+      if (entry.parentSessionKey !== cleanKey || entry.settled || entry.cancelled) continue;
+      seenWorkerKeys.add(entry.workerSessionKey);
+      const snap = host?.snapshotFor?.(entry.workerSessionKey)?.snapshot ?? null;
+      const { activeTool } = summarizeLiveTools(snap?.toolCalls);
+      const firstInter =
+        Array.isArray(snap?.interactions) && snap.interactions.length > 0
+          ? snap.interactions[0]
+          : null;
+      const dagTask = entry.dagTaskId
+        ? taskGraph.getTask(cleanKey, entry.dagTaskId)
+        : taskByWorker.get(entry.workerSessionKey) ?? null;
+      const brief = cleanBackgroundJobBrief(dagTask?.task);
+      const alias = entry.target.alias || entry.binding.targetAlias || entry.target.agent;
+      const description = brief ? `${alias} · ${brief}` : alias;
+      const activeToolName = activeTool?.name ? activeTool.name.trim() : null;
+      const activeToolSummary = activeTool?.summary
+        ? cleanBackgroundJobBrief(activeTool.summary, 64)
+        : activeToolName;
+      const summary = firstInter
+        ? String(firstInter.title || firstInter.kind || 'Awaiting approval').trim()
+        : activeToolSummary || null;
+      jobs.push({
+        id: `dispatch:${entry.workerSessionKey}`,
+        description,
+        kind: 'local_agent',
+        status: 'running',
+        detail: null,
+        endedAt: null,
+        startedAt: entry.startedAt || now,
+        toolUseId: null,
+        ...(entry.target.model ? { model: entry.target.model } : {}),
+        progress: {
+          toolUses: Array.isArray(snap?.toolCalls) ? snap.toolCalls.length : 0,
+          lastTool: activeToolName,
+          summary,
+        },
+      });
+    }
+
+    for (const binding of workerByKey.values()) {
+      if (binding.parentSessionKey !== cleanKey) continue;
+      if (binding.status !== 'running' && binding.status !== 'stopping') continue;
+      if (seenWorkerKeys.has(binding.workerSessionKey)) continue;
+      seenWorkerKeys.add(binding.workerSessionKey);
+      const dagTask = taskByWorker.get(binding.workerSessionKey) ?? null;
+      const brief = cleanBackgroundJobBrief(dagTask?.task);
+      const alias = binding.targetAlias || binding.workerAgent;
+      jobs.push({
+        id: `dispatch:${binding.workerSessionKey}`,
+        description: brief ? `${alias} · ${brief}` : alias,
+        kind: 'local_agent',
+        status: 'running',
+        detail: null,
+        endedAt: null,
+        startedAt: binding.lastUsedAt || now,
+        toolUseId: null,
+        ...(binding.workerModel ? { model: binding.workerModel } : {}),
+      });
+    }
+
+    for (const node of tasks) {
+      if (node.status !== 'pending' && node.status !== 'blocked') continue;
+      const brief = cleanBackgroundJobBrief(node.task);
+      const alias = node.targetAlias || node.taskId;
+      jobs.push({
+        id: `dispatch-dag:${node.taskId}`,
+        description: brief ? `${alias} · ${brief}` : alias,
+        kind: 'local_agent',
+        status: 'running',
+        detail: null,
+        endedAt: null,
+        startedAt: node.createdAt || now,
+        toolUseId: null,
+        progress: {
+          toolUses: 0,
+          lastTool: null,
+          summary: node.status === 'blocked' ? 'Waiting on dependency' : 'Queued',
+        },
+      });
+    }
+
+    // Flicker-free handoff job while workers are settling/verifying or reports are about to wake
+    // an idle Brain session. Once Brain itself becomes busy (streaming synthesis), Brain's own
+    // live turn owns the active UI state, so no synthetic handoff job is needed.
+    if (jobs.length === 0 && !isParentBusy(cleanKey)) {
+      const awaiting = awaitingBrainAfterReport.get(cleanKey);
+      const awaitingFresh = Boolean(awaiting && now - awaiting.wokenAt < 15_000);
+      const hasHandoffWork =
+        (pendingLaunchCountByParent.get(cleanKey) ?? 0) > 0 ||
+        (settlingWorkerCountByParent.get(cleanKey) ?? 0) > 0 ||
+        reportQueue.getPending(cleanKey).length > 0 ||
+        deliveringParents.has(cleanKey) ||
+        (pendingChecksByParent.get(cleanKey)?.size ?? 0) > 0 ||
+        awaitingFresh;
+      if (hasHandoffWork) {
+        const recent = recentWorkersByParent.get(cleanKey);
+        const startedAt =
+          awaiting?.wokenAt ??
+          (recent && recent.length > 0 ? recent[0].startedAt : now);
+        jobs.push({
+          id: `dispatch-handoff:${cleanKey}`,
+          description: 'Agent Dispatch · Synthesizing results',
+          kind: 'local_agent',
+          status: 'running',
+          detail: null,
+          endedAt: null,
+          startedAt: startedAt || now,
+          toolUseId: null,
+        });
+      }
+    }
+
+    return jobs.length > 0 ? jobs : null;
+  }
+
+  function syncParentBackgroundJobs(
+    parentSessionKey: string,
+    opts?: { forceEmit?: boolean },
+  ): void {
+    if (disposed || !parentSessionKey) return;
+    const jobs = getBackgroundJobsForParent(parentSessionKey);
+    const nextSig = jobs
+      ? jobs
+          .map(
+            (j) =>
+              `${j.id}|${j.status}|${j.description ?? ''}|${j.progress?.toolUses ?? 0}|${j.progress?.lastTool ?? ''}|${j.progress?.summary ?? ''}`,
+          )
+          .join('\n')
+      : '';
+    const prevSig = lastBgJobsSigByParent.get(parentSessionKey) ?? '';
+    if (!opts?.forceEmit && prevSig === nextSig) return;
+    if (nextSig) {
+      lastBgJobsSigByParent.set(parentSessionKey, nextSig);
+    } else {
+      lastBgJobsSigByParent.delete(parentSessionKey);
+    }
+    try {
+      host?.scheduleSessionsChanged?.();
+    } catch {
+      // ignore
+    }
+  }
+
+  /**
+   * Called from `Host.stopSession(sessionKey)` when the user clicks Stop in a Brain session.
+   * If `sessionKey` owns active dispatched workers, queued DAG tasks, buffered reports, or an
+   * active dispatch mission, cascades the stop cleanly to all child workers and closes the
+   * dispatch mission so the composer/sidebar return to idle immediately.
+   */
+  function onParentStopped(sessionKey: string | null | undefined): boolean {
+    const cleanKey = typeof sessionKey === 'string' ? sessionKey.trim() : '';
+    if (!cleanKey || disposed || stoppingParents.has(cleanKey)) return false;
+
+    const matchingInflight: InflightDispatch[] = [];
+    for (const entry of inflightDispatches.values()) {
+      if (entry.parentSessionKey === cleanKey && !entry.settled && !entry.cancelled) {
+        matchingInflight.push(entry);
+      }
+    }
+    const matchingRunningBindings: DispatchWorkerBinding[] = [];
+    for (const b of workerByKey.values()) {
+      if (
+        b.parentSessionKey === cleanKey &&
+        (b.status === 'running' || b.status === 'stopping')
+      ) {
+        matchingRunningBindings.push(b);
+      }
+    }
+    const activeDagNodes = taskGraph
+      .getTasks(cleanKey)
+      .filter((n) => n.status === 'pending' || n.status === 'blocked' || n.status === 'running');
+    const pendingReports = reportQueue.getPending(cleanKey);
+    const hasActiveState =
+      matchingInflight.length > 0 ||
+      matchingRunningBindings.length > 0 ||
+      activeDagNodes.length > 0 ||
+      pendingReports.length > 0 ||
+      (pendingLaunchCountByParent.get(cleanKey) ?? 0) > 0 ||
+      (settlingWorkerCountByParent.get(cleanKey) ?? 0) > 0 ||
+      (pendingChecksByParent.get(cleanKey)?.size ?? 0) > 0 ||
+      activeMissionParents.has(cleanKey) ||
+      awaitingBrainAfterReport.has(cleanKey) ||
+      lastBgJobsSigByParent.has(cleanKey);
+
+    if (!hasActiveState) return false;
+
+    stoppingParents.add(cleanKey);
+    let stoppedWorkers = 0;
+    let cancelledDag = 0;
+    let workersMutated = false;
+    try {
+      parentStopEpoch.set(cleanKey, (parentStopEpoch.get(cleanKey) ?? 0) + 1);
+      clearParentDeliveryTimer(cleanKey);
+      parentRetryCounts.delete(cleanKey);
+      pendingChecksByParent.delete(cleanKey);
+      awaitingBrainAfterReport.delete(cleanKey);
+      activeMissionParents.delete(cleanKey);
+      pendingLaunchCountByParent.delete(cleanKey);
+      settlingWorkerCountByParent.delete(cleanKey);
+
+      for (const item of pendingReports) {
+        reportQueue.ack(cleanKey, item.id);
+      }
+
+      for (const node of activeDagNodes) {
+        taskGraph.markSettled(cleanKey, node.taskId, {
+          status: 'stopped',
+          error: 'Stopped by user',
+        });
+        pendingDagPayloads.delete(dagPayloadKey(cleanKey, node.taskId));
+        cancelledDag += 1;
+      }
+
+      const stoppedKeySet = new Set<string>();
+      for (const entry of matchingInflight) {
+        entry.cancelled = true;
+        entry.settled = true;
+        inflightDispatches.delete(entry.workerSessionKey);
+        stoppedKeySet.add(entry.workerSessionKey);
+        const liveProgress = buildWorkerLiveProgress(entry.binding, entry);
+        entry.binding.status = 'idle';
+        entry.binding.lastUsedAt = Date.now();
+        workersMutated = true;
+        recordRecentWorker(cleanKey, liveProgress, 'stopped', 'Stopped by user');
+        stoppedWorkers += 1;
+        try {
+          host?.stopSession?.(entry.workerSessionKey);
+        } catch {
+          // ignore
+        }
+      }
+
+      for (const binding of matchingRunningBindings) {
+        if (stoppedKeySet.has(binding.workerSessionKey)) continue;
+        stoppedKeySet.add(binding.workerSessionKey);
+        binding.status = 'idle';
+        binding.lastUsedAt = Date.now();
+        workersMutated = true;
+        stoppedWorkers += 1;
+        try {
+          host?.stopSession?.(binding.workerSessionKey);
+        } catch {
+          // ignore
+        }
+      }
+
+      if (workersMutated) {
+        persistWorkersToDisk();
+      }
+      stopWatchdogIfIdle();
+      lastParentBusyByKey.set(cleanKey, isParentBusy(cleanKey));
+      syncParentBackgroundJobs(cleanKey);
+      emitSseEvent('progress', cleanKey);
+      if (cancelledDag > 0) {
+        emitSseEvent('board', cleanKey);
+      }
+      log(
+        `cascaded parent stop for ${cleanKey}: stopped ${stoppedWorkers} worker(s), cancelled ${cancelledDag} DAG task(s), dropped ${pendingReports.length} pending report(s)`,
+      );
+      return true;
+    } finally {
+      stoppingParents.delete(cleanKey);
+    }
+  }
+
+  function emitSseEvent(
+    event: 'progress' | 'board',
+    parentSessionKey: string,
+    opts?: { skipSessionsSync?: boolean },
+  ): void {
+    if (disposed) return;
+    if (!opts?.skipSessionsSync && (event === 'progress' || event === 'board')) {
+      syncParentBackgroundJobs(parentSessionKey);
+    }
+    if (sseSubscribers.size === 0) return;
     for (const sub of [...sseSubscribers]) {
       if (sub.parentSessionKey && sub.parentSessionKey !== parentSessionKey) continue;
       try {
@@ -2623,6 +3059,11 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
         failedAt: dl.failedAt,
       }));
 
+    const parentBusy = filterKey ? isParentBusyOrWaking(filterKey) : undefined;
+    const pendingDagCount = filterKey ? countPendingDagTasks(filterKey) : undefined;
+    const pendingReportCount = filterKey ? countPendingReports(filterKey) : undefined;
+    const missionActive = filterKey ? syncMissionActive(filterKey) : undefined;
+
     return {
       ok: true,
       parentSessionKey: filterKey,
@@ -2632,6 +3073,10 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
       recentWorkers,
       deadLetters,
       pendingApprovalCount,
+      ...(parentBusy !== undefined ? { parentBusy } : {}),
+      ...(pendingDagCount !== undefined ? { pendingDagCount } : {}),
+      ...(pendingReportCount !== undefined ? { pendingReportCount } : {}),
+      ...(missionActive !== undefined ? { missionActive } : {}),
     };
   }
 
@@ -2758,6 +3203,7 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
       if (fp !== entry.lastProgressFingerprint) {
         entry.lastProgressFingerprint = fp;
         entry.lastActivityAt = now;
+        syncParentBackgroundJobs(entry.parentSessionKey);
       }
 
       const cliCfg = getCliConfig(entry.binding.parentAgent);
@@ -2950,9 +3396,6 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     if (stopped > 0) {
       persistWorkersToDisk();
       stopWatchdogIfIdle();
-      for (const pKey of affectedParents) {
-        emitSseEvent('progress', pKey);
-      }
     }
 
     for (const pKey of affectedParents) {
@@ -2963,6 +3406,10 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
         (pendingLaunchCountByParent.get(pKey) ?? 0) === 0
       ) {
         scheduleParentDelivery(pKey, PARENT_DELIVERY_SETTLE_DELAY_MS);
+      }
+      syncMissionActive(pKey);
+      if (stopped > 0) {
+        emitSseEvent('progress', pKey);
       }
     }
 
@@ -3319,6 +3766,7 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
       ) {
         scheduleParentDelivery(pKey, PARENT_DELIVERY_SETTLE_DELAY_MS);
       }
+      syncMissionActive(pKey);
       emitSseEvent('progress', pKey);
     }
 
@@ -3393,6 +3841,13 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     }
 
     pendingLaunchCountByParent.delete(cleanKey);
+    settlingWorkerCountByParent.delete(cleanKey);
+    activeMissionParents.delete(cleanKey);
+    awaitingBrainAfterReport.delete(cleanKey);
+    lastParentBusyByKey.delete(cleanKey);
+    lastBgJobsSigByParent.delete(cleanKey);
+    parentStopEpoch.delete(cleanKey);
+    parentSettleSeq.delete(cleanKey);
     pendingChecksByParent.delete(cleanKey);
     recentWorkersByParent.delete(cleanKey);
     taskGraph.clearParent(cleanKey);
@@ -3429,6 +3884,7 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
       ) {
         scheduleParentDelivery(pKey, PARENT_DELIVERY_SETTLE_DELAY_MS);
       }
+      syncMissionActive(pKey);
       emitSseEvent('progress', pKey);
     }
   }
@@ -4070,6 +4526,7 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
       const stillRunning = countRunningWorkersForParent(parentSessionKey);
       const promptText = formatDispatchWakeupPrompt(batch, stillRunning);
       const clientRef = `dispatch-report:${crypto.randomUUID()}`;
+      const seqBeforePrompt = parentSettleSeq.get(parentSessionKey) ?? 0;
 
       // Omit `model`/`effort` so parent's remembered model/effort stays intact (zero launchDrift).
       const receipt = await host.prompt({
@@ -4085,16 +4542,31 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
         return;
       }
 
-      for (const item of queuedItems) {
-        reportQueue.ack(parentSessionKey, item.id);
-      }
-      parentRetryCounts.delete(parentSessionKey);
-
       const actualParentKey =
         typeof receipt.sessionKey === 'string' && receipt.sessionKey.trim()
           ? receipt.sessionKey.trim()
           : parentSessionKey;
       const receiptTaskId = typeof receipt.taskId === 'string' && receipt.taskId ? receipt.taskId : null;
+
+      // Guard against closing the dock in the brief window between report ack and Brain turn streaming.
+      const snapAfterPrompt = receiptTaskId ? getSnapForTask(actualParentKey, receiptTaskId) : null;
+      const alreadySettled =
+        (parentSettleSeq.get(actualParentKey) ?? 0) > seqBeforePrompt ||
+        Boolean(snapAfterPrompt && (snapAfterPrompt.phase === 'done' || snapAfterPrompt.phase === 'idle'));
+      if (!alreadySettled) {
+        awaitingBrainAfterReport.set(actualParentKey, {
+          taskId: receiptTaskId,
+          wokenAt: Date.now(),
+        });
+        activeMissionParents.add(actualParentKey);
+        lastParentBusyByKey.set(actualParentKey, true);
+      }
+
+      for (const item of queuedItems) {
+        reportQueue.ack(parentSessionKey, item.id);
+      }
+      parentRetryCounts.delete(parentSessionKey);
+
       if (receiptTaskId) {
         const lastReport = batch[batch.length - 1];
         const msgId = `dr-${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
@@ -4138,6 +4610,10 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
         }
       } else if (!disposed && remaining.length === 0) {
         drainPendingChecks(parentSessionKey);
+      }
+      if (!disposed) {
+        syncMissionActive(parentSessionKey);
+        emitSseEvent('progress', parentSessionKey);
       }
     }
   }
@@ -4187,108 +4663,128 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
 
   async function handleWorkerSettled(entry: InflightDispatch, failure: unknown): Promise<void> {
     if (entry.settled || entry.cancelled || disposed) return;
+    const settleEpoch = parentStopEpoch.get(entry.parentSessionKey) ?? 0;
     entry.settled = true;
-    if (inflightDispatches.get(entry.workerSessionKey) === entry) {
-      inflightDispatches.delete(entry.workerSessionKey);
-    }
-    clearPendingCheckForWorker(entry.parentSessionKey, entry.workerSessionKey);
-    stopWatchdogIfIdle();
-
-    const finalSnap = await resolveFinalSnap(entry.workerSessionKey, entry.taskId);
-    if (entry.cancelled || disposed) return;
-
-    const rawError = extractFailureText(finalSnap, failure);
-    const rawReply = String(finalSnap?.text ?? '').trim();
-    const reply = truncateReplyHeadTail(rawReply, entry.workerSessionKey, MAX_REPLY_CHARS);
-    const toolChangedFiles = extractChangedFilesFromToolCalls(
-      finalSnap?.toolCalls,
-      finalSnap?.subAgents,
-    );
-    const gitChangedFiles = entry.workdir
-      ? collectGitChangedFiles(entry.workdir, entry.baselineChangedFiles)
-      : [];
-    const changedFiles = mergeChangedFiles(gitChangedFiles, toolChangedFiles);
-    const usage = summarizeUsage(finalSnap?.usage);
-
-    let verifyResult: DispatchVerifyResult | null = null;
-    if (!rawError && entry.verifyCommand && entry.workdir) {
-      try {
-        verifyResult = await runVerificationGate(entry.workdir, entry.verifyCommand);
-      } catch (err) {
-        verifyResult = {
-          status: 'failed',
-          command: entry.verifyCommand,
-          exitCode: 1,
-          durationMs: 0,
-          outputTail: err instanceof Error ? err.message : String(err),
-        };
+    incSettlingWorker(entry.parentSessionKey);
+    activeMissionParents.add(entry.parentSessionKey);
+    try {
+      if (inflightDispatches.get(entry.workerSessionKey) === entry) {
+        inflightDispatches.delete(entry.workerSessionKey);
       }
-      if (verifyResult) {
-        workerVerifyResults.set(entry.workerSessionKey, verifyResult);
+      clearPendingCheckForWorker(entry.parentSessionKey, entry.workerSessionKey);
+      stopWatchdogIfIdle();
+
+      const finalSnap = await resolveFinalSnap(entry.workerSessionKey, entry.taskId);
+      if (
+        entry.cancelled ||
+        disposed ||
+        (parentStopEpoch.get(entry.parentSessionKey) ?? 0) !== settleEpoch
+      ) {
+        return;
       }
-    }
 
-    if (entry.cancelled || disposed) return;
+      const rawError = extractFailureText(finalSnap, failure);
+      const rawReply = String(finalSnap?.text ?? '').trim();
+      const reply = truncateReplyHeadTail(rawReply, entry.workerSessionKey, MAX_REPLY_CHARS);
+      const toolChangedFiles = extractChangedFilesFromToolCalls(
+        finalSnap?.toolCalls,
+        finalSnap?.subAgents,
+      );
+      const gitChangedFiles = entry.workdir
+        ? collectGitChangedFiles(entry.workdir, entry.baselineChangedFiles)
+        : [];
+      const changedFiles = mergeChangedFiles(gitChangedFiles, toolChangedFiles);
+      const usage = summarizeUsage(finalSnap?.usage);
 
-    entry.binding.turns += 1;
-    const progressBeforeSettle = buildWorkerLiveProgress(entry.binding, entry);
-    settleBindingForEntry(entry, rawError ? 'error' : 'idle');
+      let verifyResult: DispatchVerifyResult | null = null;
+      if (!rawError && entry.verifyCommand && entry.workdir) {
+        try {
+          verifyResult = await runVerificationGate(entry.workdir, entry.verifyCommand);
+        } catch (err) {
+          verifyResult = {
+            status: 'failed',
+            command: entry.verifyCommand,
+            exitCode: 1,
+            durationMs: 0,
+            outputTail: err instanceof Error ? err.message : String(err),
+          };
+        }
+        if (verifyResult) {
+          workerVerifyResults.set(entry.workerSessionKey, verifyResult);
+        }
+      }
+      if (
+        entry.cancelled ||
+        disposed ||
+        (parentStopEpoch.get(entry.parentSessionKey) ?? 0) !== settleEpoch
+      ) {
+        return;
+      }
 
-    const lastSummary = rawError
-      ? rawError
-      : extractTextPreview(rawReply, 240) ||
-        (changedFiles.length > 0 ? `Changed ${changedFiles.length} file(s)` : 'Completed');
-    recordRecentWorker(
-      entry.parentSessionKey,
-      {
-        ...progressBeforeSettle,
-        changedFilesCount: changedFiles.length,
+      if (entry.cancelled || disposed) return;
+
+      entry.binding.turns += 1;
+      const progressBeforeSettle = buildWorkerLiveProgress(entry.binding, entry);
+      settleBindingForEntry(entry, rawError ? 'error' : 'idle');
+
+      const lastSummary = rawError
+        ? rawError
+        : extractTextPreview(rawReply, 240) ||
+          (changedFiles.length > 0 ? `Changed ${changedFiles.length} file(s)` : 'Completed');
+      recordRecentWorker(
+        entry.parentSessionKey,
+        {
+          ...progressBeforeSettle,
+          changedFilesCount: changedFiles.length,
+          changedFiles,
+          verifyResult,
+          error: rawError,
+        },
+        rawError ? 'error' : 'completed',
+        lastSummary,
+      );
+
+      if (entry.dagTaskId) {
+        taskGraph.markSettled(entry.parentSessionKey, entry.dagTaskId, {
+          status: rawError ? 'failed' : 'completed',
+          summary: lastSummary,
+          error: rawError ?? undefined,
+          verifyResult,
+        });
+        emitSseEvent('board', entry.parentSessionKey);
+        drainReadyDagTasks(entry.parentSessionKey);
+      }
+
+      const report: PendingDispatchReport = {
+        workerSessionKey: entry.workerSessionKey,
+        taskId: entry.taskId,
+        ...(entry.dagTaskId ? { dagTaskId: entry.dagTaskId } : {}),
+        target: entry.target.alias,
+        targetId: entry.target.id,
+        agent: entry.target.agent,
+        model: entry.target.model,
+        inheritedTier: entry.binding.inheritedTier,
+        reused: entry.reused,
+        turns: entry.binding.turns,
+        durationMs: Math.max(0, Date.now() - entry.startedAt),
+        status: rawError ? 'error' : 'completed',
         changedFiles,
-        verifyResult,
-        error: rawError,
-      },
-      rawError ? 'error' : 'completed',
-      lastSummary,
-    );
+        ...(verifyResult ? { verifyResult } : {}),
+        ...(usage ? { usage } : {}),
+        reply,
+        ...(rawError ? { error: rawError } : {}),
+      };
 
-    if (entry.dagTaskId) {
-      taskGraph.markSettled(entry.parentSessionKey, entry.dagTaskId, {
-        status: rawError ? 'failed' : 'completed',
-        summary: lastSummary,
-        error: rawError ?? undefined,
-        verifyResult,
+      reportQueue.enqueue(entry.parentSessionKey, {
+        workerSessionKey: entry.workerSessionKey,
+        targetAlias: entry.target.alias,
+        payload: report,
       });
-      emitSseEvent('board', entry.parentSessionKey);
-      drainReadyDagTasks(entry.parentSessionKey);
+      emitSseEvent('progress', entry.parentSessionKey);
+      scheduleParentDelivery(entry.parentSessionKey, PARENT_DELIVERY_SETTLE_DELAY_MS);
+    } finally {
+      decSettlingWorker(entry.parentSessionKey);
     }
-
-    const report: PendingDispatchReport = {
-      workerSessionKey: entry.workerSessionKey,
-      taskId: entry.taskId,
-      ...(entry.dagTaskId ? { dagTaskId: entry.dagTaskId } : {}),
-      target: entry.target.alias,
-      targetId: entry.target.id,
-      agent: entry.target.agent,
-      model: entry.target.model,
-      inheritedTier: entry.binding.inheritedTier,
-      reused: entry.reused,
-      turns: entry.binding.turns,
-      durationMs: Math.max(0, Date.now() - entry.startedAt),
-      status: rawError ? 'error' : 'completed',
-      changedFiles,
-      ...(verifyResult ? { verifyResult } : {}),
-      ...(usage ? { usage } : {}),
-      reply,
-      ...(rawError ? { error: rawError } : {}),
-    };
-
-    reportQueue.enqueue(entry.parentSessionKey, {
-      workerSessionKey: entry.workerSessionKey,
-      targetAlias: entry.target.alias,
-      payload: report,
-    });
-    emitSseEvent('progress', entry.parentSessionKey);
-    scheduleParentDelivery(entry.parentSessionKey, PARENT_DELIVERY_SETTLE_DELAY_MS);
   }
 
   async function executeDispatchAgent(
@@ -4360,10 +4856,26 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     const effectiveVerifyCommand =
       explicitVerifyCommand || target.verifyCommand || active.cliCfg.verifyCommand || '';
 
-    // DAG registration + file-claim conflict detection (when taskId / dependsOn / claimedFiles provided).
+    // DAG registration + file-claim conflict detection (when taskId / dependsOn / claimedFiles provided,
+    // or when replacing an earlier failed DAG task with a matching description).
     let dagNode = requestedDagTaskId ? taskGraph.getTask(parentSessionKey, requestedDagTaskId) : undefined;
     let fileClaimConflicts: Array<{ file: string; workers: string[] }> = [];
-    if (!fromDagQueue && (requestedDagTaskId || dependsOn.length > 0 || claimedFiles.length > 0)) {
+    const matchesExistingFailedTask =
+      !fromDagQueue &&
+      !requestedDagTaskId &&
+      dependsOn.length === 0 &&
+      claimedFiles.length === 0 &&
+      taskGraph.hasMatchingFailedTask(parentSessionKey, {
+        taskId: '',
+        task,
+        dependsOn: [],
+        claimedFiles: undefined,
+      });
+    if (
+      !fromDagQueue &&
+      (requestedDagTaskId || dependsOn.length > 0 || claimedFiles.length > 0 || matchesExistingFailedTask)
+    ) {
+      activeMissionParents.add(parentSessionKey);
       try {
         dagNode = taskGraph.addTask({
           parentSessionKey,
@@ -4437,6 +4949,7 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
           rawArgs: { ...rawArgs, taskId: dagNode.taskId },
           target,
         });
+        emitSseEvent('progress', parentSessionKey);
         return {
           ok: true,
           message: JSON.stringify({
@@ -4486,6 +4999,13 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     const prevBinding = prevKey ? workerByKey.get(prevKey) ?? null : null;
 
     if (prevBinding && (prevBinding.status === 'running' || prevBinding.status === 'stopping') && !fresh) {
+      if (dagNode && !pendingDagPayloads.has(dagPayloadKey(parentSessionKey, dagNode.taskId))) {
+        taskGraph.markSettled(parentSessionKey, dagNode.taskId, {
+          status: 'failed',
+          error: 'Worker session is busy.',
+        });
+        emitSseEvent('board', parentSessionKey);
+      }
       return {
         ok: false,
         message: JSON.stringify({
@@ -4554,18 +5074,32 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
 
     const provisionalWorkerKey = binding.workerSessionKey;
 
-    const rollbackProvisional = (nextStatus: 'idle' | 'error') => {
+    const rollbackProvisional = (
+      nextStatus: 'idle' | 'error',
+      dagFailure?: { status: 'failed' | 'stopped'; error?: string },
+    ) => {
       if (!canReuse) {
         evictWorkerFromActiveList(binding.workerSessionKey);
       } else {
         binding.status = nextStatus;
         binding.lastUsedAt = Date.now();
       }
+      if (
+        dagNode &&
+        dagFailure &&
+        !pendingDagPayloads.has(dagPayloadKey(parentSessionKey, dagNode.taskId))
+      ) {
+        taskGraph.markSettled(parentSessionKey, dagNode.taskId, {
+          status: dagFailure.status,
+          error: dagFailure.error,
+        });
+        emitSseEvent('board', parentSessionKey);
+      }
       persistWorkersToDisk();
     };
 
     if (signal?.aborted) {
-      rollbackProvisional('idle');
+      rollbackProvisional('idle', { status: 'stopped', error: 'Aborted' });
       return {
         ok: false,
         message: JSON.stringify({
@@ -4581,9 +5115,23 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
 
     // Track concurrent launches before awaiting workdir/prompt so parallel dispatch_agent calls
     // in the same turn never race the Wait-All barrier.
+    const launchEpoch = parentStopEpoch.get(parentSessionKey) ?? 0;
+    activeMissionParents.add(parentSessionKey);
     incPendingLaunch(parentSessionKey);
     try {
       const workdir = await resolveWorkdirForParent(parentSessionKey, explicitWorkdir);
+      if (disposed || (parentStopEpoch.get(parentSessionKey) ?? 0) !== launchEpoch) {
+        rollbackProvisional('idle', { status: 'stopped', error: 'Stopped by user' });
+        return {
+          ok: false,
+          message: JSON.stringify({
+            status: 'aborted',
+            workerSessionKey: provisionalWorkerKey,
+            target: target.alias,
+            agent: target.agent,
+          }),
+        };
+      }
       const baselineChangedFiles = new Set(collectGitChangedFiles(workdir).map((f) => f.path));
 
       const promptSections: string[] = [];
@@ -4626,7 +5174,10 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
       );
 
       if (!receipt || receipt.busy) {
-        rollbackProvisional('idle');
+        rollbackProvisional('idle', {
+          status: 'failed',
+          error: `Worker agent "${target.agent}" is busy.`,
+        });
         return {
           ok: false,
           message: JSON.stringify({
@@ -4648,7 +5199,10 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
       // Reconcile receipt.sessionKey cleanly on both fresh and reused dispatches so we never track a ghost key.
       if (actualWorkerKey !== provisionalWorkerKey) {
         if (!canReuse && inflightDispatches.has(actualWorkerKey)) {
-          rollbackProvisional('error');
+          rollbackProvisional('error', {
+            status: 'failed',
+            error: `Fresh dispatch collided with an already-running session (${actualWorkerKey}).`,
+          });
           return {
             ok: false,
             message: JSON.stringify({
@@ -4671,7 +5225,10 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
       }
 
       if (!taskId) {
-        rollbackProvisional('error');
+        rollbackProvisional('error', {
+          status: 'failed',
+          error: 'Host did not return a taskId for worker turn.',
+        });
         return {
           ok: false,
           message: JSON.stringify({
@@ -4680,6 +5237,25 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
             target: target.alias,
             agent: target.agent,
             error: 'Host did not return a taskId for worker turn.',
+          }),
+        };
+      }
+
+      // If parent was stopped while host.prompt was awaiting, stop this newly launched worker immediately!
+      if (disposed || (parentStopEpoch.get(parentSessionKey) ?? 0) !== launchEpoch) {
+        try {
+          host?.stopSession?.(actualWorkerKey);
+        } catch {
+          // ignore
+        }
+        rollbackProvisional('idle', { status: 'stopped', error: 'Stopped by user' });
+        return {
+          ok: false,
+          message: JSON.stringify({
+            status: 'aborted',
+            workerSessionKey: actualWorkerKey,
+            target: target.alias,
+            agent: target.agent,
           }),
         };
       }
@@ -4694,6 +5270,7 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
           ...(claimedFiles.length > 0 ? { claimedFiles } : {}),
         });
       }
+      const willNotifySpawned = !canReuse && typeof host.noteSpawnedPrompt === 'function';
       if (dagNode) {
         taskGraph.markRunning(
           parentSessionKey,
@@ -4701,7 +5278,7 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
           actualWorkerKey,
           claimedFiles.length > 0 ? claimedFiles : undefined,
         );
-        emitSseEvent('board', parentSessionKey);
+        emitSseEvent('board', parentSessionKey, { skipSessionsSync: willNotifySpawned });
       }
       const inflightEntry: InflightDispatch = {
         workerSessionKey: actualWorkerKey,
@@ -4728,7 +5305,7 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
       };
       inflightDispatches.set(actualWorkerKey, inflightEntry);
       ensureWatchdogRunning();
-      emitSseEvent('progress', parentSessionKey);
+      emitSseEvent('progress', parentSessionKey, { skipSessionsSync: willNotifySpawned });
 
       const msgId = `dp-${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
       const fromTitle = host.titleOverrides?.get(parentSessionKey) || parentSessionKey;
@@ -4751,9 +5328,9 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
       }
 
       // On fresh spawn, link worker under parent in Kitsune's sidebar tree WITHOUT messaging enrollment (via !== 'atom').
-      if (!canReuse && typeof host.noteSpawnedPrompt === 'function') {
+      if (willNotifySpawned) {
         try {
-          await host.noteSpawnedPrompt({
+          await host.noteSpawnedPrompt!({
             from: parentSessionKey,
             sessionKey: actualWorkerKey,
             taskId,
@@ -4761,9 +5338,10 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
             via: 'dispatch',
             quiet: true,
           });
-          host.scheduleSessionsChanged?.();
+          syncParentBackgroundJobs(parentSessionKey, { forceEmit: true });
         } catch {
           // best-effort sidebar nesting
+          syncParentBackgroundJobs(parentSessionKey);
         }
       }
 
@@ -4792,8 +5370,8 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
         }),
       };
     } catch (err) {
-      rollbackProvisional('error');
       const msg = err instanceof Error ? err.message : String(err);
+      rollbackProvisional('error', { status: 'failed', error: msg });
       return {
         ok: false,
         message: JSON.stringify({
@@ -4963,6 +5541,7 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     workerByKey.set(binding.workerSessionKey, binding);
     persistWorkersToDisk();
 
+    activeMissionParents.add(parentSessionKey);
     incPendingLaunch(parentSessionKey);
     try {
       const workdir = await resolveWorkdirForParent(parentSessionKey);
@@ -5486,7 +6065,13 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
   loadWorkersFromDisk();
   reportQueue.load();
   for (const pendingParentKey of reportQueue.getPendingParents()) {
+    activeMissionParents.add(pendingParentKey);
     scheduleParentDelivery(pendingParentKey, PARENT_DELIVERY_SETTLE_DELAY_MS);
+  }
+  for (const dl of reportQueue.getDeadLetters()) {
+    if (dl.parentSessionKey) {
+      activeMissionParents.add(dl.parentSessionKey);
+    }
   }
 
   // Single persistent turn-settlement listener for async worker completion + coalesced parent wakeups.
@@ -5499,6 +6084,12 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
       return;
     }
 
+    parentSettleSeq.set(key, (parentSettleSeq.get(key) ?? 0) + 1);
+    const awaiting = awaitingBrainAfterReport.get(key);
+    if (awaiting && (!tid || !awaiting.taskId || tid === awaiting.taskId || !isParentBusy(key))) {
+      awaitingBrainAfterReport.delete(key);
+    }
+
     if (reportQueue.getPending(key).length > 0) {
       if (isUserStoppedSettlement(key, tid, failure)) {
         for (const item of reportQueue.getPending(key)) {
@@ -5507,10 +6098,15 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
         clearParentDeliveryTimer(key);
         parentRetryCounts.delete(key);
         pendingChecksByParent.delete(key);
+        lastParentBusyByKey.set(key, isParentBusy(key));
+        syncMissionActive(key);
+        emitSseEvent('progress', key);
         log(`dropped buffered dispatch report(s) for user-stopped parent ${key}`);
         return;
       }
       parentRetryCounts.delete(key);
+      lastParentBusyByKey.set(key, isParentBusy(key));
+      syncParentBackgroundJobs(key);
       scheduleParentDelivery(key, PARENT_DELIVERY_SETTLE_DELAY_MS);
       return;
     }
@@ -5518,12 +6114,47 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     if (pendingChecksByParent.has(key)) {
       if (isUserStoppedSettlement(key, tid, failure)) {
         pendingChecksByParent.delete(key);
-        return;
+      } else {
+        drainPendingChecks(key);
       }
-      drainPendingChecks(key);
+    }
+
+    const wasActive = activeMissionParents.has(key);
+    lastParentBusyByKey.set(key, isParentBusy(key));
+    const nowActive = syncMissionActive(key);
+    if (
+      wasActive ||
+      nowActive ||
+      lastBgJobsSigByParent.has(key) ||
+      (hasSseSubscriberFor(key) &&
+        (recentWorkersByParent.has(key) || taskGraph.getTasks(key).length > 0))
+    ) {
+      emitSseEvent('progress', key);
     }
   });
   unsubTurnSettled = typeof maybeUnsub === 'function' ? maybeUnsub : null;
+
+  const maybeUnsubSession = host?.onSession?.((key) => {
+    if (disposed || !key) return;
+    if (inflightDispatches.has(key)) return;
+    const hasDispatchContext =
+      activeMissionParents.has(key) ||
+      recentWorkersByParent.has(key) ||
+      reportQueue.getPending(key).length > 0 ||
+      reportQueue.getDeadLetters(key).length > 0 ||
+      lastBgJobsSigByParent.has(key);
+    if (!hasDispatchContext) return;
+    syncParentBackgroundJobs(key);
+    const busy = isParentBusyOrWaking(key);
+    const prevBusy = lastParentBusyByKey.get(key);
+    if (prevBusy === busy) return;
+    lastParentBusyByKey.set(key, busy);
+    if (!busy && !awaitingBrainAfterReport.has(key)) {
+      syncMissionActive(key);
+    }
+    emitSseEvent('progress', key);
+  });
+  unsubSession = typeof maybeUnsubSession === 'function' ? maybeUnsubSession : null;
 
   const runtimeBridge: AgentDispatchRuntimeBridge = {
     isDelegatedWorker,
@@ -5537,6 +6168,8 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     isLongTool,
     callTool,
     onSessionDeleted,
+    getBackgroundJobsForParent,
+    onParentStopped,
   };
 
   if (options.registerGlobalBridge !== false) {
@@ -5555,6 +6188,14 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
         // ignore
       }
       unsubTurnSettled = null;
+    }
+    if (unsubSession) {
+      try {
+        unsubSession();
+      } catch {
+        // ignore
+      }
+      unsubSession = null;
     }
     for (const timer of parentDeliveryTimers.values()) {
       clearTimeout(timer);
@@ -5587,6 +6228,14 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     workerCorrectionRounds.clear();
     parentRetryCounts.clear();
     pendingLaunchCountByParent.clear();
+    settlingWorkerCountByParent.clear();
+    activeMissionParents.clear();
+    awaitingBrainAfterReport.clear();
+    lastParentBusyByKey.clear();
+    lastBgJobsSigByParent.clear();
+    stoppingParents.clear();
+    parentStopEpoch.clear();
+    parentSettleSeq.clear();
     pendingChecksByParent.clear();
     pendingDagPayloads.clear();
     deliveringParents.clear();
@@ -5620,6 +6269,8 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     subscribeEvents,
     runWatchdogTick,
     onSessionDeleted,
+    getBackgroundJobsForParent,
+    onParentStopped,
     isDelegatedWorker,
     getPermissionTier: getPermissionTierForWorker,
     getDriverPolicy: getDriverPolicyForWorker,

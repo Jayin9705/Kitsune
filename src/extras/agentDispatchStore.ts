@@ -79,6 +79,7 @@ const VALID_TASK_STATUSES = new Set<DispatchTaskStatus>([
   'completed',
   'failed',
   'stopped',
+  'superseded',
 ]);
 const VALID_BOARD_NOTE_KINDS = new Set<DispatchBoardNoteKind>(['note', 'decision', 'file-claim', 'alert']);
 const VALID_WATCHDOG_ALERTS = new Set<DispatchWatchdogAlert>([
@@ -700,6 +701,21 @@ export function normalizeDispatchProgress(raw: unknown, fallbackParentKey: strin
       ? Math.round(obj.pendingApprovalCount)
       : computedPendingApprovals;
 
+  const parentBusy = typeof obj.parentBusy === 'boolean' ? obj.parentBusy : undefined;
+  const pendingDagCount =
+    typeof obj.pendingDagCount === 'number' &&
+    Number.isFinite(obj.pendingDagCount) &&
+    obj.pendingDagCount >= 0
+      ? Math.round(obj.pendingDagCount)
+      : undefined;
+  const pendingReportCount =
+    typeof obj.pendingReportCount === 'number' &&
+    Number.isFinite(obj.pendingReportCount) &&
+    obj.pendingReportCount >= 0
+      ? Math.round(obj.pendingReportCount)
+      : undefined;
+  const missionActive = typeof obj.missionActive === 'boolean' ? obj.missionActive : undefined;
+
   return {
     ok: true,
     parentSessionKey:
@@ -712,6 +728,10 @@ export function normalizeDispatchProgress(raw: unknown, fallbackParentKey: strin
     recentWorkers,
     deadLetters,
     pendingApprovalCount,
+    ...(parentBusy !== undefined ? { parentBusy } : {}),
+    ...(pendingDagCount !== undefined ? { pendingDagCount } : {}),
+    ...(pendingReportCount !== undefined ? { pendingReportCount } : {}),
+    ...(missionActive !== undefined ? { missionActive } : {}),
   };
 }
 
@@ -800,6 +820,9 @@ export function normalizeMissionBoard(raw: unknown, fallbackParentKey = ''): Dis
         updatedAt: typeof t.updatedAt === 'number' && Number.isFinite(t.updatedAt) ? t.updatedAt : 0,
         ...(typeof t.error === 'string' && t.error.trim() ? { error: t.error.trim() } : {}),
         ...(typeof t.summary === 'string' && t.summary.trim() ? { summary: t.summary.trim() } : {}),
+        ...(typeof t.supersededBy === 'string' && t.supersededBy.trim()
+          ? { supersededBy: t.supersededBy.trim() }
+          : {}),
       });
     }
   }
@@ -947,7 +970,11 @@ export const agentDispatchApi = {
   subscribeProgressEvents(
     parentSessionKey: string,
     onUpdate: (res: DispatchProgressResponse) => void,
-    options?: { pollIntervalMs?: number; onError?: (err: Error) => void },
+    options?: {
+      pollIntervalMs?: number;
+      onError?: (err: Error) => void;
+      onBoard?: (board: DispatchMissionBoardResponse) => void;
+    },
   ): () => void {
     const cleanKey = parentSessionKey.trim();
     if (!cleanKey) return () => {};
@@ -1046,7 +1073,24 @@ export const agentDispatchApi = {
           }
         };
 
+        const handleBoardMessage = (ev: MessageEvent) => {
+          if (disposed || !options?.onBoard || typeof ev.data !== 'string' || !ev.data.trim()) return;
+          try {
+            const parsed = JSON.parse(ev.data) as Record<string, unknown>;
+            if (parsed && typeof parsed === 'object') {
+              const payload =
+                parsed.board && typeof parsed.board === 'object' ? parsed.board : parsed;
+              options.onBoard(normalizeMissionBoard(payload, cleanKey));
+            }
+          } catch {
+            // ignore keepalive / non-JSON frames
+          }
+        };
+
         es.addEventListener('progress', handleMessage as EventListener);
+        if (options?.onBoard) {
+          es.addEventListener('board', handleBoardMessage as EventListener);
+        }
         es.onmessage = handleMessage;
         es.onopen = () => {
           stopPolling();

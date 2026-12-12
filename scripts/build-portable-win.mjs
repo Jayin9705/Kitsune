@@ -330,8 +330,8 @@ function verifyInputs() {
       'a10==="vibe"&&await this["vibeDriver"]?.["releaseIdleWarm"]("agent update")',
     ],
     [
-      'Mistral Vibe config.toml CRLF/BOM/section guard (liteVibeEnsureModelInConfig)',
-      'if (/^\\[\\[\\s*models\\s*\\]\\]\\s*(?:#.*)?$/i.test(line)) { inModels = true; continue; }',
+      'Mistral Vibe config.toml inline models/auto-heal/CRLF/BOM guard (liteVibeEnsureModelInConfig)',
+      'const _builtinNative = new Set(["devstral-2", "devstral-small", "devstral-medium", "mistral-vibe-cli-latest", "mistral-vibe-cli-with-tools", "mistral-large-latest", "mistral-medium-latest", "mistral-large-4-0", "mistral-medium-3.5"]);',
     ],
     [
       'Mistral Vibe openSelection & non-thinking resilience (liteVibeApplySelection)',
@@ -380,6 +380,14 @@ function verifyInputs() {
     [
       'agent-dispatch host.deleteSession cleanup hook',
       'globalThis["__kitsuneAgentDispatch"]?.["onSessionDeleted"]?.(b10)',
+    ],
+    [
+      'agent-dispatch Host.infoToRow parent backgroundJobs projection',
+      'globalThis["__kitsuneAgentDispatch"]?.["getBackgroundJobsForParent"]?.(b10["sessionKey"])',
+    ],
+    [
+      'agent-dispatch Host.stopSession parent cascade stop hook',
+      'globalThis["__kitsuneAgentDispatch"]?.["onParentStopped"]?.(a10)',
     ],
     [
       'telemetry unconditional TTFT capture (Runner bB)',

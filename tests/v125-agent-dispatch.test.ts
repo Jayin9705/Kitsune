@@ -46,27 +46,78 @@ function extractBalancedBlock(source: string, startIdx: number): string {
   let inSingle = false;
   let inDouble = false;
   let inTemplate = false;
+  let inRegex = false;
+  let inRegexClass = false;
+  let inLineComment = false;
+  let inBlockComment = false;
   let escaped = false;
+  let prevNonWs = '{';
   for (let i = openBrace; i < source.length; i++) {
     const ch = source[i];
+    if (inLineComment) {
+      if (ch === '\n') inLineComment = false;
+      continue;
+    }
+    if (inBlockComment) {
+      if (ch === '*' && source[i + 1] === '/') {
+        inBlockComment = false;
+        i += 1;
+      }
+      continue;
+    }
     if (escaped) {
       escaped = false;
       continue;
     }
-    if (ch === '\\' && (inSingle || inDouble || inTemplate)) {
+    if (ch === '\\' && (inSingle || inDouble || inTemplate || inRegex)) {
       escaped = true;
       continue;
     }
+    if (inRegex) {
+      if (inRegexClass) {
+        if (ch === ']') inRegexClass = false;
+      } else if (ch === '[') {
+        inRegexClass = true;
+      } else if (ch === '/') {
+        inRegex = false;
+        prevNonWs = '/';
+      }
+      continue;
+    }
     if (inSingle) {
-      if (ch === "'") inSingle = false;
+      if (ch === "'") {
+        inSingle = false;
+        prevNonWs = "'";
+      }
       continue;
     }
     if (inDouble) {
-      if (ch === '"') inDouble = false;
+      if (ch === '"') {
+        inDouble = false;
+        prevNonWs = '"';
+      }
       continue;
     }
     if (inTemplate) {
-      if (ch === '`') inTemplate = false;
+      if (ch === '`') {
+        inTemplate = false;
+        prevNonWs = '`';
+      }
+      continue;
+    }
+    if (ch === '/' && source[i + 1] === '/') {
+      inLineComment = true;
+      i += 1;
+      continue;
+    }
+    if (ch === '/' && source[i + 1] === '*') {
+      inBlockComment = true;
+      i += 1;
+      continue;
+    }
+    if (ch === '/' && '(=,:[!&|?{};~+-*%^<>'.includes(prevNonWs)) {
+      inRegex = true;
+      inRegexClass = false;
       continue;
     }
     if (ch === "'") {
@@ -81,10 +132,15 @@ function extractBalancedBlock(source: string, startIdx: number): string {
       inTemplate = true;
       continue;
     }
-    if (ch === '{') depth += 1;
-    else if (ch === '}') {
+    if (ch === '{') {
+      depth += 1;
+      prevNonWs = '{';
+    } else if (ch === '}') {
       depth -= 1;
+      prevNonWs = '}';
       if (depth === 0) return source.slice(startIdx, i + 1);
+    } else if (!/\s/.test(ch)) {
+      prevNonWs = ch;
     }
   }
   throw new Error(`Unbalanced block starting at ${startIdx}`);
@@ -1670,6 +1726,8 @@ describe('purify-server.mjs: 100% Idempotency, All 8 Mistral Vibe Bug Fixes & Ag
       'dispatchPiEnv',
       'dispatchDshEnv',
       'dispatchDeleteSession',
+      'dispatchParentBackgroundJobs',
+      'dispatchParentStop',
       // Telemetry fixes
       'ttfbExpose',
       'telemetryRunnerTtfbField',
@@ -1767,6 +1825,227 @@ describe('purify-server.mjs: 100% Idempotency, All 8 Mistral Vibe Bug Fixes & Ag
     const finalToml = fs.readFileSync(cfgPath, 'utf8');
     expect(finalToml.match(/alias = "deepseek-v4-1-flash-1017"/g)).toHaveLength(1);
     expect(finalToml.startsWith('\uFEFF')).toBe(false);
+  });
+
+  it('verifies Vibe config.toml inline models = [...] handling, mixed-file auto-healing, deduplication, thinking preservation & _vibeEnv heal hook', () => {
+    const idx = patchedSrc.indexOf('function liteVibeEnsureModelInConfig(');
+    const block = extractBalancedBlock(patchedSrc, idx);
+    const makeFn = (opts?: { lastNativeIds?: Set<string> | null; cacheNativeIds?: Set<string> | null }) =>
+      vm.runInNewContext(`${block}; liteVibeEnsureModelInConfig`, {
+        require,
+        process,
+        liteStripWinLongPath: (s: string) => s,
+        liteVibeCache: opts?.cacheNativeIds ? { _nativeIds: opts.cacheNativeIds } : null,
+        liteVibeLastNativeIds: opts?.lastNativeIds ?? null,
+      }) as (dir: string, modelId?: string) => boolean;
+
+    const fn = makeFn({ lastNativeIds: new Set(['probe-native-model']) });
+
+    // 1) Cold-boot built-in native models (including Vibe 3.1.4 mistral-large-4-0 & mistral-medium-3.5) + persisted native IDs
+    const cleanDir = makeTmpDir('kitsune-vibe-native-');
+    expect(fn(cleanDir, 'mistral-large-4-0')).toBe(false);
+    expect(fn(cleanDir, 'mistral-medium-3.5')).toBe(false);
+    expect(fn(cleanDir, 'probe-native-model')).toBe(false);
+    expect(fn(cleanDir, '')).toBe(false);
+    expect(fs.existsSync(path.join(cleanDir, 'config.toml'))).toBe(false);
+
+    // 2) Exact production crash: mixed inline models = [...] + [[models]] auto-heals even for empty/native modelId
+    const mixedDir = makeTmpDir('kitsune-vibe-mixed-');
+    const mixedCfg = path.join(mixedDir, 'config.toml');
+    fs.writeFileSync(
+      mixedCfg,
+      [
+        'models = [',
+        '    { thinking = "high", alias = "mistral-large-4-0" },',
+        ']',
+        '',
+        '[[models]]',
+        'name = "mistral-large-4-0"',
+        'provider = "mistral"',
+        'alias = "mistral-large-4-0"',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    expect(fn(mixedDir, '')).toBe(true); // heals even with empty modelId!
+    expect(fn(mixedDir, 'mistral-large-4-0')).toBe(false); // 100% idempotent after heal
+    expect(fn(mixedDir, '')).toBe(false);
+    const healedExact = fs.readFileSync(mixedCfg, 'utf8');
+    expect(healedExact).not.toMatch(/^\s*models\s*=\s*\[/m);
+    expect(healedExact.match(/^\[\[models\]\]/gm)).toHaveLength(1);
+    expect(healedExact).toContain('name = "mistral-large-4-0"');
+    expect(healedExact).toContain('provider = "mistral"');
+    expect(healedExact).toContain('alias = "mistral-large-4-0"');
+    expect(healedExact).toContain('thinking = "high"');
+
+    // 3) Mixed file also heals when called directly with a native modelId (e.g. cold boot dispatch)
+    fs.writeFileSync(
+      mixedCfg,
+      '\uFEFFmodels = [\r\n    { thinking = "high", alias = "mistral-large-4-0" },\r\n]\r\n\r\n[[models]]\r\nname = "mistral-large-4-0"\r\nprovider = "mistral"\r\nalias = "mistral-large-4-0"\r\n',
+      'utf8',
+    );
+    expect(fn(mixedDir, 'mistral-large-4-0')).toBe(true);
+    expect(fn(mixedDir, 'mistral-large-4-0')).toBe(false);
+    const healedFromNative = fs.readFileSync(mixedCfg, 'utf8');
+    expect(healedFromNative.startsWith('\uFEFF')).toBe(false);
+    expect(healedFromNative).not.toMatch(/^\s*models\s*=\s*\[/m);
+    expect(healedFromNative.match(/^\[\[models\]\]/gm)).toHaveLength(1);
+    expect(healedFromNative).toContain('thinking = "high"');
+
+    // 4) Clean inline models = [...] keeps valid file untouched for native or already-complete models,
+    //    and converts cleanly to [[models]] (preserving root keys & later sections!) when adding a new model
+    const inlineDir = makeTmpDir('kitsune-vibe-inline-');
+    const inlineCfg = path.join(inlineDir, 'config.toml');
+    const inlineSrc = [
+      'active_model = "mistral-large-4-0"',
+      'models = [',
+      '    # user overrides',
+      '    { thinking = "high", alias = "mistral-medium-3.5" }, # native partial override',
+      '    { name = "codestral-2508", provider = "mistral", alias = "codestral-2508", thinking_levels = ["low", "high"] },',
+      ']',
+      'theme = "auto"',
+      '',
+      '[tools.bash]',
+      'allowlist = ["git"]',
+      '',
+    ].join('\r\n');
+    fs.writeFileSync(inlineCfg, '\uFEFF' + inlineSrc, 'utf8');
+
+    // Native model & already-complete inline model must be clean no-ops
+    expect(fn(inlineDir, 'mistral-medium-3.5')).toBe(false);
+    expect(fn(inlineDir, 'codestral-2508')).toBe(false);
+
+    // Adding a brand-new non-native model converts inline -> [[models]] without corrupting root keys
+    expect(fn(inlineDir, 'deepseek-v4-1-flash-1017')).toBe(true);
+    expect(fn(inlineDir, 'deepseek-v4-1-flash-1017')).toBe(false); // idempotent!
+    const converted = fs.readFileSync(inlineCfg, 'utf8');
+    expect(converted.startsWith('\uFEFF')).toBe(false);
+    expect(converted).not.toMatch(/^\s*models\s*=\s*\[/m);
+    expect(converted.match(/^\[\[models\]\]/gm)).toHaveLength(3);
+    // Root keys MUST remain above [tools.bash] and above [[models]] (valid TOML root scoping!)
+    expect(converted.indexOf('active_model = "mistral-large-4-0"')).toBeLessThan(converted.indexOf('[tools.bash]'));
+    expect(converted.indexOf('theme = "auto"')).toBeLessThan(converted.indexOf('[tools.bash]'));
+    expect(converted.indexOf('[tools.bash]')).toBeLessThan(converted.indexOf('[[models]]'));
+    // Native partial override keeps thinking = "high" and must NOT synthesize a bogus name = "mistral-medium-3.5"
+    expect(converted).toContain('alias = "mistral-medium-3.5"\nthinking = "high"');
+    expect(converted).not.toContain('name = "mistral-medium-3.5"');
+    // Existing custom inline entry preserved including nested array
+    expect(converted).toContain('thinking_levels = ["low", "high"]');
+    // Newly added model present once
+    expect(converted).toContain('name = "deepseek-v4-1-flash-1017"\nprovider = "mistral"\nalias = "deepseek-v4-1-flash-1017"');
+
+    // 5) Single-line inline entry for a non-native model missing name/provider gets completed & converted
+    const partialCustomDir = makeTmpDir('kitsune-vibe-partial-');
+    const partialCustomCfg = path.join(partialCustomDir, 'config.toml');
+    fs.writeFileSync(partialCustomCfg, 'models = [{ thinking = "medium", alias = "codestral-2508" }]\n', 'utf8');
+    expect(fn(partialCustomDir, 'codestral-2508')).toBe(true);
+    expect(fn(partialCustomDir, 'codestral-2508')).toBe(false);
+    const completedCustom = fs.readFileSync(partialCustomCfg, 'utf8');
+    expect(completedCustom).not.toMatch(/^\s*models\s*=\s*\[/m);
+    expect(completedCustom.match(/^\[\[models\]\]/gm)).toHaveLength(1);
+    expect(completedCustom).toContain('name = "codestral-2508"');
+    expect(completedCustom).toContain('provider = "mistral"');
+    expect(completedCustom).toContain('alias = "codestral-2508"');
+    expect(completedCustom).toContain('thinking = "medium"');
+
+    // 6) Empty inline models = [] converts cleanly without mixed syntax
+    const emptyArrDir = makeTmpDir('kitsune-vibe-empty-arr-');
+    const emptyArrCfg = path.join(emptyArrDir, 'config.toml');
+    fs.writeFileSync(emptyArrCfg, 'models = []\n', 'utf8');
+    expect(fn(emptyArrDir, 'codestral-2508')).toBe(true);
+    expect(fn(emptyArrDir, 'codestral-2508')).toBe(false);
+    const fromEmptyArr = fs.readFileSync(emptyArrCfg, 'utf8');
+    expect(fromEmptyArr).not.toMatch(/^\s*models\s*=\s*\[/m);
+    expect(fromEmptyArr.match(/^\[\[models\]\]/gm)).toHaveLength(1);
+    expect(fromEmptyArr).toContain('alias = "codestral-2508"');
+
+    // 7) Complex corrupted file: preserves custom provider (first-defined-wins), keeps distinct aliases
+    //    sharing the same name separate, preserves comments before next section, and adds new model in one pass
+    const complexDir = makeTmpDir('kitsune-vibe-complex-');
+    const complexCfg = path.join(complexDir, 'config.toml');
+    fs.writeFileSync(
+      complexCfg,
+      [
+        'models = [',
+        '    { name = "devstral", provider = "llamacpp", alias = "local-dev", thinking = "high", note = "a, b } ] # ok" },',
+        '    { name = "mistral-vibe-cli-latest", provider = "mistral", alias = "fast", temperature = 0.0 },',
+        ']',
+        '',
+        '[[models]]',
+        'name = "local-dev"',
+        'provider = "mistral"',
+        'alias = "local-dev"',
+        '',
+        '[[models]]',
+        'name = "mistral-vibe-cli-latest"',
+        'provider = "mistral"',
+        'alias = "creative"',
+        'temperature = 0.9',
+        '',
+        '# Provider table comment',
+        '[[providers]]',
+        'name = "llamacpp"',
+        'api_base = "http://127.0.0.1:8080/v1"',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    expect(fn(complexDir, 'zai-glm-5-4')).toBe(true);
+    expect(fn(complexDir, 'zai-glm-5-4')).toBe(false);
+    const healedComplex = fs.readFileSync(complexCfg, 'utf8');
+    expect(healedComplex).not.toMatch(/^\s*models\s*=\s*\[/m);
+    // 4 distinct models: local-dev (deduped!), fast, creative (NOT merged with fast!), zai-glm-5-4
+    expect(healedComplex.match(/^\[\[models\]\]/gm)).toHaveLength(4);
+    expect(healedComplex).toContain('name = "devstral"\nprovider = "llamacpp"\nalias = "local-dev"\nthinking = "high"\nnote = "a, b } ] # ok"');
+    expect(healedComplex).toContain('alias = "fast"');
+    expect(healedComplex).toContain('alias = "creative"');
+    expect(healedComplex).toContain('alias = "zai-glm-5-4"');
+    expect(healedComplex).toContain('# Provider table comment\n[[providers]]');
+
+    // 8) Duplicate top-level models = [...] declarations also auto-heal cleanly
+    const dupInlineDir = makeTmpDir('kitsune-vibe-dup-inline-');
+    const dupInlineCfg = path.join(dupInlineDir, 'config.toml');
+    fs.writeFileSync(
+      dupInlineCfg,
+      'models = [{ thinking = "high", alias = "mistral-large-4-0" }]\nmodels = [{ name = "mistral-large-4-0", provider = "mistral", alias = "mistral-large-4-0" }]\n',
+      'utf8',
+    );
+    expect(fn(dupInlineDir, '')).toBe(true);
+    expect(fn(dupInlineDir, '')).toBe(false);
+    const healedDup = fs.readFileSync(dupInlineCfg, 'utf8');
+    expect(healedDup).not.toMatch(/^\s*models\s*=\s*\[/m);
+    expect(healedDup.match(/^\[\[models\]\]/gm)).toHaveLength(1);
+    expect(healedDup).toContain('thinking = "high"');
+
+    // 9) makeMistralVibeDriver._vibeEnv heals corrupted config.toml even when input.model is absent/empty
+    const drvIdx = patchedSrc.indexOf('function makeMistralVibeDriver(command,log){');
+    const drvBlock = extractBalancedBlock(patchedSrc, drvIdx);
+    const envHealDir = makeTmpDir('kitsune-vibe-env-heal-');
+    const envHealCfg = path.join(envHealDir, 'config.toml');
+    fs.writeFileSync(
+      envHealCfg,
+      'models = [{ thinking = "high", alias = "mistral-large-4-0" }]\n\n[[models]]\nname = "mistral-large-4-0"\nprovider = "mistral"\nalias = "mistral-large-4-0"\n',
+      'utf8',
+    );
+    const driver = vm.runInNewContext(`${block}\n${drvBlock}\nmakeMistralVibeDriver("vibe-acp", () => {})`, {
+      require,
+      process,
+      Ww: class { constructor(_cfg: unknown) {} },
+      Cf: () => ({ env: {} }),
+      liteVibeActiveEnv: () => ({ VIBE_HOME: envHealDir }),
+      liteVibeWarmMax: () => 1,
+      liteVibeConfigMtime: () => null,
+      liteVibeApplySelection: async () => {},
+      liteStripWinLongPath: (s: string) => s,
+      liteVibeCache: null,
+      liteVibeLastNativeIds: null,
+      z8: () => ({}),
+    }) as { _vibeEnv: (input?: { model?: string }) => Record<string, string> };
+    driver._vibeEnv({});
+    const envHealedText = fs.readFileSync(envHealCfg, 'utf8');
+    expect(envHealedText).not.toMatch(/^\s*models\s*=\s*\[/m);
+    expect(envHealedText.match(/^\[\[models\]\]/gm)).toHaveLength(1);
+    expect(envHealedText).toContain('thinking = "high"');
   });
 
   it('verifies Vibe Fix #4/#5/#6/#8: applySelection (warm WeakMap, non-thinking skip, stale mode, dispatch hook), usageUpdate without cachedTokens, proxy we, .env regex', async () => {
@@ -1896,6 +2175,14 @@ describe('purify-server.mjs: 100% Idempotency, All 8 Mistral Vibe Bug Fixes & Ag
       liteGenericAccountDir: () => acctDir,
     }) as (acct: { id: string; kind: string }) => string | null;
     expect(readKeyFn({ id: 'v1', kind: 'home' })).toBe('msk-crlf-999');
+
+    // Verify Host.infoToRow parent backgroundJobs projection & Host.stopSession cascade hook
+    expect(patchedSrc).toContain(
+      '_kdj=globalThis["__kitsuneAgentDispatch"]?.["getBackgroundJobsForParent"]?.(b10["sessionKey"])',
+    );
+    expect(patchedSrc).toContain(
+      'globalThis["__kitsuneAgentDispatch"]?.["onParentStopped"]?.(a10)',
+    );
   });
 
   it('verifies Layer-2 MCP signature hooks (Bdr &dp=, FAe.handshakeFacts, pi/dsh env) and Hub.runNow {system, prefix} consumption', async () => {

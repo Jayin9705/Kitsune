@@ -272,6 +272,14 @@ export interface DispatchProgressResponse {
   deadLetters?: DispatchDeadLetterSummary[];
   /** Count of workers currently blocked awaiting user approval/interaction. */
   pendingApprovalCount?: number;
+  /** True while the parent Brain session is actively running or awaiting a follow-up turn. */
+  parentBusy?: boolean;
+  /** Count of queued/blocked DAG tasks waiting to launch for this parent session. */
+  pendingDagCount?: number;
+  /** Count of undelivered, settling, or in-flight worker reports pending Brain wakeup. */
+  pendingReportCount?: number;
+  /** Server-authoritative flag: true while a dispatch mission is still active; false once Brain settles idle. */
+  missionActive?: boolean;
 }
 
 export interface DispatchDiffFile {
@@ -298,7 +306,8 @@ export type DispatchTaskStatus =
   | 'running'
   | 'completed'
   | 'failed'
-  | 'stopped';
+  | 'stopped'
+  | 'superseded';
 
 export interface DispatchTaskNode {
   taskId: string;
@@ -315,6 +324,8 @@ export interface DispatchTaskNode {
   updatedAt: number;
   error?: string;
   summary?: string;
+  /** When `status === 'superseded'`, the taskId of the replacement task that took over this work. */
+  supersededBy?: string;
 }
 
 export type DispatchBoardNoteKind = 'note' | 'decision' | 'file-claim' | 'alert';

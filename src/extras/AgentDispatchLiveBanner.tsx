@@ -44,6 +44,12 @@ export interface AgentDispatchLiveBannerProps {
   onOpenSession?: (sessionKey: string) => void;
   /** Optional polling interval override (ms) for testing. */
   pollIntervalMs?: number;
+  /** Optional initial progress snapshot for SSR / deterministic unit testing. */
+  initialProgress?: DispatchProgressResponse | null;
+  /** Optional initial mission board snapshot for SSR / deterministic unit testing. */
+  initialBoard?: DispatchMissionBoardResponse | null;
+  /** Optional initial active tab for SSR / deterministic unit testing. */
+  initialTab?: 'workers' | 'board' | 'notes';
 }
 
 export interface LiveBannerCopy {
@@ -94,6 +100,7 @@ export interface LiveBannerCopy {
   boardRound: (n: number) => string;
   boardWaitingDeps: string;
   boardWaitingRefs: (refs: string) => string;
+  boardSupersededBy: (target: string) => string;
   steerToggle: string;
   detailsShow: string;
   detailsHide: string;
@@ -105,6 +112,7 @@ export interface LiveBannerCopy {
   statusCompleted: string;
   statusFailed: string;
   statusStopped: string;
+  statusSuperseded: string;
   statusIdle: string;
   statusAwaitingApproval: string;
   verifyLabels: Record<DispatchVerifyStatus, string>;
@@ -162,6 +170,7 @@ export const LIVE_COPY: Record<ExtrasLocale, LiveBannerCopy> = {
     boardRound: (n) => `第 ${n} 轮`,
     boardWaitingDeps: '等待前置',
     boardWaitingRefs: (refs) => `等待 ${refs}`,
+    boardSupersededBy: (target) => `已改派至 ${target}`,
     steerToggle: '纠偏',
     detailsShow: '详情',
     detailsHide: '收起',
@@ -173,6 +182,7 @@ export const LIVE_COPY: Record<ExtrasLocale, LiveBannerCopy> = {
     statusCompleted: '已完成',
     statusFailed: '失败',
     statusStopped: '已停止',
+    statusSuperseded: '已改派',
     statusIdle: '空闲',
     statusAwaitingApproval: '待审批',
     verifyLabels: {
@@ -188,6 +198,7 @@ export const LIVE_COPY: Record<ExtrasLocale, LiveBannerCopy> = {
       completed: '已完成',
       failed: '失败',
       stopped: '已停止',
+      superseded: '已改派',
     },
     noteKindLabels: {
       note: '笔记',
@@ -250,6 +261,7 @@ export const LIVE_COPY: Record<ExtrasLocale, LiveBannerCopy> = {
     boardRound: (n) => `Round ${n}`,
     boardWaitingDeps: 'Waiting on dependency',
     boardWaitingRefs: (refs) => `Waiting ${refs}`,
+    boardSupersededBy: (target) => `Reassigned to ${target}`,
     steerToggle: 'Steer',
     detailsShow: 'Details',
     detailsHide: 'Hide',
@@ -261,6 +273,7 @@ export const LIVE_COPY: Record<ExtrasLocale, LiveBannerCopy> = {
     statusCompleted: 'Done',
     statusFailed: 'Failed',
     statusStopped: 'Stopped',
+    statusSuperseded: 'Reassigned',
     statusIdle: 'Idle',
     statusAwaitingApproval: 'Approval',
     verifyLabels: {
@@ -276,6 +289,7 @@ export const LIVE_COPY: Record<ExtrasLocale, LiveBannerCopy> = {
       completed: 'Done',
       failed: 'Failed',
       stopped: 'Stopped',
+      superseded: 'Reassigned',
     },
     noteKindLabels: {
       note: 'Note',
@@ -338,6 +352,7 @@ export const LIVE_COPY: Record<ExtrasLocale, LiveBannerCopy> = {
     boardRound: (n) => `第 ${n} ラウンド`,
     boardWaitingDeps: '依存待ち',
     boardWaitingRefs: (refs) => `${refs} 待ち`,
+    boardSupersededBy: (target) => `${target} に再割当`,
     steerToggle: '修正',
     detailsShow: '詳細',
     detailsHide: '閉じる',
@@ -349,6 +364,7 @@ export const LIVE_COPY: Record<ExtrasLocale, LiveBannerCopy> = {
     statusCompleted: '完了',
     statusFailed: '失敗',
     statusStopped: '停止済み',
+    statusSuperseded: '再割当',
     statusIdle: '待機中',
     statusAwaitingApproval: '承認待ち',
     verifyLabels: {
@@ -364,6 +380,7 @@ export const LIVE_COPY: Record<ExtrasLocale, LiveBannerCopy> = {
       completed: '完了',
       failed: '失敗',
       stopped: '停止済み',
+      superseded: '再割当',
     },
     noteKindLabels: {
       note: 'メモ',
@@ -501,6 +518,8 @@ export interface MissionChecklistProgress {
   total: number;
   completed: number;
   active: number;
+  failed: number;
+  superseded: number;
   percent: number;
   round: number;
 }
@@ -510,24 +529,129 @@ export interface MissionRoundContext {
   recentWorkers: readonly DispatchWorkerLiveProgress[];
 }
 
+export interface DispatchPanelVisibilityInput {
+  hasSessionKey: boolean;
+  activeWorkersCount: number;
+  recentWorkersCount: number;
+  deadLettersCount: number;
+  pendingApprovalCount: number;
+  pendingDagCount: number;
+  pendingReportCount: number;
+  parentBusy: boolean;
+  /** Server-authoritative mission lifecycle flag (true while active/synthesizing; false once Brain settles idle). */
+  missionActive?: boolean;
+  dismissed: boolean;
+}
+
 /**
- * Derives the board strip from task states. Worker turns are intentionally not
- * counted here: a reused worker session can have many prior turns, while the
- * current mission still starts at round one.
+ * Determines whether the collaboration dock should be visible.
+ * Automatically closes once the Brain finishes its turn and is idle with no
+ * active workers, no pending/blocked DAG tasks, no pending reports, no pending
+ * approvals, and no dead-letter delivery failures.
+ */
+export function shouldShowDispatchLiveBanner(input: DispatchPanelVisibilityInput): boolean {
+  if (!input.hasSessionKey) return false;
+
+  const hasActiveWork =
+    input.activeWorkersCount > 0 ||
+    input.pendingApprovalCount > 0 ||
+    input.pendingDagCount > 0 ||
+    input.pendingReportCount > 0;
+
+  // Always show while workers are running, DAG tasks are queued/blocked, approvals are pending,
+  // or worker reports are still being delivered.
+  if (hasActiveWork) return true;
+
+  // Keep dead-letter delivery failures visible until manually dismissed.
+  if (input.deadLettersCount > 0) {
+    return !input.dismissed;
+  }
+
+  // Nothing left to display at all.
+  if (input.recentWorkersCount === 0) return false;
+
+  // Respect manual dismiss while Brain is synthesizing settled results.
+  if (input.dismissed) return false;
+
+  // Auto-close once Brain considers the mission finished (idle or missionActive === false).
+  if (input.missionActive === false) return false;
+  if (!input.parentBusy) return false;
+
+  return true;
+}
+
+/**
+ * Derives the board strip from task states. Superseded failed tasks that were
+ * reassigned to another worker are excluded from `total` and `failed` counts
+ * so progress reflects real deliverables (e.g. 4/4 = 100% rather than 4/5).
  */
 export function getMissionChecklistProgress(
   tasks: readonly DispatchTaskNode[],
 ): MissionChecklistProgress {
-  const total = tasks.length;
-  const completed = tasks.filter((task) => task.status === 'completed').length;
-  const active = tasks.filter((task) => task.status === 'running').length;
+  const superseded = tasks.filter((task) => task.status === 'superseded').length;
+  const effectiveTasks = tasks.filter((task) => task.status !== 'superseded');
+  const total = effectiveTasks.length;
+  const completed = effectiveTasks.filter((task) => task.status === 'completed').length;
+  const active = effectiveTasks.filter((task) => task.status === 'running').length;
+  const failed = effectiveTasks.filter((task) => task.status === 'failed').length;
   return {
     total,
     completed,
     active,
+    failed,
+    superseded,
     percent: total > 0 ? Math.min(100, Math.max(0, Math.round((completed / total) * 100))) : 0,
     round: 1,
   };
+}
+
+/**
+ * Returns true when a failed worker's task was superseded/reassigned to a
+ * subsequent task (or retried on another worker under the same taskId).
+ */
+export function isWorkerSuperseded(
+  worker: Pick<DispatchWorkerLiveProgress, 'workerSessionKey' | 'taskId' | 'status' | 'lastStatus'>,
+  tasks: readonly DispatchTaskNode[],
+): boolean {
+  const isFailedWorker = worker.status === 'error' || worker.lastStatus === 'error';
+  if (!isFailedWorker || tasks.length === 0) return false;
+
+  const byWorker = tasks.filter((t) => t.workerSessionKey === worker.workerSessionKey);
+  if (byWorker.length > 0) {
+    const latest = byWorker.reduce((a, b) => (b.updatedAt >= a.updatedAt ? b : a));
+    if (latest.status === 'superseded') return true;
+  }
+
+  const cleanTaskId = worker.taskId?.trim();
+  if (cleanTaskId) {
+    const byId = tasks.find((t) => t.taskId === cleanTaskId);
+    if (byId) {
+      if (byId.status === 'superseded') return true;
+      if (
+        byId.workerSessionKey &&
+        byId.workerSessionKey !== worker.workerSessionKey &&
+        byId.status !== 'failed'
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function findReplacementTaskLabel(
+  tasks: readonly DispatchTaskNode[],
+  supersededTask: DispatchTaskNode | null | undefined,
+): string {
+  if (!supersededTask) return '';
+  if (supersededTask.supersededBy) {
+    const replacement = tasks.find((t) => t.taskId === supersededTask.supersededBy);
+    if (replacement) {
+      return replacement.targetAlias || summarizeTaskTitle(replacement.task, 34) || replacement.taskId;
+    }
+    return supersededTask.supersededBy;
+  }
+  return '';
 }
 
 /** Finds the live/recent worker linked to a dependency-graph node. */
@@ -666,7 +790,20 @@ interface WorkerLiveAction {
 function extractWorkerLiveAction(
   worker: DispatchWorkerLiveProgress,
   copy: LiveBannerCopy,
+  options?: { superseded?: boolean; replacementLabel?: string },
 ): WorkerLiveAction {
+  if (options?.superseded) {
+    const reassignedCopy = options.replacementLabel
+      ? copy.boardSupersededBy(options.replacementLabel)
+      : cleanSingleLine(worker.error, 120) || copy.statusSuperseded;
+    return {
+      prefix: '↪',
+      verb: copy.statusSuperseded,
+      text: reassignedCopy,
+      isDone: false,
+      fullTitle: `${copy.statusSuperseded}: ${reassignedCopy}`,
+    };
+  }
   if (worker.pendingInteractionDetail?.title) {
     const detail = cleanSingleLine(worker.pendingInteractionDetail.detail, 90);
     const title = cleanSingleLine(worker.pendingInteractionDetail.title, 80);
@@ -825,17 +962,19 @@ function describeWorkerStep(worker: DispatchWorkerLiveProgress, fallback: string
   return fallback;
 }
 
-type StatusPillTone = 'running' | 'stopping' | 'ok' | 'err' | 'muted' | 'warn';
+type StatusPillTone = 'running' | 'stopping' | 'ok' | 'err' | 'muted' | 'warn' | 'superseded';
 
 function resolveWorkerDisplayStatus(
   w: DispatchWorkerLiveProgress,
   copy: LiveBannerCopy,
+  superseded = false,
 ): { label: string; tone: StatusPillTone } {
   if (w.pendingInteraction || w.pendingInteractionDetail || w.alert === 'blocked_interaction') {
     return { label: copy.statusAwaitingApproval, tone: 'warn' };
   }
   if (w.status === 'running') return { label: copy.statusRunning, tone: 'running' };
   if (w.status === 'stopping') return { label: copy.statusStopping, tone: 'stopping' };
+  if (superseded) return { label: copy.statusSuperseded, tone: 'superseded' };
   if (w.status === 'error' || w.lastStatus === 'error') return { label: copy.statusFailed, tone: 'err' };
   if (w.lastStatus === 'stopped') return { label: copy.statusStopped, tone: 'muted' };
   if (w.lastStatus === 'completed' || w.lastCompletedAt) return { label: copy.statusCompleted, tone: 'ok' };
@@ -848,6 +987,7 @@ function resolveTaskStatusBadge(
 ): { label: string; tone: StatusPillTone } {
   if (task.status === 'completed') return { label: copy.taskStatusLabels.completed, tone: 'ok' };
   if (task.status === 'running') return { label: copy.taskStatusLabels.running, tone: 'running' };
+  if (task.status === 'superseded') return { label: copy.taskStatusLabels.superseded, tone: 'superseded' };
   if (task.status === 'failed') return { label: copy.taskStatusLabels.failed, tone: 'err' };
   if (task.status === 'stopped') return { label: copy.taskStatusLabels.stopped, tone: 'muted' };
   if (task.status === 'blocked') return { label: copy.taskStatusLabels.blocked, tone: 'muted' };
@@ -925,6 +1065,19 @@ function StatusPillGlyph({ tone }: { tone: StatusPillTone }): React.ReactElement
       </svg>
     );
   }
+  if (tone === 'superseded') {
+    return (
+      <svg width={10} height={10} viewBox="0 0 12 12" fill="none" aria-hidden="true">
+        <path
+          d="M2.5 4.2V6a1.8 1.8 0 0 0 1.8 1.8h5.2M7.3 5.6 9.5 7.8 7.3 10"
+          stroke="currentColor"
+          strokeWidth={1.5}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
+    );
+  }
   return (
     <svg width={9} height={9} viewBox="0 0 12 12" fill="none" aria-hidden="true">
       <circle cx="6" cy="6" r="4" stroke="currentColor" strokeWidth={1.5} />
@@ -952,6 +1105,21 @@ function TaskStatusGlyph({ status }: { status: DispatchTaskStatus }): React.Reac
     return (
       <span className="ad-board-status is-running is-live" aria-hidden="true">
         <span className="ad-board-status-core" />
+      </span>
+    );
+  }
+  if (status === 'superseded') {
+    return (
+      <span className="ad-board-status is-superseded" aria-hidden="true">
+        <svg width={9.5} height={9.5} viewBox="0 0 12 12" fill="none">
+          <path
+            d="M2.5 4.2V6a1.8 1.8 0 0 0 1.8 1.8h5.2M7.3 5.6 9.5 7.8 7.3 10"
+            stroke="currentColor"
+            strokeWidth={1.6}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
       </span>
     );
   }
@@ -1117,6 +1285,9 @@ export function AgentDispatchLiveBanner({
   BrandIcon,
   onOpenSession,
   pollIntervalMs,
+  initialProgress,
+  initialBoard,
+  initialTab,
 }: AgentDispatchLiveBannerProps): React.ReactElement | null {
   const loc = normalizeLocale(locale);
   const copy = LIVE_COPY[loc];
@@ -1128,13 +1299,36 @@ export function AgentDispatchLiveBanner({
     return '';
   }, [agentId, cleanKey]);
 
+  const initialActiveWorkers = useMemo(
+    () =>
+      initialProgress?.workers.filter((w) => w.status === 'running' || w.status === 'stopping') ?? [],
+    [initialProgress],
+  );
+
   const [storeSnap, setStoreSnap] = useState(() => agentDispatchStore.getSnapshot());
-  const [activeWorkers, setActiveWorkers] = useState<DispatchWorkerLiveProgress[]>([]);
-  const [recentWorkers, setRecentWorkers] = useState<DispatchWorkerLiveProgress[]>([]);
-  const [deadLetters, setDeadLetters] = useState<DispatchDeadLetterSummary[]>([]);
+  const [activeWorkers, setActiveWorkers] = useState<DispatchWorkerLiveProgress[]>(initialActiveWorkers);
+  const [recentWorkers, setRecentWorkers] = useState<DispatchWorkerLiveProgress[]>(
+    () => initialProgress?.recentWorkers ?? [],
+  );
+  const [deadLetters, setDeadLetters] = useState<DispatchDeadLetterSummary[]>(
+    () => initialProgress?.deadLetters ?? [],
+  );
+  const [parentBusy, setParentBusy] = useState<boolean>(() => Boolean(initialProgress?.parentBusy));
+  const [pendingDagCount, setPendingDagCount] = useState<number>(
+    () => initialProgress?.pendingDagCount ?? 0,
+  );
+  const [hasServerPendingDag, setHasServerPendingDag] = useState<boolean>(
+    () => typeof initialProgress?.pendingDagCount === 'number',
+  );
+  const [pendingReportCount, setPendingReportCount] = useState<number>(
+    () => initialProgress?.pendingReportCount ?? 0,
+  );
+  const [missionActive, setMissionActive] = useState<boolean | undefined>(
+    () => initialProgress?.missionActive,
+  );
   const [expanded, setExpanded] = useState(true);
   const [dismissed, setDismissed] = useState(false);
-  const [activeTab, setActiveTab] = useState<'workers' | 'board' | 'notes'>('workers');
+  const [activeTab, setActiveTab] = useState<'workers' | 'board' | 'notes'>(initialTab ?? 'workers');
   const [stoppingKeys, setStoppingKeys] = useState<Record<string, boolean>>({});
   const [interactingKeys, setInteractingKeys] = useState<Record<string, boolean>>({});
   const [steeringKeys, setSteeringKeys] = useState<Record<string, boolean>>({});
@@ -1146,12 +1340,16 @@ export function AgentDispatchLiveBanner({
   const [diffByKey, setDiffByKey] = useState<Record<string, DispatchDiffResponse | null>>({});
   const [diffLoadingKey, setDiffLoadingKey] = useState<string | null>(null);
   const [diffError, setDiffError] = useState<string | null>(null);
-  const [boardData, setBoardData] = useState<DispatchMissionBoardResponse | null>(null);
+  const [boardData, setBoardData] = useState<DispatchMissionBoardResponse | null>(
+    () => initialBoard ?? null,
+  );
   const [boardLoading, setBoardLoading] = useState(false);
   const [boardError, setBoardError] = useState<string | null>(null);
   const [expandedTaskIds, setExpandedTaskIds] = useState<Record<string, boolean>>({});
   const [nowTick, setNowTick] = useState(() => Date.now());
   const mountedRef = useRef(true);
+  const prevMissionActiveRef = useRef(Boolean(initialProgress?.missionActive));
+  const lastSubscribedKeyRef = useRef<string | null>(initialProgress ? cleanKey : null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -1183,26 +1381,82 @@ export function AgentDispatchLiveBanner({
     if (!mountedRef.current) return;
     const running = res.workers.filter((w) => w.status === 'running' || w.status === 'stopping');
     const recent = res.recentWorkers ?? [];
+    const nextDeadLetters = res.deadLetters ?? [];
+    const nextParentBusy = Boolean(res.parentBusy);
+    const hasPendingDag = typeof res.pendingDagCount === 'number';
+    const nextPendingDag = hasPendingDag ? res.pendingDagCount! : 0;
+    const nextPendingReports = res.pendingReportCount ?? 0;
+    const nextPendingApprovals =
+      res.pendingApprovalCount ??
+      running.filter(
+        (w) => Boolean(w.pendingInteraction || w.pendingInteractionDetail) || w.alert === 'blocked_interaction',
+      ).length;
+    const nextMissionActive =
+      typeof res.missionActive === 'boolean'
+        ? res.missionActive
+        : running.length > 0 ||
+          nextPendingDag > 0 ||
+          nextPendingReports > 0 ||
+          nextPendingApprovals > 0 ||
+          nextDeadLetters.length > 0 ||
+          nextParentBusy;
+
     setActiveWorkers(running);
     setRecentWorkers(recent);
-    setDeadLetters(res.deadLetters ?? []);
-    if (running.length > 0) {
+    setDeadLetters(nextDeadLetters);
+    setParentBusy(nextParentBusy);
+    setPendingDagCount(nextPendingDag);
+    setHasServerPendingDag(hasPendingDag);
+    setPendingReportCount(nextPendingReports);
+    setMissionActive(nextMissionActive);
+
+    // Automatically re-open whenever a new dispatch wave starts or mission becomes active again.
+    const missionReopened = !prevMissionActiveRef.current && nextMissionActive;
+    const startedNewWave =
+      running.length > 0 ||
+      nextPendingDag > 0 ||
+      nextPendingApprovals > 0 ||
+      missionReopened;
+    if (startedNewWave) {
       setDismissed(false);
     }
+    if (missionReopened) {
+      setExpanded(true);
+    }
+    prevMissionActiveRef.current = nextMissionActive;
     setNowTick(Date.now());
   }, []);
 
   useEffect(() => {
-    if (!cleanKey || !dispatchEnabled) {
+    const keyChanged = lastSubscribedKeyRef.current !== cleanKey;
+    lastSubscribedKeyRef.current = cleanKey;
+
+    if (keyChanged || !cleanKey || !dispatchEnabled) {
       setActiveWorkers([]);
       setRecentWorkers([]);
       setDeadLetters([]);
       setBoardData(null);
+      setParentBusy(false);
+      setPendingDagCount(0);
+      setHasServerPendingDag(false);
+      setPendingReportCount(0);
+      setMissionActive(false);
+      setDismissed(false);
+      prevMissionActiveRef.current = false;
+    }
+
+    if (!cleanKey || !dispatchEnabled) {
       return;
     }
 
     const unsubscribe = agentDispatchApi.subscribeProgressEvents(cleanKey, applyProgress, {
       pollIntervalMs,
+      onBoard: (board) => {
+        if (mountedRef.current) {
+          setBoardData(board);
+          setBoardError(null);
+        }
+      },
     });
     return () => {
       unsubscribe();
@@ -1242,18 +1496,34 @@ export function AgentDispatchLiveBanner({
     [cleanKey],
   );
 
-  // Proactively sync mission board while workers exist so Overview briefs, progress bar & tab counts stay live.
+  // Proactively sync mission board while panel is visible so Overview briefs, progress bar & tab counts stay live.
   useEffect(() => {
     if (!cleanKey) return;
-    const hasWorkers = activeWorkers.length > 0 || recentWorkers.length > 0;
+    const hasActiveOrPending =
+      activeWorkers.length > 0 ||
+      pendingDagCount > 0 ||
+      pendingReportCount > 0 ||
+      deadLetters.length > 0 ||
+      (recentWorkers.length > 0 && parentBusy && missionActive !== false);
+    if (!hasActiveOrPending) return;
     if (expanded && (activeTab === 'board' || activeTab === 'notes')) {
       void loadBoard(false);
       return;
     }
-    if (hasWorkers) {
-      void loadBoard(true);
-    }
-  }, [expanded, activeTab, cleanKey, loadBoard, activeWorkers.length, recentWorkers.length]);
+    void loadBoard(true);
+  }, [
+    expanded,
+    activeTab,
+    cleanKey,
+    loadBoard,
+    activeWorkers.length,
+    recentWorkers.length,
+    pendingDagCount,
+    pendingReportCount,
+    deadLetters.length,
+    parentBusy,
+    missionActive,
+  ]);
 
   const handleStopWorker = useCallback(
     async (worker: DispatchWorkerLiveProgress) => {
@@ -1450,21 +1720,56 @@ export function AgentDispatchLiveBanner({
 
   const taskByWorkerKey = useMemo(() => {
     const map = new Map<string, DispatchTaskNode>();
+    const rankTask = (task: DispatchTaskNode): number => {
+      if (task.status === 'running') return 3;
+      if (task.status !== 'superseded') return 2;
+      return 1;
+    };
     for (const task of boardTasks) {
       const matched = resolveMissionTaskWorker(task, allWorkers);
-      if (matched && !map.has(matched.workerSessionKey)) {
+      if (!matched) continue;
+      const existing = map.get(matched.workerSessionKey);
+      if (!existing) {
+        map.set(matched.workerSessionKey, task);
+        continue;
+      }
+      const nextRank = rankTask(task);
+      const prevRank = rankTask(existing);
+      if (nextRank > prevRank || (nextRank === prevRank && task.updatedAt >= existing.updatedAt)) {
         map.set(matched.workerSessionKey, task);
       }
     }
     return map;
   }, [boardTasks, allWorkers]);
 
-  if (!cleanKey) return null;
-  if (allWorkers.length === 0 && deadLetters.length === 0) return null;
-  if (dismissed && activeWorkers.length === 0) return null;
+  const boardPendingDagCount = useMemo(
+    () => boardTasks.filter((t) => t.status === 'pending' || t.status === 'blocked').length,
+    [boardTasks],
+  );
+  const effectivePendingDagCount = hasServerPendingDag ? pendingDagCount : boardPendingDagCount;
+
+  const isVisible = shouldShowDispatchLiveBanner({
+    hasSessionKey: Boolean(cleanKey),
+    activeWorkersCount: activeWorkers.length,
+    recentWorkersCount: recentWorkers.length,
+    deadLettersCount: deadLetters.length,
+    pendingApprovalCount: approvalWorkers.length,
+    pendingDagCount: effectivePendingDagCount,
+    pendingReportCount,
+    parentBusy,
+    missionActive,
+    dismissed,
+  });
+
+  if (!isVisible) return null;
 
   const runningCount = activeWorkers.length;
-  const failedCount = allWorkers.filter((w) => w.status === 'error' || w.lastStatus === 'error').length;
+  const useBoardCounts = boardProgress.total > 0;
+  const nonSupersededFailedWorkersCount = allWorkers.filter(
+    (w) => (w.status === 'error' || w.lastStatus === 'error') && !isWorkerSuperseded(w, boardTasks),
+  ).length;
+  // Derive failedCount from boardProgress.failed when board tasks exist so header & progress bar never contradict.
+  const failedCount = useBoardCounts ? boardProgress.failed : nonSupersededFailedWorkersCount;
   const completedWorkersCount = allWorkers.filter(
     (w) =>
       w.status !== 'running' &&
@@ -1473,6 +1778,7 @@ export function AgentDispatchLiveBanner({
       w.lastStatus !== 'error' &&
       (w.lastStatus === 'completed' || Boolean(w.lastCompletedAt)),
   ).length;
+  const effectiveWorkersCount = allWorkers.filter((w) => !isWorkerSuperseded(w, boardTasks)).length;
   const hasWarningAlert =
     approvalWorkers.length > 0 ||
     deadLetters.length > 0 ||
@@ -1482,8 +1788,7 @@ export function AgentDispatchLiveBanner({
   const totalChangedFiles = allWorkers.reduce((acc, w) => acc + (w.changedFilesCount || 0), 0);
 
   // Unified progress numbers (prefer mission board tasks when available, otherwise derive from workers)
-  const useBoardCounts = boardProgress.total > 0;
-  const progTotal = useBoardCounts ? boardProgress.total : allWorkers.length;
+  const progTotal = useBoardCounts ? boardProgress.total : Math.max(effectiveWorkersCount, completedWorkersCount);
   const progDone = useBoardCounts ? boardProgress.completed : completedWorkersCount;
   const progActive = useBoardCounts ? Math.max(boardProgress.active, runningCount) : runningCount;
   const progPercent = progTotal > 0 ? Math.min(100, Math.max(0, Math.round((progDone / progTotal) * 100))) : 0;
@@ -1499,8 +1804,21 @@ export function AgentDispatchLiveBanner({
     return Math.max(maxMs, ms || 0);
   }, 0);
 
-  const primaryWorker = activeWorkers[0] ?? allWorkers[0] ?? null;
-  const primaryAction = primaryWorker ? extractWorkerLiveAction(primaryWorker, copy) : null;
+  const primaryWorker =
+    activeWorkers[0] ??
+    allWorkers.find((w) => !isWorkerSuperseded(w, boardTasks)) ??
+    allWorkers[0] ??
+    null;
+  const primaryWorkerTask = primaryWorker ? taskByWorkerKey.get(primaryWorker.workerSessionKey) ?? null : null;
+  const primaryWorkerSuperseded = primaryWorker ? isWorkerSuperseded(primaryWorker, boardTasks) : false;
+  const primaryAction = primaryWorker
+    ? extractWorkerLiveAction(primaryWorker, copy, {
+        superseded: primaryWorkerSuperseded,
+        replacementLabel: primaryWorkerSuperseded
+          ? findReplacementTaskLabel(boardTasks, primaryWorkerTask)
+          : undefined,
+      })
+    : null;
   const collapsedTicker = primaryWorker && primaryAction
     ? `${primaryWorker.targetAlias}: ${primaryAction.verb ? `${primaryAction.verb} ` : ''}${primaryAction.text}`
     : '';
@@ -1561,6 +1879,8 @@ export function AgentDispatchLiveBanner({
       data-kitsune-dispatch-live=""
       data-running-count={runningCount}
       data-pending-approval-count={approvalWorkers.length}
+      data-parent-busy={parentBusy ? 'true' : 'false'}
+      data-mission-active={missionActive === false ? 'false' : 'true'}
       role="status"
       aria-live="polite"
     >
@@ -1759,7 +2079,11 @@ export function AgentDispatchLiveBanner({
               onClick={() => setActiveTab('board')}
             >
               <span>{copy.tabChecklist}</span>
-              {boardTasks.length > 0 && <span className="ad-live-tab-num">{boardTasks.length}</span>}
+              {boardTasks.length > 0 && (
+                <span className="ad-live-tab-num">
+                  {boardProgress.total > 0 ? boardProgress.total : boardTasks.length}
+                </span>
+              )}
             </button>
             <button
               type="button"
@@ -1778,7 +2102,11 @@ export function AgentDispatchLiveBanner({
             <div className="ad-live-scroll-area">
               {progTotal > 0 && renderProgressStrip(false)}
               <div className="ad-live-list">
-                {allWorkers.length === 0 && <div className="ad-board-empty">{copy.dockAllDone}</div>}
+                {allWorkers.length === 0 && (
+                  <div className="ad-board-empty">
+                    {effectivePendingDagCount > 0 ? copy.boardWaitingDeps : copy.dockAllDone}
+                  </div>
+                )}
                 {allWorkers.map((w) => {
                   const isRunning = w.status === 'running' || w.status === 'stopping';
                   const isStopping = Boolean(stoppingKeys[w.workerSessionKey]) || w.status === 'stopping';
@@ -1789,14 +2117,21 @@ export function AgentDispatchLiveBanner({
                   const stepText = describeWorkerStep(w, copy.phaseWorking);
                   const isWarn =
                     w.alert === 'stalled' || w.alert === 'blocked_interaction' || w.alert === 'error_loop';
-                  const statusBadge = resolveWorkerDisplayStatus(w, copy);
+                  const matchedTask = taskByWorkerKey.get(w.workerSessionKey) ?? null;
+                  const workerSuperseded = isWorkerSuperseded(w, boardTasks);
+                  const replacementLabel = workerSuperseded
+                    ? findReplacementTaskLabel(boardTasks, matchedTask)
+                    : '';
+                  const statusBadge = resolveWorkerDisplayStatus(w, copy, workerSuperseded);
                   const feedback = workerFeedback[w.workerSessionKey];
                   const isDiffOpen = openDiffKey === w.workerSessionKey;
                   const isSteerOpen = Boolean(steerOpenKeys[w.workerSessionKey]);
                   const isDetailsOpen = Boolean(detailsOpenKeys[w.workerSessionKey]);
                   const round = getMissionRound({ activeWorkers, recentWorkers }, w);
-                  const matchedTask = taskByWorkerKey.get(w.workerSessionKey) ?? null;
-                  const liveAction = extractWorkerLiveAction(w, copy);
+                  const liveAction = extractWorkerLiveAction(w, copy, {
+                    superseded: workerSuperseded,
+                    replacementLabel,
+                  });
                   const taskBrief =
                     (matchedTask ? summarizeTaskTitle(matchedTask.task, 58) : '') ||
                     (w.lastSummary && cleanSingleLine(w.lastSummary, 58) !== liveAction.text
@@ -1821,8 +2156,9 @@ export function AgentDispatchLiveBanner({
                   return (
                     <div
                       key={w.workerSessionKey}
-                      className={`ad-live-row${isWarn ? ' is-warn' : ''}${!isRunning ? ' is-settled' : ''}${isDetailsOpen ? ' is-expanded' : ''}`}
+                      className={`ad-live-row${isWarn ? ' is-warn' : ''}${!isRunning ? ' is-settled' : ''}${workerSuperseded ? ' is-superseded' : ''}${isDetailsOpen ? ' is-expanded' : ''}`}
                       data-dispatch-live-worker={w.workerSessionKey}
+                      data-dispatch-worker-superseded={workerSuperseded ? 'true' : undefined}
                     >
                       <div className="ad-live-row-header">
                         <button
@@ -2180,11 +2516,21 @@ export function AgentDispatchLiveBanner({
                                   <strong>{copy.boardSummary}:</strong> {task.summary}
                                 </div>
                               )}
-                              {task.error && (
-                                <div className="ad-live-inline-err" role="alert">
-                                  {task.error}
+                              {task.status === 'superseded' && task.supersededBy && (
+                                <div className="ad-board-detail-note" data-dispatch-task-superseded-by={task.supersededBy}>
+                                  {copy.boardSupersededBy(
+                                    findReplacementTaskLabel(boardTasks, task) || task.supersededBy,
+                                  )}
                                 </div>
                               )}
+                              {task.error &&
+                                (task.status === 'superseded' ? (
+                                  <div className="ad-board-detail-note">{task.error}</div>
+                                ) : (
+                                  <div className="ad-live-inline-err" role="alert">
+                                    {task.error}
+                                  </div>
+                                ))}
                               {task.dependsOn.length > 0 && (
                                 <div className="ad-board-detail-note">
                                   <strong>{copy.boardDependsOn}:</strong>{' '}
