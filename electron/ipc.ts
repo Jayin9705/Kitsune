@@ -547,6 +547,38 @@ export function registerIpc({
     }
   }) as never);
 
+  let dispatchWorkerKeysCache: { mtimeMs: number; keys: Set<string> } | null = null;
+  const isDispatchedWorkerSession = (sessionKey: string | null): boolean => {
+    if (!sessionKey) return false;
+    try {
+      const workersPath = path.join(homeDir(), 'agent-dispatch-workers.json');
+      const stat = fs.statSync(workersPath);
+      if (!dispatchWorkerKeysCache || dispatchWorkerKeysCache.mtimeMs !== stat.mtimeMs) {
+        const raw = JSON.parse(fs.readFileSync(workersPath, 'utf8')) as {
+          knownWorkerKeys?: unknown;
+          workers?: Array<{ workerSessionKey?: unknown }>;
+        };
+        const keys = new Set<string>();
+        if (Array.isArray(raw?.knownWorkerKeys)) {
+          for (const k of raw.knownWorkerKeys) {
+            if (typeof k === 'string' && k.trim()) keys.add(k.trim());
+          }
+        }
+        if (Array.isArray(raw?.workers)) {
+          for (const w of raw.workers) {
+            if (typeof w?.workerSessionKey === 'string' && w.workerSessionKey.trim()) {
+              keys.add(w.workerSessionKey.trim());
+            }
+          }
+        }
+        dispatchWorkerKeysCache = { mtimeMs: stat.mtimeMs, keys };
+      }
+      return dispatchWorkerKeysCache.keys.has(sessionKey);
+    } catch {
+      return false;
+    }
+  };
+
   const showDesktopNotification = (payload: unknown): boolean => {
     if (!Notification.isSupported()) return false;
     const obj = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {};
@@ -558,6 +590,9 @@ export function registerIpc({
       typeof obj.sessionKey === 'string' && obj.sessionKey.trim().length > 0
         ? obj.sessionKey.trim()
         : null;
+    if (isDispatchedWorkerSession(sessionKey)) {
+      return false;
+    }
     try {
       const iconPath = resolveAppIconPath([appRoot, resourcesRoot]);
       const notification = new Notification({

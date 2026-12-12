@@ -27,7 +27,15 @@ import {
   resolveTargetEfforts,
 } from '../src/extras/agentDispatchStore';
 import { formatToolbarShortAlias, formatToolbarTargetLabel } from '../src/extras/AgentDispatchPicker';
-import { formatDockSummary, LIVE_COPY } from '../src/extras/AgentDispatchLiveBanner';
+import {
+  formatDockSummary,
+  formatShortToolName,
+  getMissionChecklistProgress,
+  getMissionRound,
+  LIVE_COPY,
+  resolveMissionTaskWorker,
+  summarizeTaskTitle,
+} from '../src/extras/AgentDispatchLiveBanner';
 import { applyRoleTemplatePreset } from '../src/extras/AgentDispatchStage';
 import {
   AgentDispatchResultCard,
@@ -1496,5 +1504,81 @@ describe('v1.2.5 sandboxed patch-ui.mjs integration (rail tab, stage mount, pick
         (globalThis as Record<string, unknown>).EventSource = originalEventSource;
       }
     }
+  });
+
+  it('summarizes prompt walls and oversized command tool names for a compact checklist UI', () => {
+    const hugeTask = [
+      '## **Mission:** Implement the registry sync',
+      '',
+      '```ts',
+      'const apiResponse = await fetch("/never-render-this-code-block");',
+      '```',
+      '',
+      '- force the stale cache refresh',
+      '- run the focused test file',
+    ].join('\n');
+    const title = summarizeTaskTitle(hugeTask);
+    expect(title).toBe('Mission: Implement the registry sync');
+    expect(summarizeTaskTitle('<task>  **Read the large prompt wall** </task>')).toBe('Read the large prompt wall');
+    expect(summarizeTaskTitle('1. ship the numbered task')).toBe('ship the numbered task');
+    expect(summarizeTaskTitle('   ')).toBe('');
+
+    const giant = `编码 ${'仓库结构 '.repeat(900)}`;
+    const clamped = summarizeTaskTitle(giant, 24);
+    expect(Array.from(clamped)).toHaveLength(24);
+    expect(clamped.endsWith('…')).toBe(true);
+    expect(clamped).not.toContain('仓库结构'.repeat(20));
+
+    const tasks = [
+      { taskId: 'task-1', parentSessionKey: 'claude:p1', targetAlias: 'Coder', status: 'completed' as const, dependsOn: [], task: 'Implement parser', createdAt: 1, updatedAt: 1 },
+      { taskId: 'task-2', parentSessionKey: 'claude:p1', targetAlias: 'Tester', status: 'running' as const, dependsOn: ['task-1'], task: 'Run tests', createdAt: 2, updatedAt: 2 },
+      { taskId: 'task-3', parentSessionKey: 'claude:p1', targetAlias: 'Reviewer', status: 'pending' as const, dependsOn: ['task-2'], task: 'Review diff', createdAt: 3, updatedAt: 3 },
+    ];
+    expect(getMissionChecklistProgress(tasks)).toEqual({ total: 3, completed: 1, active: 1, percent: 33, round: 1 });
+    expect(resolveMissionTaskWorker(tasks[1], [{
+      workerSessionKey: 'vibe:w2', taskId: 'task-2', correctionRounds: 1, status: 'running',
+    }] as any)?.workerSessionKey).toBe('vibe:w2');
+    expect(
+      getMissionRound(
+        {
+          activeWorkers: [{ workerSessionKey: 'vibe:w2', status: 'running', correctionRounds: 2 }] as any,
+          recentWorkers: [],
+        },
+      ),
+    ).toBe(3);
+    expect(
+      getMissionRound(
+        {
+          activeWorkers: [{ workerSessionKey: 'vibe:w3', status: 'idle', correctionRounds: 0 }] as any,
+          recentWorkers: [{ workerSessionKey: 'codex:w4', correctionRounds: 3 }] as any,
+        },
+      ),
+    ).toBe(4);
+
+    expect(formatShortToolName('bash: find /f/... && head -50 ...')).toBe('bash');
+    expect(formatShortToolName('shell: Run shell: find ...')).toBe('shell');
+    expect(formatShortToolName('Read: Read C:/long-path')).toBe('Read');
+    expect(formatShortToolName(`${'veryLongToolName'.repeat(4)}: args`)).toBe('veryLongToolNam…');
+
+    const bannerSrc = fs.readFileSync(path.join(root, 'src', 'extras', 'AgentDispatchLiveBanner.tsx'), 'utf8');
+    expect(bannerSrc).toContain('data-dispatch-board-progress');
+    expect(bannerSrc).toContain('data-dispatch-task-detail');
+    expect(bannerSrc).toContain('data-dispatch-details-toggle');
+    expect(bannerSrc).toContain('data-dispatch-steer-toggle');
+    expect(bannerSrc).not.toContain('<div className="ad-board-task-txt">{task.summary || task.error || task.task}</div>');
+
+    const cssSrc = fs.readFileSync(path.join(root, 'src', 'extras', 'extras.css'), 'utf8');
+    for (const selector of [
+      '.ad-board-progress',
+      '.ad-board-bar',
+      '.ad-board-row',
+      '.ad-board-idx',
+      '.ad-board-title',
+      '.ad-board-row-meta',
+      '.ad-live-row-meta',
+    ]) {
+      expect(cssSrc).toContain(selector);
+    }
+    expect(cssSrc).toMatch(/\.ad-board-title\s*\{[^}]*min-width:\s*0;[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap;/s);
   });
 });
