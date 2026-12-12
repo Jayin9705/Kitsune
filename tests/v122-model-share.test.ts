@@ -672,6 +672,13 @@ describe('v1.2.2 purify-server.mjs Sections 6s, 6t, 6u sandbox patching & runtim
         'dshBridgeWires',
         'dshBridgeAdapter',
         'mistralBridgeHelpers',
+        'f6sW6sImageDetail',
+        'bridgeCompactErrKYl',
+        'bridgeCompactErrZYl',
+        'bridgeCompactErrXJl',
+        'bridgeCompactErrDJl',
+        'bridgeCompactErrCMt',
+        'bridgeCompactErrMYl',
         'nmtXJlSanitize',
         'nmtXJlNonStreamMap',
         'nmtXJlArrayContent',
@@ -1423,5 +1430,326 @@ describe('v1.2.2 purify-server.mjs Sections 6s, 6t, 6u sandbox patching & runtim
     const pass2 = purifyServerMainContent(pass1.src, '1.2.2');
     expect(pass2.changed).toBe(false);
     expect(pass2.report.agyUpgradeRenameAside).toBe('already-patched');
+  });
+
+  it('6u-2/6u-3: w6s normalizes image_url detail, _kitsuneSanitizeMistralBody hardens multimodal/schema traps, and _kitsuneCompactErrorText compacts 1.2MB base64 422 logs', () => {
+    expect(patchedSrc.length).toBeGreaterThan(0);
+
+    // 1. w6s image_url.detail normalization (Responses -> Chat Completions for ALL upstreams)
+    const xYlCode = extractBalancedBlock(patchedSrc, patchedSrc.indexOf('function xYl(a10){'));
+    const _YlCode = extractBalancedBlock(patchedSrc, patchedSrc.indexOf('function _Yl(a10){'));
+    const w6sCode = extractBalancedBlock(patchedSrc, patchedSrc.indexOf('function w6s(a10){'));
+    const { w6s } = vm.runInNewContext(`${xYlCode}\n${_YlCode}\n${w6sCode}\n({ w6s })`, {}) as {
+      w6s: (part: Record<string, unknown>) => any;
+    };
+
+    const sampleUrl = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==';
+    expect(w6s({ type: 'input_image', image_url: sampleUrl, detail: 'original' })).toEqual({
+      type: 'image_url',
+      image_url: { url: sampleUrl, detail: 'high' },
+    });
+    expect(w6s({ type: 'input_image', image_url: sampleUrl, detail: ' ORIGINAL ' })).toEqual({
+      type: 'image_url',
+      image_url: { url: sampleUrl, detail: 'high' },
+    });
+    expect(w6s({ type: 'input_image', image_url: sampleUrl, detail: 'low' })).toEqual({
+      type: 'image_url',
+      image_url: { url: sampleUrl, detail: 'low' },
+    });
+    expect(w6s({ type: 'input_image', image_url: sampleUrl, detail: 'Auto' })).toEqual({
+      type: 'image_url',
+      image_url: { url: sampleUrl, detail: 'auto' },
+    });
+    expect(w6s({ type: 'input_image', image_url: sampleUrl, detail: 'HIGH' })).toEqual({
+      type: 'image_url',
+      image_url: { url: sampleUrl, detail: 'high' },
+    });
+    const unknownDetail = w6s({ type: 'input_image', image_url: sampleUrl, detail: 'ultra' });
+    expect(unknownDetail).toEqual({ type: 'image_url', image_url: { url: sampleUrl } });
+    expect('detail' in unknownDetail.image_url).toBe(false);
+
+    const noDetail = w6s({ type: 'input_image', image_url: sampleUrl });
+    expect(noDetail).toEqual({ type: 'image_url', image_url: { url: sampleUrl } });
+    expect('detail' in noDetail.image_url).toBe(false);
+
+    // Nested image_url.detail when type === "image_url" (or empty top-level detail)
+    expect(w6s({ type: 'image_url', image_url: { url: sampleUrl, detail: 'original' } })).toEqual({
+      type: 'image_url',
+      image_url: { url: sampleUrl, detail: 'high' },
+    });
+    expect(w6s({ type: 'image_url', detail: '  ', image_url: { url: sampleUrl, detail: 'low' } })).toEqual({
+      type: 'image_url',
+      image_url: { url: sampleUrl, detail: 'low' },
+    });
+    expect(w6s({ type: 'image_url', image_url: { url: sampleUrl, detail: 'bogus' } })).toEqual({
+      type: 'image_url',
+      image_url: { url: sampleUrl },
+    });
+
+    // 2. Upgraded _kitsuneSanitizeMistralBody (strictly self-contained with only the 4 named helpers)
+    const isMistralCode = extractBalancedBlock(patchedSrc, patchedSrc.indexOf('function _kitsuneIsMistralUrl('));
+    const extractPartsCode = extractBalancedBlock(
+      patchedSrc,
+      patchedSrc.indexOf('function _kitsuneExtractContentParts('),
+    );
+    const toolIdCode = extractBalancedBlock(patchedSrc, patchedSrc.indexOf('function _kitsuneMistralToolId('));
+    const sanitizeCode = extractBalancedBlock(
+      patchedSrc,
+      patchedSrc.indexOf('function _kitsuneSanitizeMistralBody('),
+    );
+    const compactCode = extractBalancedBlock(
+      patchedSrc,
+      patchedSrc.indexOf('function _kitsuneCompactErrorText('),
+    );
+
+    const { _kitsuneSanitizeMistralBody } = vm.runInNewContext(
+      `${isMistralCode}\n${extractPartsCode}\n${toolIdCode}\n${sanitizeCode}\n({ _kitsuneSanitizeMistralBody })`,
+      { require, URL },
+    ) as { _kitsuneSanitizeMistralBody: (url: string, body: any) => any };
+
+    const audioPartObj: any = {
+      type: 'input_audio',
+      input_audio: { data: 'UklGRiQAAABXQVZF', format: 'wav' },
+      cache_control: { type: 'ephemeral' },
+    };
+    const emptyAudioPartObj: any = {
+      type: 'input_audio',
+      input_audio: { data: '', format: 'mp3' },
+    };
+    const body: any = {
+      model: 'deepseek-v4-1-flash-1017',
+      response_format: {
+        type: 'json_schema',
+        name: 'review_result',
+        schema: { type: 'object', properties: { ok: { type: 'boolean' } } },
+        strict: true,
+        description: 'Structured review payload',
+      },
+      messages: [
+        {
+          role: 'user',
+          cache_control: { type: 'ephemeral' },
+          content: [
+            { type: 'text', text: 'Inspect these', cache_control: { type: 'ephemeral' } },
+            { type: 'image_url', image_url: { url: sampleUrl, detail: 'original', extra_key: 123, foo: 'bar' } },
+            { type: 'image_url', image_url: { url: sampleUrl, detail: 'ultra', unexpected: true } },
+            { type: 'image_url', image_url: { url: sampleUrl, detail: 'low' } },
+            { type: 'image_url', image_url: sampleUrl }, // plain string image_url left untouched
+            audioPartObj,
+            emptyAudioPartObj,
+          ],
+        },
+        {
+          // thinking-only assistant turn: content:null + empty tool_calls:[] -> tool_calls deleted, content -> ""
+          role: 'assistant',
+          content: null,
+          tool_calls: [],
+        },
+        {
+          // assistant with tool_calls and empty string content -> content becomes null
+          role: 'assistant',
+          content: '',
+          tool_calls: [{ id: 'call_long_123456', type: 'function', function: { name: 'view_image', arguments: '{}' } }],
+        },
+        {
+          // assistant with tool_calls and empty array content -> content becomes null
+          role: 'assistant',
+          content: [],
+          tool_calls: [{ id: 'call_long_654321', type: 'function', function: { name: 'grep', arguments: '{}' } }],
+        },
+        {
+          // assistant with tool_calls and non-empty text -> content preserved
+          role: 'assistant',
+          content: 'Running search...',
+          tool_calls: [{ id: 'call_long_999999', type: 'function', function: { name: 'ls', arguments: '{}' } }],
+        },
+        {
+          // tool with content:null -> ""
+          role: 'tool',
+          tool_call_id: 'call_long_123456',
+          content: null,
+        },
+        {
+          // tool with array content -> array preserved (NOT collapsed to string!)
+          role: 'tool',
+          tool_call_id: 'call_long_654321',
+          content: [{ type: 'text', text: 'array kept', cache_control: { type: 'ephemeral' } }],
+        },
+        {
+          // user with empty content array -> ""
+          role: 'user',
+          content: [],
+        },
+      ],
+    };
+
+    const map = _kitsuneSanitizeMistralBody('https://api.mistral.ai/v1/chat/completions', body);
+    expect(map).not.toBeNull();
+
+    // Flat response_format.json_schema wrapped cleanly
+    expect(body.response_format).toEqual({
+      type: 'json_schema',
+      json_schema: {
+        name: 'review_result',
+        schema: { type: 'object', properties: { ok: { type: 'boolean' } } },
+        strict: true,
+        description: 'Structured review payload',
+      },
+    });
+
+    // Already-nested response_format is preserved unchanged
+    const nestedBody: any = {
+      model: 'mistral-large-4',
+      response_format: { type: 'json_schema', json_schema: { name: 'already', schema: { type: 'string' } } },
+      messages: [],
+    };
+    _kitsuneSanitizeMistralBody('https://api.mistral.ai/v1/chat/completions', nestedBody);
+    expect(nestedBody.response_format).toEqual({
+      type: 'json_schema',
+      json_schema: { name: 'already', schema: { type: 'string' } },
+    });
+
+    // Flat response_format without name defaults to "response"
+    const defaultNameBody: any = {
+      model: 'mistral-large-4',
+      response_format: { type: 'json_schema', schema: { type: 'object' } },
+      messages: [],
+    };
+    _kitsuneSanitizeMistralBody('https://api.mistral.ai/v1/chat/completions', defaultNameBody);
+    expect(defaultNameBody.response_format).toEqual({
+      type: 'json_schema',
+      json_schema: { name: 'response', schema: { type: 'object' } },
+    });
+
+    // Message 0: cache_control stripped, image_url normalized & extra keys stripped, input_audio rewritten
+    expect(body.messages[0].cache_control).toBeUndefined();
+    expect(body.messages[0].content[0].cache_control).toBeUndefined();
+    expect(body.messages[0].content[1]).toEqual({ type: 'image_url', image_url: { url: sampleUrl, detail: 'high' } });
+    expect(body.messages[0].content[2]).toEqual({ type: 'image_url', image_url: { url: sampleUrl } });
+    expect(body.messages[0].content[3]).toEqual({ type: 'image_url', image_url: { url: sampleUrl, detail: 'low' } });
+    expect(body.messages[0].content[4]).toEqual({ type: 'image_url', image_url: sampleUrl });
+    expect(body.messages[0].content[5]).toEqual({ type: 'input_audio', input_audio: 'UklGRiQAAABXQVZF' });
+    expect(body.messages[0].content[6]).toEqual({ type: 'text', text: '[audio omitted]' });
+    expect(emptyAudioPartObj).toEqual({ type: 'text', text: '[audio omitted]' }); // mutated in-place!
+
+    // Message 1: empty tool_calls deleted & assistant content:null -> ""
+    expect('tool_calls' in body.messages[1]).toBe(false);
+    expect(body.messages[1].content).toBe('');
+
+    // Message 2 & 3: assistant with tool_calls converts "" and [] -> null
+    expect(body.messages[2].content).toBeNull();
+    expect(body.messages[3].content).toBeNull();
+
+    // Message 4: assistant with tool_calls preserves non-empty string content
+    expect(body.messages[4].content).toBe('Running search...');
+
+    // Message 5: tool with null content -> ""
+    expect(body.messages[5].content).toBe('');
+    // Message 6: tool with array content preserved as array with cache_control stripped
+    expect(body.messages[6].content).toEqual([{ type: 'text', text: 'array kept' }]);
+    // Message 7: user with empty content array -> ""
+    expect(body.messages[7].content).toBe('');
+
+    // 3. _kitsuneCompactErrorText on a simulated 1.2MB Mistral 422 payload + raw base64 audio blob
+    const { _kitsuneCompactErrorText } = vm.runInNewContext(
+      `${compactCode}\n({ _kitsuneCompactErrorText })`,
+      {},
+    ) as { _kitsuneCompactErrorText: (raw: unknown, limit?: number) => string };
+
+    const hugePngB64 = 'A'.repeat(1_200_000);
+    const mistral422 = JSON.stringify({
+      object: 'error',
+      message: {
+        detail: [
+          {
+            type: 'string_type',
+            loc: ['body', 'messages', 87, 'user', 'content', 'str'],
+            msg: 'Input should be a valid string',
+            input: [
+              { type: 'text', text: '[Returned by the tool calls above]' },
+              {
+                type: 'image_url',
+                image_url: { url: `data:image/png;base64,${hugePngB64}`, detail: 'original' },
+              },
+            ],
+          },
+          {
+            type: 'literal_error',
+            loc: ['body', 'messages', 87, 'user', 'content', 'list[union]', 1, 'image_url', 'image_url', 'object', 'detail'],
+            msg: "Input should be 'low', 'auto' or 'high'",
+            input: 'original',
+            ctx: { expected: "'low', 'auto' or 'high'" },
+          },
+        ],
+      },
+      type: 'invalid_request_error',
+    });
+    expect(mistral422.length).toBeGreaterThan(1_200_000);
+
+    const compacted800 = _kitsuneCompactErrorText(mistral422, 800);
+    expect(compacted800.length).toBeLessThanOrEqual(801);
+    expect(compacted800).toContain(`data:image/png;base64,<${'data:image/png;base64,'.length + hugePngB64.length}b>`);
+    expect(compacted800).toContain('"type":"literal_error"');
+    expect(compacted800).toContain("Input should be 'low', 'auto' or 'high'");
+    expect(compacted800).not.toContain('A'.repeat(64));
+
+    // Raw base64 blob (>= 256 chars) without data: URI prefix is also compacted
+    const rawAudioErr = `{"detail":[{"type":"string_type","input":"${'B'.repeat(4096)}","msg":"bad audio"}]}`;
+    const compactedAudio = _kitsuneCompactErrorText(rawAudioErr, 800);
+    expect(compactedAudio).toContain(`${'B'.repeat(24)}...<4096 chars>`);
+    expect(compactedAudio).toContain('bad audio');
+
+    // 4. Verify CMt and mYl call sites compact base64 AND remain safe when _kitsuneCompactErrorText is absent
+    const cmtCode = extractBalancedBlock(patchedSrc, patchedSrc.indexOf('function CMt('));
+    const runCmt = (withHelper: boolean) => {
+      let written = '';
+      const res = {
+        writeHead: () => {},
+        end: (s: string) => {
+          written = s;
+        },
+      };
+      const { CMt } = vm.runInNewContext(`${withHelper ? compactCode + '\n' : ''}${cmtCode}\n({ CMt })`, {
+        YYl: [],
+        JYl: () => 'invalid_request_error',
+      }) as { CMt: (r: any, status: number, headers: any, body: string) => void };
+      CMt(res, 422, new Headers(), mistral422);
+      return JSON.parse(written);
+    };
+    const cmtCompact = runCmt(true);
+    expect(cmtCompact.error.message).toContain('data:image/png;base64,<');
+    expect(cmtCompact.error.message).toContain('literal_error');
+    const cmtFallback = runCmt(false);
+    expect(cmtFallback.error.message).toContain('upstream 422:');
+
+    const mylCode = extractBalancedBlock(patchedSrc, patchedSrc.indexOf('function mYl('));
+    const runMyl = (withHelper: boolean) => {
+      const { mYl } = vm.runInNewContext(`${withHelper ? compactCode + '\n' : ''}${mylCode}\n({ mYl })`, {
+        o6s: 300,
+        QT: (raw: string) => ({ bodyIsJson: true, errorMessage: raw, errorCode: null, errorType: 'invalid_request' }),
+        nye: (x: unknown) => x,
+        USt: () => 'bad_request',
+      }) as { mYl: (status: number, body: string) => { kind: string; detail: string | null } | null };
+      return mYl(422, `image failed: data:image/png;base64,${'C'.repeat(2000)} reason=bad_detail`);
+    };
+    const mylCompact = runMyl(true);
+    expect(mylCompact?.detail).toContain('data:image/png;base64,<');
+    expect(mylCompact?.detail).toContain('reason=bad_detail');
+    const mylFallback = runMyl(false);
+    expect(mylFallback?.detail?.length).toBeLessThanOrEqual(301);
+
+    // 5. Verify KYl, zYl, xJl, DJl log compacted strings while keeping raw body passed to BKn/Q6s/CMt
+    expect(patchedSrc).toContain(
+      'loe("upstream "+K6["status"]+": "+(typeof _kitsuneCompactErrorText=="function"?_kitsuneCompactErrorText(T5,800):T5["slice"](0,300))),q5&&BKn(',
+    );
+    expect(patchedSrc).toContain(
+      'loe("upstream "+A10["status"]+": "+(typeof _kitsuneCompactErrorText=="function"?_kitsuneCompactErrorText(F10,800):F10["slice"](0,300))),k5&&BKn(',
+    );
+    expect(patchedSrc).toContain(
+      'R6e("upstream "+af["status"]+": "+(typeof _kitsuneCompactErrorText=="function"?_kitsuneCompactErrorText(bX,800):bX["slice"](0,300))),af["status"]>=400?CMt(',
+    );
+    expect(patchedSrc).toContain(
+      'j0e("upstream "+X["status"]+": "+(typeof _kitsuneCompactErrorText=="function"?_kitsuneCompactErrorText(as,800):as["slice"](0,300))),X["status"]>=400?CMt(',
+    );
   });
 });
