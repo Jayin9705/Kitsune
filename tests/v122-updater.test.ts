@@ -1143,7 +1143,7 @@ describe('v1.2.2 PortableUpdater lifecycle & IPC wiring', () => {
 
   it('wires PortableUpdater in electron/main.ts and emits app-update.zip + update-manifest.json in build-portable-win.mjs', () => {
     const mainSrc = fs.readFileSync(path.join(root, 'electron', 'main.ts'), 'utf8');
-    expect(mainSrc).toContain("const PRODUCT_VERSION = '1.2.6';");
+    expect(mainSrc).toContain("const PRODUCT_VERSION = '1.2.7';");
     expect(mainSrc).toContain('new PortableUpdater(');
     expect(mainSrc).toContain('onPrepareQuit: () => requestQuit(true)');
     expect(mainSrc).toContain('updater?.scheduleStartupCheck()');

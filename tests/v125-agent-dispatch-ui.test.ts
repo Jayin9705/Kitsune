@@ -943,10 +943,11 @@ describe('v1.2.5 sandboxed patch-ui.mjs integration (rail tab, stage mount, pick
       const jaSrc = fs.readFileSync(path.join(sandboxAssets, 'i18n-ja-D3POLEzl.js'), 'utf8');
       expect(jaSrc).toContain('"m.tab.dispatch":"エージェント連携"');
 
-      // 4) desktop-app-CxaLn7oG.js: dispatch.open command + AgentDispatchStage mount (BrandIcon:Yn) + rP relay icon + IP/QR
+      // 4) desktop-app-CxaLn7oG.js: dispatch.open + dispatch.openSession commands + AgentDispatchStage mount (BrandIcon:Yn)
       const daSrc = fs.readFileSync(path.join(sandboxAssets, 'desktop-app-CxaLn7oG.js'), 'utf8');
-      expect(daSrc).toContain('/*kitsune-dispatch-stage-v2*/');
+      expect(daSrc).toContain('/*kitsune-dispatch-stage-v3*/');
       expect(daSrc).not.toContain('/*kitsune-dispatch-stage-v1*/');
+      expect(daSrc).toContain('Fe("dispatch.openSession",');
       expect(daSrc).toContain('import("./kitsune-extras-ui.js").then(m=>({default:m.AgentDispatchStage}))');
       expect(daSrc).toContain('BrandIcon:Yn,onOpenSettings:o,onOpenSession:r');
       expect(daSrc).toContain('extensions:t.jsx(pA,{size:12}),dispatch:t.jsxs("svg",{width:12,height:12,viewBox:"0 0 24 24",fill:"none",stroke:"currentColor",strokeWidth:2,strokeLinecap:"round",strokeLinejoin:"round","aria-hidden":!0,children:[t.jsx("path",{d:"m16 3 4 4-4 4"})');
@@ -957,13 +958,15 @@ describe('v1.2.5 sandboxed patch-ui.mjs integration (rail tab, stage mount, pick
       expect(daSrc).toContain('workspaces:null,network:null,extensions:null,dispatch:null};');
       expect(daSrc).toContain('e.tab==="dispatch"?n("m.tab.dispatch"):');
 
-      // 5) back-link-CjrrYOzb.js: left badge kept, cramped PickerBar stripped from Dde & Ide, ToolbarControl mounted after Une, HUD v6 + liveTaskId
+      // 5) back-link-CjrrYOzb.js: left badge kept, cramped PickerBar stripped from Dde & Ide, ToolbarControl mounted after Une, HUD v7 + live streaming TPS + live dispatch banner
       const blSrc = fs.readFileSync(path.join(sandboxAssets, 'back-link-CjrrYOzb.js'), 'utf8');
-      expect(blSrc).toContain('/*kitsune-ui-v6*/');
-      expect(blSrc).not.toContain('/*kitsune-ui-v5*/');
+      expect(blSrc).toContain('/*kitsune-ui-v7*/');
+      expect(blSrc).not.toContain('/*kitsune-ui-v6*/');
+      expect(blSrc).toContain('/*kitsune-dispatch-live-v1*/');
       expect(blSrc).toContain('turns:_kt,liveStartedAt:_kl,liveHasOutput:_ko,liveTaskId:_ki');
-      expect(blSrc).toContain('/*kitsune-dispatch-picker-v2*/');
+      expect(blSrc).toContain('/*kitsune-dispatch-picker-v3*/');
       expect(blSrc).not.toContain('/*kitsune-dispatch-picker-v1*/');
+      expect(blSrc).toContain('import("./kitsune-extras-ui.js").then(m=>({default:m.AgentDispatchLiveBanner}))');
       expect(blSrc).toContain('import("./kitsune-extras-ui.js").then(m=>({default:m.AgentDispatchPickerBadge}))');
       expect(blSrc).toContain('import("./kitsune-extras-ui.js").then(m=>({default:m.AgentDispatchToolbarControl}))');
       expect(blSrc).not.toContain('kitsuneDispatchBarLazy');
@@ -997,11 +1000,11 @@ describe('v1.2.5 sandboxed patch-ui.mjs integration (rail tab, stage mount, pick
       expect(blSrc).toContain('t.jsx(J7,{size:10');
       expect(blSrc).toContain('kx-tree-pill-chev');
       // 5c) <dispatch-result> hook-safe u2 wrapper + sidebar multi-turn badge
-      expect(blSrc).toContain('/*kitsune-dispatch-result-v1*/');
+      expect(blSrc).toContain('/*kitsune-dispatch-result-v2*/');
       expect(blSrc).toContain('import("./kitsune-extras-ui.js").then(m=>({default:m.AgentDispatchResultCard}))');
       expect(blSrc).toContain('function kitsuneDispatchResultWrap(e){const n=Mk(),s=oe(a=>a.locale)');
       expect(blSrc).toContain('BrandIcon:qt,Markdown:Ed,formatDuration:Pf,copyText:a,liveTitles:n,onOpenSession:e.onOpenSession,fallback:r');
-      expect(blSrc).toContain('function u2(e){const n=pw(e.text);return n?t.jsx(txe,{action:n,t:e.t}):typeof e.text=="string"&&/<dispatch-result\\b/.test(e.text)?t.jsx(kitsuneDispatchResultWrap,{...e}):t.jsx(lxe,{...e})}');
+      expect(blSrc).toContain('function u2(e){const n=pw(e.text);return n?t.jsx(txe,{action:n,t:e.t}):typeof e.text=="string"&&/<dispatch-(?:result|check)\\b/.test(e.text)?t.jsx(kitsuneDispatchResultWrap,{...e}):t.jsx(lxe,{...e})}');
       expect(blSrc).toContain('/*kitsune-tree-turns-v1*/');
       expect(blSrc).toContain('_isSub&&(e.numTurns??0)>1&&t.jsx("span",{"data-sub-turns":e.numTurns');
       expect(blSrc).toContain('kx-sub-turns text-[10px] font-mono text-fg-5 tabular-nums shrink-0');
