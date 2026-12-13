@@ -5542,9 +5542,22 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     persistWorkersToDisk();
 
     activeMissionParents.add(parentSessionKey);
+    const launchEpoch = parentStopEpoch.get(parentSessionKey) ?? 0;
     incPendingLaunch(parentSessionKey);
     try {
       const workdir = await resolveWorkdirForParent(parentSessionKey);
+      if (disposed || (parentStopEpoch.get(parentSessionKey) ?? 0) !== launchEpoch) {
+        binding.status = 'idle';
+        persistWorkersToDisk();
+        return {
+          ok: false,
+          message: JSON.stringify({
+            status: 'aborted',
+            workerSessionKey: binding.workerSessionKey,
+            target: target.alias,
+          }),
+        };
+      }
       const promptSections: string[] = [];
       if (policy.promptConstraint) {
         promptSections.push(policy.promptConstraint);
@@ -5570,6 +5583,23 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
       }
 
       const receipt = await host.prompt(promptReq);
+      if (disposed || (parentStopEpoch.get(parentSessionKey) ?? 0) !== launchEpoch) {
+        try {
+          host?.stopSession?.(binding.workerSessionKey);
+        } catch {
+          // ignore
+        }
+        binding.status = 'idle';
+        persistWorkersToDisk();
+        return {
+          ok: false,
+          message: JSON.stringify({
+            status: 'aborted',
+            workerSessionKey: binding.workerSessionKey,
+            target: target.alias,
+          }),
+        };
+      }
       if (!receipt || receipt.busy) {
         binding.status = 'idle';
         workerCorrectionRounds.set(binding.workerSessionKey, currentRounds);

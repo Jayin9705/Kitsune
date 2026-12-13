@@ -10,7 +10,7 @@ import type {
   DispatchTaskNode,
   DispatchWorkerLiveProgress,
 } from '../shared/dispatch-types';
-import { DispatchTaskGraph, doesTaskSupersedeFailed } from '../server/agent-dispatch-graph';
+import { DispatchTaskGraph, doesTaskSupersedeFailed, PersistentReportQueue } from '../server/agent-dispatch-graph';
 import {
   createAgentDispatchService,
   DISPATCH_TOOL_NAME,
@@ -35,6 +35,26 @@ import {
 } from '../src/extras/AgentDispatchLiveBanner';
 
 const tmpDirs: string[] = [];
+
+describe('Persistent dispatch report cleanup', () => {
+  it('clears pending and dead-letter reports for the same parent together', () => {
+    const homeDir = makeTmpDir('kitsune-report-clear-');
+    const queue = new PersistentReportQueue(homeDir, { debounceMs: 0 });
+    queue.enqueue('parent', { workerSessionKey: 'worker', targetAlias: 'Codex', payload: { text: 'pending' } });
+    const pending = queue.peek('parent')!;
+    queue.requeueOrDeadLetter('parent', pending.id, 'failed', 1);
+    queue.enqueue('parent', { workerSessionKey: 'worker-2', targetAlias: 'Claude', payload: { text: 'pending too' } });
+
+    queue.clearParent('parent');
+
+    expect(queue.getPending('parent')).toEqual([]);
+    expect(queue.getDeadLetters('parent')).toEqual([]);
+    const reloaded = new PersistentReportQueue(homeDir, { debounceMs: 0 });
+    reloaded.load();
+    expect(reloaded.getPending('parent')).toEqual([]);
+    expect(reloaded.getDeadLetters('parent')).toEqual([]);
+  });
+});
 
 function makeTmpDir(prefix = 'kitsune-v127-dispatch-'): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));

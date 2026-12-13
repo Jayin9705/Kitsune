@@ -3353,6 +3353,56 @@ describe('Agent Dispatch Live Progress, Supervision Watchdog & Steer/Stop Tools'
     }
   });
 
+  it('does not resurrect a steered worker when the parent is stopped during prompt startup', async () => {
+    const homeDir = makeTmpDir('kitsune-ad-steer-stop-race-');
+    const mock = createMockHost();
+    const svc = createAgentDispatchService({ host: mock.host, homeDir, registerGlobalBridge: false });
+    try {
+      await svc.saveConfig({
+        agent: 'antigravity',
+        config: {
+          enabled: true,
+          triggerMode: 'active',
+          reuseSession: true,
+          customPrompt: '',
+          targets: [{ id: 'vibe-1', alias: 'Vibe Coder', agent: 'vibe', model: null, effort: null, roleNote: '', enabled: true }],
+        },
+      });
+      const parentKey = 'antigravity:parent-steer-stop-race';
+      const dispatch = await svc.callTool(DISPATCH_TOOL_NAME, { task: 'Implement parser' }, parentKey);
+      const { workerSessionKey } = JSON.parse(dispatch.message);
+      const originalPrompt = mock.host.prompt!.bind(mock.host);
+      let releasePrompt!: () => void;
+      let notifyPromptStarted!: () => void;
+      const promptStarted = new Promise<void>((resolve) => { notifyPromptStarted = resolve; });
+      const promptGate = new Promise<void>((resolve) => { releasePrompt = resolve; });
+      mock.host.prompt = async (req, opts) => {
+        if (req.sessionKey === workerSessionKey) {
+          notifyPromptStarted();
+          await promptGate;
+        }
+        return originalPrompt(req, opts);
+      };
+
+      const steerPromise = svc.callTool(
+        STEER_WORKER_TOOL_NAME,
+        { workerSessionKey, instruction: 'Correct parser edge case' },
+        parentKey,
+      );
+      await promptStarted;
+      expect(svc.onParentStopped(parentKey)).toBe(true);
+      releasePrompt();
+
+      const steer = await steerPromise;
+      expect(steer.ok).toBe(false);
+      expect(JSON.parse(steer.message).status).toBe('aborted');
+      expect(mock.stoppedKeys).toContain(workerSessionKey);
+      expect(svc.getLiveProgress(parentKey).runningCount).toBe(0);
+    } finally {
+      svc.dispose();
+    }
+  });
+
   it('watchdog detects blocked_interaction, error_loop, and stalled workers and emits <dispatch-check> wakeups to idle parent', async () => {
     const homeDir = makeTmpDir('kitsune-ad-sup-');
     const mock = createMockHost();

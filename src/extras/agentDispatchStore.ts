@@ -1164,6 +1164,7 @@ let storeSnap: AgentDispatchStoreSnapshot = {
 };
 let storeInflight: Promise<DispatchStateResponse> | null = null;
 let storeMutationSeq = 0;
+let storeLoadSeq = 0;
 const storeListeners = new Set<() => void>();
 const catalogCache = new Map<string, CatalogCacheEntry>();
 const catalogInflight = new Map<string, Promise<DispatchCatalogResponse>>();
@@ -1207,20 +1208,28 @@ export const agentDispatchStore = {
     if (storeInflight && !force) {
       return storeInflight;
     }
+    // A forced refresh may overlap a previous request. Only the newest request
+    // may publish its result, and a response started before a config mutation
+    // must not replace the optimistic/saved configuration with stale data.
+    const loadSeq = ++storeLoadSeq;
     storeSnap = { ...storeSnap, loading: true, error: null };
     emitStore();
 
     const promise = agentDispatchApi
       .getState()
       .then((state) => {
-        storeSnap = { state, loading: false, error: null, loadedAt: Date.now() };
-        emitStore();
+        if (loadSeq === storeLoadSeq) {
+          storeSnap = { state, loading: false, error: null, loadedAt: Date.now() };
+          emitStore();
+        }
         return state;
       })
       .catch((err) => {
         const msg = err instanceof Error ? err.message : String(err);
-        storeSnap = { ...storeSnap, loading: false, error: msg };
-        emitStore();
+        if (loadSeq === storeLoadSeq) {
+          storeSnap = { ...storeSnap, loading: false, error: msg };
+          emitStore();
+        }
         throw err;
       })
       .finally(() => {
@@ -1234,6 +1243,7 @@ export const agentDispatchStore = {
   },
 
   async saveAgentConfig(agent: string, config: CliDispatchConfig): Promise<DispatchStateResponse> {
+    invalidateDispatchStateLoad();
     const seq = ++storeMutationSeq;
     const normalized = normalizeCliDispatchConfig({
       ...config,
@@ -1260,6 +1270,7 @@ export const agentDispatchStore = {
       triggerMode: 'active',
     };
 
+    invalidateDispatchStateLoad();
     const seq = ++storeMutationSeq;
     const prevSnap = storeSnap;
     const nextByAgent: Record<string, CliDispatchConfig> = {
@@ -1359,6 +1370,7 @@ export const agentDispatchStore = {
   },
 
   reset(): void {
+    storeLoadSeq += 1;
     storeInflight = null;
     storeMutationSeq += 1;
     catalogCache.clear();
@@ -1367,6 +1379,14 @@ export const agentDispatchStore = {
     emitStore();
   },
 };
+
+function invalidateDispatchStateLoad(): void {
+  storeLoadSeq += 1;
+  storeInflight = null;
+  if (storeSnap.loading) {
+    storeSnap = { ...storeSnap, loading: false };
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Pure UI Selectors & Builders (tested directly in vitest)

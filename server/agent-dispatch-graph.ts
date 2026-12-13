@@ -239,13 +239,11 @@ export class PersistentReportQueue<TPayload = Record<string, unknown>> {
     return all.sort((a, b) => a.failedAt - b.failedAt);
   }
 
+  /** Remove queued reports and dead letters for a parent session. */
   clearParent(parentSessionKey: string): void {
-    const changed =
-      this.pendingReportsByParent.delete(parentSessionKey) ||
-      this.deadLettersByParent.delete(parentSessionKey);
-    if (changed) {
-      this.scheduleSave();
-    }
+    const hadPending = this.pendingReportsByParent.delete(parentSessionKey);
+    const hadDeadLetters = this.deadLettersByParent.delete(parentSessionKey);
+    if (hadPending || hadDeadLetters) this.scheduleSave();
   }
 
   flush(): void {
