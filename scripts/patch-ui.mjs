@@ -42,6 +42,14 @@
 //         curved connectors, native CLI `BrandIcon` + corner status dot on dispatched sub-sessions,
 //         ecoReleased suppression & legacy `⚡ ` title strip, always-visible parent disclosure chevron,
 //         and a compact clickable fork-count + chevron pill visible in both collapsed and expanded states.
+//   E. Kitsune v1.2.7 Account Management 5h/7d Quota Reset Countdown & Exact Clock:
+//      1. Injects `kitsuneResolveQuotaResetMs` / `kitsuneFmtQuotaReset` / `kitsuneGetQuotaResetInfo`
+//         into `locked-section-Dwrh7pYh.js` supporting `resetAt`/`resetsAt`/`reset_at`/`resetTime`
+//         (ISO, epoch s/ms, numeric string, protobuf `{ seconds }`) + `resetAfterSeconds` anchored to `capturedAt`/WeakMap.
+//      2. Adds 60s live `nowTick` timer + split countdown/exact-clock footers in BOTH `LiteAccountsHub`
+//         and per-agent `Rh` (`renderQuotaSection`) across 2x2 compact, 1-col full, and budget cells.
+//      3. Adds tabular-nums `.lite-quota-foot.is-split`, `.lite-quota-cd`, `.lite-quota-clock` CSS in `index-Y0VoBNNF.css`.
+//      4. Hardens `kitsuneLeftQuotaInner` in `back-link-CjrrYOzb.js` to accept `resetsAt` & numeric `capturedAt` (Vibe parity).
 //
 // Safe to run repeatedly (`node scripts/patch-ui.mjs` or `--verify`).
 
@@ -379,6 +387,26 @@ const INJECTED_HELPERS = [
   'if(latest==null||avg==null)return{state:"untimed",...extra};',
   'return{state:"known",latest,average:avg,calls:metered.length,of:Math.max(Number(total)||0,list.length),...extra};',
   '}',
+  'function kitsuneParseResetTs(v){',
+  'if(v==null)return NaN;',
+  'if(v instanceof Date){const t=v.getTime();return Number.isFinite(t)&&t>0?t:NaN;}',
+  'if(typeof v==="number")return Number.isFinite(v)&&v>0?(v<1e12?v*1e3:v):NaN;',
+  'if(typeof v==="string"){',
+  'const s=v.trim();',
+  'if(!s)return NaN;',
+  'if(/^\\d+(?:\\.\\d+)?$/.test(s)){const n=Number(s);return Number.isFinite(n)&&n>0?(n<1e12?n*1e3:n):NaN;}',
+  'const p=Date.parse(s);',
+  'return Number.isFinite(p)&&p>0?p:NaN;',
+  '}',
+  'if(typeof v==="object"&&v.seconds!=null){',
+  'const sec=Number(v.seconds);',
+  'if(!Number.isFinite(sec)||sec<=0)return NaN;',
+  'const nanos=Number(v.nanos);',
+  'const ms=(sec<1e12?sec*1e3:sec)+(Number.isFinite(nanos)&&nanos>0?Math.floor(nanos/1e6):0);',
+  'return Number.isFinite(ms)&&ms>0?ms:NaN;',
+  '}',
+  'return NaN;',
+  '}',
   'function kitsuneBoltIcon(){',
   'return t.jsx("svg",{width:"11",height:"11",viewBox:"0 0 24 24",fill:"none",stroke:"currentColor",strokeWidth:"2.2",strokeLinecap:"round",strokeLinejoin:"round",className:"kitsune-bolt-ic","aria-hidden":"true",children:t.jsx("polygon",{points:"13 2 3 14 12 14 11 22 21 10 12 10 13 2"})});',
   '}',
@@ -394,13 +422,15 @@ const INJECTED_HELPERS = [
   'if(!x?.ok)return[];',
   'const k=vA(x,s??null),raw=k?[k.short,k.long].filter(Boolean):(x.windows??[]).filter(y=>y&&y.usedPercent!=null&&y.label!=="Extra").slice(0,2);',
   'if(!raw.length)return[];',
-  'const cap=x.capturedAt?Date.parse(x.capturedAt):NaN;',
+  'const cap=kitsuneParseResetTs(x.capturedAt);',
   'let anc=Number.isFinite(cap)&&cap>0?cap:kitsuneUsageTs.get(x);',
   'if(anc==null){anc=Date.now();kitsuneUsageTs.set(x,anc);}',
   'return raw.map(w=>{',
-  'const rms=w.resetAt?Date.parse(w.resetAt):NaN;',
+  'let rms=NaN;',
+  'for(const rk of["resetAt","resetsAt","reset_at","resets_at","resetTime","reset_time"]){const p=kitsuneParseResetTs(w[rk]);if(Number.isFinite(p)&&p>0){rms=p;break;}}',
   'const hasAt=Number.isFinite(rms)&&rms>0;',
-  'const ras=typeof w.resetAfterSeconds=="number"&&Number.isFinite(w.resetAfterSeconds)&&w.resetAfterSeconds>0?w.resetAfterSeconds:null;',
+  'const rasRaw=w.resetAfterSeconds??w.resetInSeconds??w.reset_in_seconds;',
+  'const ras=typeof rasRaw=="number"&&Number.isFinite(rasRaw)&&rasRaw>0?rasRaw:(typeof rasRaw=="string"&&/^\\d+(?:\\.\\d+)?$/.test(rasRaw.trim())&&Number(rasRaw.trim())>0?Number(rasRaw.trim()):null);',
   'const ems=hasAt?rms:ras!=null?anc+ras*1e3:NaN;',
   'return{w,hasAt,rms:hasAt?rms:NaN,ems};',
   '});',
@@ -1293,6 +1323,101 @@ const YR_BG_CLI_PERSIST = [
   'vl.set(t,s)}return s}',
 ].join('');
 
+const ACCT_QUOTA_RESET_HELPERS = [
+  '/*kitsune-acct-quota-reset-v1*/',
+  'const kitsuneAcctUsageTs=new WeakMap;',
+  'function kitsuneParseQuotaTs(val){',
+  'if(val==null)return NaN;',
+  'if(val instanceof Date){const t=val.getTime();return Number.isFinite(t)&&t>0?t:NaN;}',
+  'if(typeof val==="number")return Number.isFinite(val)&&val>0?(val<1e12?val*1e3:val):NaN;',
+  'if(typeof val==="string"){',
+  'const s=val.trim();',
+  'if(!s)return NaN;',
+  'if(/^\\d+(?:\\.\\d+)?$/.test(s)){const n=Number(s);return Number.isFinite(n)&&n>0?(n<1e12?n*1e3:n):NaN;}',
+  'const p=Date.parse(s);',
+  'return Number.isFinite(p)&&p>0?p:NaN;',
+  '}',
+  'if(typeof val==="object"&&val.seconds!=null){',
+  'const sec=Number(val.seconds);',
+  'if(!Number.isFinite(sec)||sec<=0)return NaN;',
+  'const nanos=Number(val.nanos);',
+  'const ms=(sec<1e12?sec*1e3:sec)+(Number.isFinite(nanos)&&nanos>0?Math.floor(nanos/1e6):0);',
+  'return Number.isFinite(ms)&&ms>0?ms:NaN;',
+  '}',
+  'return NaN;',
+  '}',
+  'function kitsuneResolveQuotaResetMs(wItem,usage,fallbackMap){',
+  'if(!wItem||typeof wItem!=="object")return NaN;',
+  'for(const k of["resetAt","resetsAt","reset_at","resets_at","resetTime","reset_time"]){',
+  'const ms=kitsuneParseQuotaTs(wItem[k]);',
+  'if(Number.isFinite(ms)&&ms>0)return ms;',
+  '}',
+  'let sec=NaN;',
+  'for(const k of["resetAfterSeconds","resetInSeconds","reset_in_seconds"]){',
+  'const v=wItem[k];',
+  'const n=typeof v==="number"?v:(typeof v==="string"&&/^\\d+(?:\\.\\d+)?$/.test(v.trim())?Number(v.trim()):NaN);',
+  'if(Number.isFinite(n)&&n>0){sec=n;break;}',
+  '}',
+  'if(Number.isFinite(sec)&&sec>0){',
+  'const cap=usage&&typeof usage==="object"?kitsuneParseQuotaTs(usage.capturedAt):NaN;',
+  'let anc=Number.isFinite(cap)&&cap>0?cap:NaN;',
+  'if(!Number.isFinite(anc)){',
+  'const map=fallbackMap||kitsuneAcctUsageTs;',
+  'if(usage&&typeof usage==="object"&&map){',
+  'anc=map.get(usage);',
+  'if(!Number.isFinite(anc)){anc=Date.now();map.set(usage,anc);}',
+  '}else{anc=Date.now();}',
+  '}',
+  'return anc+sec*1e3;',
+  '}',
+  'return NaN;',
+  '}',
+  'function kitsuneFmtQuotaReset(resetMs,nowMs,locale,opts){',
+  'if(!Number.isFinite(resetMs)||resetMs<=0)return null;',
+  'const now=Number.isFinite(nowMs)?nowMs:Date.now();',
+  'const loc=String(locale||"");',
+  'const zh=loc.startsWith("zh"),ja=loc.startsWith("ja");',
+  'const p2=n=>String(n).padStart(2,"0");',
+  'const fmtDur=secs=>{',
+  'if(!Number.isFinite(secs)||secs<=0||secs<60)return"<1m";',
+  'const mins=Math.max(1,Math.round(secs/60));',
+  'if(mins<60)return`${mins}m`;',
+  'const hrs=Math.floor(mins/60),rm=mins%60;',
+  'if(hrs<24)return rm?`${hrs}h ${rm}m`:`${hrs}h`;',
+  'const days=Math.floor(hrs/24),rh=hrs%24;',
+  'return rh?`${days}d ${rh}h`:`${days}d`;',
+  '};',
+  'const dt=new Date(resetMs),nw=new Date(now);',
+  'const YYYY=String(dt.getFullYear()),MM=p2(dt.getMonth()+1),DD=p2(dt.getDate()),HH=p2(dt.getHours()),mm=p2(dt.getMinutes());',
+  'const sameDay=dt.getFullYear()===nw.getFullYear()&&dt.getMonth()===nw.getMonth()&&dt.getDate()===nw.getDate();',
+  'const shortClock=sameDay?`${HH}:${mm}`:`${MM}/${DD} ${HH}:${mm}`;',
+  'const fullClock=sameDay?`${zh||ja?"今日":"Today"} ${HH}:${mm}`:`${MM}/${DD} ${HH}:${mm}`;',
+  'const fullDt=`${YYYY}-${MM}-${DD} ${HH}:${mm}`;',
+  'if(resetMs>now){',
+  'const cd=fmtDur((resetMs-now)/1e3);',
+  'return{',
+  'expired:!1,resetMs,shortClock,fullClock,fullDt,',
+  'shortRel:cd,',
+  'fullRel:zh?`${cd} 后重置`:ja?`${cd} 後リセット`:`Resets in ${cd}`,',
+  'budgetText:zh?`${cd} 后 · ${shortClock}`:ja?`${cd} 後 · ${shortClock}`:`in ${cd} · ${shortClock}`,',
+  'tooltip:zh?`刷新时间：${fullDt}（${cd} 后重置）`:ja?`リセット時刻: ${fullDt}（${cd} 後）`:`Resets at ${fullDt} (in ${cd})`',
+  '};',
+  '}',
+  'const shortRel=zh?"已重置":ja?"リセット済":"Reset";',
+  'const fullRel=zh?"已重置":ja?"リセット済み":"Reset";',
+  'return{',
+  'expired:!0,resetMs,shortClock,fullClock,fullDt,',
+  'shortRel,fullRel,',
+  'budgetText:`${shortRel} · ${shortClock}`,',
+  'tooltip:zh?`已于 ${fullDt} 重置`:ja?`${fullDt} にリセット済み`:`Reset at ${fullDt}`',
+  '};',
+  '}',
+  'function kitsuneGetQuotaResetInfo(wItem,usage,nowMs,locale,opts){',
+  'const ms=kitsuneResolveQuotaResetMs(wItem,usage,opts?.fallbackMap);',
+  'return Number.isFinite(ms)&&ms>0?kitsuneFmtQuotaReset(ms,nowMs,locale,opts):null;',
+  '}',
+].join('');
+
 editRendererFile('assets/locked-section-Dwrh7pYh.js', (s, f) => {
   s = patchOnce(s, f, {
     label: 'declare lazy ModelShare components in locked-section',
@@ -1302,6 +1427,96 @@ editRendererFile('assets/locked-section-Dwrh7pYh.js', (s, f) => {
     ],
     replace: `${MODEL_SHARE_LAZY_DECL}\nfunction LiteAccountsHub({ client, t, locale, toast, readOnly, onOpenAgent }) {`,
     already: '/*kitsune-model-share-v2*/',
+  });
+  s = patchOnce(s, f, {
+    label: 'inject Account Management quota reset helpers before LiteAccountsHub',
+    find: 'function LiteAccountsHub({ client, t, locale, toast, readOnly, onOpenAgent }) {',
+    replace: `${ACCT_QUOTA_RESET_HELPERS}\nfunction LiteAccountsHub({ client, t, locale, toast, readOnly, onOpenAgent }) {`,
+    already: '/*kitsune-acct-quota-reset-v1*/',
+  });
+  s = patchOnce(s, f, {
+    label: 'add 60s live tick timer in LiteAccountsHub',
+    find: '  const [dragOn, setDragOn] = u.useState(!1);\n  const fileRef = u.useRef(null);',
+    replace:
+      '  const [dragOn, setDragOn] = u.useState(!1);\n  const fileRef = u.useRef(null);\n  /*kitsune-acct-hub-tick-v1*/\n  const [nowTick, setNowTick] = u.useState(() => Date.now());\n  u.useEffect(() => { const id = setInterval(() => setNowTick(Date.now()), 6e4); return () => clearInterval(id); }, []);',
+    already: '/*kitsune-acct-hub-tick-v1*/',
+  });
+  s = patchOnce(s, f, {
+    label: 'render 5h/7d reset countdown and exact clock in LiteAccountsHub quota cells',
+    find:
+      'const resetTxt = fmtHubReset(wItem.resetsAt);\n' +
+      '                    return e.jsxs("div", { className: "lite-quota-cell " + lvl + (isFull ? " is-full" : ""), children: [\n' +
+      '                      e.jsxs("div", { className: "lite-quota-head", children: [\n' +
+      '                        e.jsx("span", { className: "lite-quota-label", title: wLabel, children: wLabel }),\n' +
+      '                        e.jsx("span", { className: "lite-quota-pct " + lvl, children: leftDisp })\n' +
+      '                      ]}),\n' +
+      '                      e.jsx("div", { className: "lite-quota-track", children: e.jsx("div", { className: "lite-quota-fill " + lvl, style: { width: Math.max(0, Math.min(100, left)) + "%" } }) }),\n' +
+      '                      (isB || resetTxt) && e.jsxs("div", { className: "lite-quota-foot", children: [\n' +
+      '                        isB && e.jsx("span", { className: "lite-quota-budget", title: wItem.detail, children: wItem.detail }),\n' +
+      '                        resetTxt && e.jsx("span", { className: "lite-quota-reset", title: resetTxt, children: resetTxt })\n' +
+      '                      ]})\n' +
+      '                    ]}, idx);',
+    replace:
+      '/*kitsune-acct-hub-reset-v1*/const resetInfo = kitsuneGetQuotaResetInfo(wItem, W.usage, nowTick, locale);\n' +
+      '                    return e.jsxs("div", { className: "lite-quota-cell " + lvl + (isFull ? " is-full" : ""), children: [\n' +
+      '                      e.jsxs("div", { className: "lite-quota-head", children: [\n' +
+      '                        e.jsx("span", { className: "lite-quota-label", title: wLabel, children: wLabel }),\n' +
+      '                        e.jsx("span", { className: "lite-quota-pct " + lvl, children: leftDisp })\n' +
+      '                      ]}),\n' +
+      '                      e.jsx("div", { className: "lite-quota-track", children: e.jsx("div", { className: "lite-quota-fill " + lvl, style: { width: Math.max(0, Math.min(100, left)) + "%" } }) }),\n' +
+      '                      isB\n' +
+      '                        ? e.jsxs("div", { className: "lite-quota-foot", children: [\n' +
+      '                            e.jsx("span", { className: "lite-quota-budget", title: wItem.detail, children: wItem.detail }),\n' +
+      '                            resetInfo && e.jsx("span", { className: "lite-quota-reset", title: resetInfo.tooltip, children: resetInfo.budgetText })\n' +
+      '                          ]})\n' +
+      '                        : (resetInfo && e.jsxs("div", { className: "lite-quota-foot is-split", title: resetInfo.tooltip, children: [\n' +
+      '                            e.jsx("span", { className: "lite-quota-cd", children: isFull ? resetInfo.fullRel : resetInfo.shortRel }),\n' +
+      '                            e.jsx("span", { className: "lite-quota-clock", children: isFull ? resetInfo.fullClock : resetInfo.shortClock })\n' +
+      '                          ]}))\n' +
+      '                    ]}, idx);',
+    already: '/*kitsune-acct-hub-reset-v1*/',
+  });
+  s = patchOnce(s, f, {
+    label: 'add 60s live tick timer in per-agent Rh',
+    find: 'function Rh({client:t,t:s,locale:n,toast:a,agentId:r,foot:l,idle:i=!1}){const o=ud()!==null,',
+    replace:
+      'function Rh({client:t,t:s,locale:n,toast:a,agentId:r,foot:l,idle:i=!1}){/*kitsune-acct-rh-tick-v1*/const[nowTick,setNowTick]=u.useState(()=>Date.now());u.useEffect(()=>{const id=setInterval(()=>setNowTick(Date.now()),6e4);return()=>clearInterval(id)},[]);const o=ud()!==null,',
+    already: '/*kitsune-acct-rh-tick-v1*/',
+  });
+  s = patchOnce(s, f, {
+    label: 'render 5h/7d reset countdown and exact clock in per-agent Rh renderQuotaSection',
+    find:
+      'const resetTxt = fmtReset(wItem.resetsAt);\n' +
+      '            return e.jsxs("div", { className: "lite-quota-cell " + lvl + (isFullRow ? " is-full" : ""), children: [\n' +
+      '              e.jsxs("div", { className: "lite-quota-head", children: [\n' +
+      '                e.jsx("span", { className: "lite-quota-label", title: wLabel, children: wLabel }),\n' +
+      '                e.jsx("span", { className: "lite-quota-pct " + lvl, children: leftDisp })\n' +
+      '              ]}),\n' +
+      '              e.jsx("div", { className: "lite-quota-track", children: e.jsx("div", { className: "lite-quota-fill " + lvl, style: { width: Math.max(0, Math.min(100, left)) + "%" } }) }),\n' +
+      '              (isBudgetDetail || resetTxt) && e.jsxs("div", { className: "lite-quota-foot", children: [\n' +
+      '                isBudgetDetail && e.jsx("span", { className: "lite-quota-budget", title: wItem.detail, children: wItem.detail }),\n' +
+      '                resetTxt && e.jsx("span", { className: "lite-quota-reset", title: resetTxt, children: resetTxt })\n' +
+      '              ]})\n' +
+      '            ]}, idx);',
+    replace:
+      '/*kitsune-acct-rh-reset-v1*/const resetInfo = kitsuneGetQuotaResetInfo(wItem, usage, nowTick, n);\n' +
+      '            return e.jsxs("div", { className: "lite-quota-cell " + lvl + (isFullRow ? " is-full" : ""), children: [\n' +
+      '              e.jsxs("div", { className: "lite-quota-head", children: [\n' +
+      '                e.jsx("span", { className: "lite-quota-label", title: wLabel, children: wLabel }),\n' +
+      '                e.jsx("span", { className: "lite-quota-pct " + lvl, children: leftDisp })\n' +
+      '              ]}),\n' +
+      '              e.jsx("div", { className: "lite-quota-track", children: e.jsx("div", { className: "lite-quota-fill " + lvl, style: { width: Math.max(0, Math.min(100, left)) + "%" } }) }),\n' +
+      '              isBudgetDetail\n' +
+      '                ? e.jsxs("div", { className: "lite-quota-foot", children: [\n' +
+      '                    e.jsx("span", { className: "lite-quota-budget", title: wItem.detail, children: wItem.detail }),\n' +
+      '                    resetInfo && e.jsx("span", { className: "lite-quota-reset", title: resetInfo.tooltip, children: resetInfo.budgetText })\n' +
+      '                  ]})\n' +
+      '                : (resetInfo && e.jsxs("div", { className: "lite-quota-foot is-split", title: resetInfo.tooltip, children: [\n' +
+      '                    e.jsx("span", { className: "lite-quota-cd", children: isFullRow ? resetInfo.fullRel : resetInfo.shortRel }),\n' +
+      '                    e.jsx("span", { className: "lite-quota-clock", children: isFullRow ? resetInfo.fullClock : resetInfo.shortClock })\n' +
+      '                  ]}))\n' +
+      '            ]}, idx);',
+    already: '/*kitsune-acct-rh-reset-v1*/',
   });
   s = patchOnce(s, f, {
     label: 'mount ModelShareSection at top of Settings -> Models page (xk)',
@@ -1378,29 +1593,30 @@ editRendererFile('assets/back-link-CjrrYOzb.js', (s, f) => {
     already: 'function Bce(e,n){return kitsuneSummarizeTraffic(e,n)}',
   });
 
-  // 3b. Inject kitsuneLeftQuota & kitsuneRightHud helpers right before oS (upgrades v1..v7 cleanly)
-  if (s.includes('/*kitsune-ui-v8*/')) {
-    stats.already += 1;
-  } else {
+  // 3b. Inject kitsuneLeftQuota & kitsuneRightHud helpers right before oS (upgrades v1..v8 cleanly)
+  {
     const anchor = 'const Vce=232,Yce=248;function oS(';
     const anchorIdx = s.indexOf(anchor);
     if (anchorIdx === -1) {
       throw new Error(`[patch-ui] anchor not found in ${f}: oS helper injection point`);
     }
     let prevIdx = -1;
-    for (const marker of ['/*kitsune-ui-v7*/', '/*kitsune-ui-v6*/', '/*kitsune-ui-v5*/', '/*kitsune-ui-v4*/', '/*kitsune-ui-v3*/', '/*kitsune-ui-v2*/', '/*kitsune-ui-v1*/']) {
+    for (const marker of ['/*kitsune-ui-v8*/', '/*kitsune-ui-v7*/', '/*kitsune-ui-v6*/', '/*kitsune-ui-v5*/', '/*kitsune-ui-v4*/', '/*kitsune-ui-v3*/', '/*kitsune-ui-v2*/', '/*kitsune-ui-v1*/']) {
       const idx = s.indexOf(marker);
       if (idx !== -1 && idx < anchorIdx) {
         prevIdx = idx;
         break;
       }
     }
-    if (prevIdx !== -1) {
+    if (prevIdx !== -1 && s.slice(prevIdx, anchorIdx) === INJECTED_HELPERS) {
+      stats.already += 1;
+    } else if (prevIdx !== -1) {
       s = s.slice(0, prevIdx) + INJECTED_HELPERS + s.slice(anchorIdx);
+      stats.applied += 1;
     } else {
       s = s.slice(0, anchorIdx) + INJECTED_HELPERS + s.slice(anchorIdx);
+      stats.applied += 1;
     }
-    stats.applied += 1;
   }
 
   // 3b2. Sanitize non-finite gauge.percent in oS so NaN/Infinity never breaks ring color or SVG
@@ -1794,6 +2010,11 @@ ${CSS_MARKER}
 .kitsune-hud-seg.is-ctx{border-left:none}
 .kitsune-lq-tag{display:none}
 }
+.lite-quota-cell:not(.is-full){padding:8px 9px}
+.lite-quota-foot.is-split{gap:4px;font-variant-numeric:tabular-nums;margin-top:1px}
+.lite-quota-cd{font-size:10px;line-height:1.2;color:var(--th-fg-4);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.lite-quota-clock{font-size:10px;line-height:1.2;color:var(--th-fg-3);font-weight:500;white-space:nowrap;flex-shrink:0;margin-left:auto}
+.lite-quota-reset{font-variant-numeric:tabular-nums}
 :root{--kitsune-titlebar-h:env(titlebar-area-height,0px)}
 html[data-os="win"] body>:is([data-modal-viewport],[data-spaces-dialog],[data-table-viewer="desk"],[data-visual-viewer],[data-chat-dl-viewer],.fixed.inset-0:has(>[role="dialog"]),.fixed.inset-0:has(>[role="alertdialog"])){padding-top:max(16px,calc(var(--kitsune-titlebar-h) + 10px))!important;padding-bottom:max(16px,0px)}
 html[data-os="win"] body>:is([data-modal-viewport],[data-spaces-dialog],[data-table-viewer="desk"],[data-visual-viewer],[data-chat-dl-viewer],.fixed.inset-0:has(>[role="dialog"]),.fixed.inset-0:has(>[role="alertdialog"]))>:is([role="dialog"],[role="alertdialog"]){max-height:calc(100vh - var(--kitsune-titlebar-h) - 26px)!important}

@@ -18,7 +18,9 @@ const rootPkgVersion = String(JSON.parse(fs.readFileSync(rootPkgPath, 'utf8')).v
 if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(rootPkgVersion)) {
   throw new Error(`Invalid version in ${rootPkgPath}: ${JSON.stringify(rootPkgVersion)}`);
 }
-const vendorDir = path.join(root, 'vendor');
+const vendorDir = process.env.KITSUNE_VENDOR_DIR
+  ? path.resolve(process.env.KITSUNE_VENDOR_DIR)
+  : path.join(root, 'vendor');
 const vendorPkgPath = path.join(vendorDir, 'package.json');
 const serverMainPath = path.join(vendorDir, 'server-main.cjs');
 const serverShimPath = path.join(vendorDir, 'server-shim.cjs');
@@ -2989,6 +2991,104 @@ export function purifyServerMainContent(original, targetVersion = rootPkgVersion
   );
   src = r.src;
   report.rotationTranscriptCarryoverKXr = r.status;
+
+  // 6aa) Quota Reset Timestamp Normalization (Antigravity h9s/Oec/Uec + Mistral Vibe liteFetchVibeUsage):
+  //      1. Extend Antigravity h9s keys with resets_at/resetsAt and harden Oec() to parse ISO strings,
+  //         numeric strings (seconds < 1e12, ms >= 1e12), finite numbers, Date instances, and protobuf
+  //         { seconds, nanos } objects with clean fallthrough if an earlier key fails to parse.
+  //      2. Cross-derive resetAt <-> resetAfterSeconds in Antigravity Uec() so both fields stay populated
+  //         matching Claude/Codex/Kimi/Zcode/Grok and satisfying accountScheduler/tIa.
+  //      3. Emit normalized resetAt (ISO) and resetAfterSeconds alongside resetsAt in Vibe liteFetchVibeUsage().
+
+  // 6aa-1) Antigravity h9s reset timestamp aliases
+  const agyResetKeysOld =
+    'h9s=["reset_time","resetTime","reset_at","resetAt"],Mec=["reset_in_seconds","resetInSeconds"]';
+  const agyResetKeysPatched =
+    'h9s=["reset_time","resetTime","reset_at","resetAt","resets_at","resetsAt"],Mec=["reset_in_seconds","resetInSeconds"]';
+  r = replaceAnchor(
+    src,
+    'Antigravity quota reset keys h9s',
+    agyResetKeysOld,
+    agyResetKeysPatched,
+    (s) => s.includes(agyResetKeysPatched),
+  );
+  src = r.src;
+  report.quotaAgyResetKeysH9s = r.status;
+
+  // 6aa-2) Antigravity Oec flexible reset timestamp parser
+  const agyOecOld =
+    'function Oec(a10){let b10=BIe(a10,h9s);if(b10){let d10=Date["parse"](b10);return Number["isFinite"](d10)&&d10>0?new Date(d10)["toISOString"]():null}let c10=z8e(a10,h9s);return c10==null||c10<=0?null:new Date(c10>1e11?c10:c10*1e3)["toISOString"]()}';
+  const agyOecPatched =
+    'function Oec(a10){if(!a10||typeof a10!="object")return null;let _toIso=_ms=>{if(!Number["isFinite"](_ms)||_ms<=0)return null;let _t=new Date(_ms)["getTime"]();return Number["isFinite"](_t)&&_t>0?new Date(_t)["toISOString"]():null};for(let _k of h9s){let _v=a10[_k];if(_v==null)continue;if(typeof _v=="number"){let _r=_toIso(_v<1e12?_v*1e3:_v);if(_r)return _r;continue}if(typeof _v=="string"){let _s=_v["trim"]();if(!_s)continue;if(/^\\d+(?:\\.\\d+)?$/["test"](_s)){let _n=Number(_s),_r=_toIso(_n<1e12?_n*1e3:_n);if(_r)return _r;continue}let _r=_toIso(Date["parse"](_s));if(_r)return _r;continue}if(typeof _v=="object"){if(_v instanceof Date){let _r=_toIso(_v["getTime"]());if(_r)return _r;continue}let _rs=_v["seconds"];if(typeof _rs=="number"||(typeof _rs=="string"&&_rs["trim"]()!=="")){let _sec=Number(_rs);if(Number["isFinite"](_sec)&&_sec>0){let _rn=_v["nanos"],_nan=typeof _rn=="number"||(typeof _rn=="string"&&_rn["trim"]()!=="")?Number(_rn):0,_ms=(_sec<1e12?_sec*1e3:_sec)+(Number["isFinite"](_nan)&&_nan>0&&_nan<1e9?Math["floor"](_nan/1e6):0),_r=_toIso(_ms);if(_r)return _r}}}}return null}';
+  r = replaceAnchor(
+    src,
+    'Antigravity quota reset timestamp parser Oec',
+    agyOecOld,
+    agyOecPatched,
+    (s) => s.includes(agyOecPatched),
+  );
+  src = r.src;
+  report.quotaAgyResetParserOec = r.status;
+
+  // 6aa-3) Antigravity Uec cross-derivation of resetAt <-> resetAfterSeconds
+  const agyUecOld =
+    'D2=z8e(b10,Mec);return{"family":Lec(y4)??g4,"groupName":g4,"window":{"label":A10,"usedPercent":q5==null?null:100-q5,"remainingPercent":q5,"resetAt":Oec(b10),"resetAfterSeconds":D2!=null&&D2>0?D2:null,"status":v10?"disabled":q5===0?"limit_reached":null,"detail":B2["length"]?B2["join"](" \\xB7 "):null,"modelScoped":true}}}';
+  const agyUecPatched =
+    'D2=z8e(b10,Mec),_rs=D2!=null&&Number["isFinite"](D2)&&D2>0?D2:null,_ra=Oec(b10);if(_ra==null&&_rs!=null){let _tms=Date["now"]()+_rs*1e3,_tt=new Date(_tms)["getTime"]();if(Number["isFinite"](_tt)&&_tt>0)_ra=new Date(_tt)["toISOString"]()}else if(_rs==null&&_ra!=null){let _rms=Date["parse"](_ra);if(Number["isFinite"](_rms))_rs=Math["max"](0,Math["round"]((_rms-Date["now"]())/1e3))}return{"family":Lec(y4)??g4,"groupName":g4,"window":{"label":A10,"usedPercent":q5==null?null:100-q5,"remainingPercent":q5,"resetAt":_ra,"resetAfterSeconds":_rs,"status":v10?"disabled":q5===0?"limit_reached":null,"detail":B2["length"]?B2["join"](" \\xB7 "):null,"modelScoped":true}}}';
+  r = replaceAnchor(
+    src,
+    'Antigravity quota reset cross-derivation Uec',
+    agyUecOld,
+    agyUecPatched,
+    (s) => s.includes(agyUecPatched),
+  );
+  src = r.src;
+  report.quotaAgyResetCrossDeriveUec = r.status;
+
+  // 6aa-4) Mistral Vibe liteFetchVibeUsage resetAt & resetAfterSeconds normalization
+  const vibeUsageResetOld = [
+    '    windows.push({',
+    '      label,',
+    '      detail,',
+    '      usedPercent: Math.round(pct * 10) / 10,',
+    '      resetsAt: typeof b.reset_at === "string" ? b.reset_at : null',
+    '    });',
+  ].join('\n');
+  const vibeUsageResetPatched = [
+    '    const resetsAt = typeof b.reset_at === "string" ? b.reset_at : null;',
+    '    let resetMs = NaN;',
+    '    if (typeof b.reset_at === "number" && Number.isFinite(b.reset_at) && b.reset_at > 0) {',
+    '      resetMs = b.reset_at < 1e12 ? b.reset_at * 1e3 : b.reset_at;',
+    '    } else if (resetsAt) {',
+    '      const trimmedReset = resetsAt.trim();',
+    '      if (/^\\d+(?:\\.\\d+)?$/.test(trimmedReset)) {',
+    '        const n = Number(trimmedReset);',
+    '        if (Number.isFinite(n) && n > 0) resetMs = n < 1e12 ? n * 1e3 : n;',
+    '      } else if (trimmedReset) {',
+    '        resetMs = Date.parse(trimmedReset);',
+    '      }',
+    '    }',
+    '    const validResetMs = Number.isFinite(resetMs) && resetMs > 0 ? new Date(resetMs).getTime() : NaN;',
+    '    const resetAt = Number.isFinite(validResetMs) && validResetMs > 0 ? new Date(validResetMs).toISOString() : null;',
+    '    const resetAfterSeconds = resetAt !== null ? Math.max(0, Math.round((validResetMs - Date.now()) / 1e3)) : null;',
+    '    windows.push({',
+    '      label,',
+    '      detail,',
+    '      usedPercent: Math.round(pct * 10) / 10,',
+    '      resetsAt,',
+    '      resetAt,',
+    '      resetAfterSeconds',
+    '    });',
+  ].join('\n');
+  r = replaceAnchor(
+    src,
+    'Vibe liteFetchVibeUsage resetAt & resetAfterSeconds normalization',
+    vibeUsageResetOld,
+    vibeUsageResetPatched,
+    (s) => s.includes(vibeUsageResetPatched),
+  );
+  src = r.src;
+  report.quotaVibeResetNormalization = r.status;
 
   // 7) Strip email URI scheme from app linkifiers and safeHref (prefiltered single pass)
   const mailScheme = ['mail', 'to:'].join('');

@@ -409,6 +409,22 @@ function verifyInputs() {
       'telemetry AC() skip long-context 2x escalation on turnTotal rows',
       'let k5=yRc(j10["price"],b10["turnTotal"]?0:g4,b10["ts"]),',
     ],
+    [
+      'Antigravity quota reset keys & parser (h9s/Oec)',
+      'h9s=["reset_time","resetTime","reset_at","resetAt","resets_at","resetsAt"],Mec=["reset_in_seconds","resetInSeconds"]',
+    ],
+    [
+      'Antigravity quota reset parser (Oec)',
+      'function Oec(a10){if(!a10||typeof a10!="object")return null;let _toIso=_ms=>{',
+    ],
+    [
+      'Antigravity quota reset cross-derivation (Uec)',
+      'D2=z8e(b10,Mec),_rs=D2!=null&&Number["isFinite"](D2)&&D2>0?D2:null,_ra=Oec(b10);',
+    ],
+    [
+      'Mistral Vibe quota resetAt & resetAfterSeconds normalization (liteFetchVibeUsage)',
+      'const resetAfterSeconds = resetAt !== null ? Math.max(0, Math.round((validResetMs - Date.now()) / 1e3)) : null;',
+    ],
   ];
   for (const [label, needle] of requiredServerPatches) {
     if (!vendorServerSrc.includes(needle)) {
