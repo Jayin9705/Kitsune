@@ -220,6 +220,19 @@ function isAllowedRendererUrl(rawUrl: string): boolean {
   return allowedRoots.some((root) => isPathInside(root, filePath));
 }
 
+function isAllowedSubframeUrl(rawUrl: string): boolean {
+  if (rawUrl === 'about:blank' || rawUrl === 'about:srcdoc') return true;
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'http:') return false;
+  const host = parsed.hostname.toLowerCase();
+  return host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]';
+}
+
 function installWebContentsGuards(): void {
   app.on('web-contents-created', (_event, contents) => {
     const isMainContents = () =>
@@ -273,6 +286,15 @@ function installWebContentsGuards(): void {
       }
     });
 
+    contents.on('will-frame-navigate', (event) => {
+      if (contents.getType() === 'webview') return;
+      if (!isMainContents() || event.isMainFrame) return;
+      const targetUrl = typeof event.url === 'string' ? event.url : '';
+      if (!isAllowedSubframeUrl(targetUrl)) {
+        event.preventDefault();
+      }
+    });
+
     contents.on('will-redirect', (event, url, _isInPlace, isMainFrame) => {
       const targetUrl = typeof url === 'string' && url ? url : event.url;
       const mainFrame = typeof isMainFrame === 'boolean' ? isMainFrame : event.isMainFrame;
@@ -282,7 +304,7 @@ function installWebContentsGuards(): void {
       }
       if (isMainContents()) {
         if (!mainFrame) {
-          if (!isLocalAppRequestAllowed(targetUrl)) event.preventDefault();
+          if (!isAllowedSubframeUrl(targetUrl)) event.preventDefault();
           return;
         }
         if (!isAllowedRendererUrl(targetUrl)) event.preventDefault();

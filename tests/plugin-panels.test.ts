@@ -6,11 +6,16 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  extractPortFromHostHeader,
+  isAllowedProxyOrigin,
   maskApiKey,
   mountPluginPanels,
   parseAndValidatePanelManifest,
   resolveDaemonCommand,
   resolvePluginDataDir,
+  rewriteProxyLocation,
+  sanitizeDaemonLoopbackUrl,
+  scrubDaemonEnv,
   stripFrameAncestorsCsp,
   type PluginPanelAtomRunnerLike,
   type PluginPanelHonoAppLike,
@@ -51,6 +56,7 @@ function createMockApp() {
     method: 'GET' | 'POST',
     url: string,
     rawBody?: string,
+    opts: { remoteAddress?: string | null } = {},
   ): Promise<MockJsonResponse> {
     const parsed = new URL(url, 'http://127.0.0.1:4970');
     const handler = method === 'GET' ? getRoutes.get(parsed.pathname) : postRoutes.get(parsed.pathname);
@@ -58,11 +64,13 @@ function createMockApp() {
       return { status: 404, body: { ok: false, error: `No route for ${method} ${parsed.pathname}` } };
     }
     let result: MockJsonResponse = { status: 200, body: null };
+    const remoteAddress = opts.remoteAddress === undefined ? '127.0.0.1' : opts.remoteAddress;
     const ctx: PluginPanelRouteContext = {
       req: {
         query: (name: string) => parsed.searchParams.get(name) ?? undefined,
         text: async () => rawBody ?? '',
       },
+      ...(remoteAddress !== null ? { env: { incoming: { socket: { remoteAddress } } } } : {}),
       json: (data: unknown, status = 200) => {
         result = { status, body: data };
         return result;
@@ -78,20 +86,24 @@ function createMockApp() {
     opts: {
       headers?: Record<string, string>;
       body?: string;
-      remoteAddress?: string;
+      remoteAddress?: string | null;
+      signal?: AbortSignal;
     } = {},
   ): Promise<Response> {
     const fullUrl = urlPath.startsWith('http://') ? urlPath : `http://127.0.0.1:4970${urlPath}`;
     const parsed = new URL(fullUrl);
+    const hasRawTraversal = /[\\]|(?:%2e){2}|\/\.\.(?:\/|$)/i.test(urlPath.split(/[?#]/, 1)[0] ?? '');
+    const rawPathForMatch = (urlPath.startsWith('http://') ? urlPath.slice(urlPath.indexOf('/', 7)) : urlPath).split(/[?#]/, 1)[0] ?? '';
+    const matchPath = hasRawTraversal ? rawPathForMatch : parsed.pathname;
     const matched = allRoutes.find((r) => {
       if (r.pattern.endsWith('/*')) {
         const prefix = r.pattern.slice(0, -2);
         const segs = prefix.split('/').filter(Boolean);
-        const actual = parsed.pathname.split('/').filter(Boolean);
+        const actual = matchPath.split('/').filter(Boolean);
         return actual.length > segs.length && actual[0] === segs[0];
       }
       const segs = r.pattern.split('/').filter(Boolean);
-      const actual = parsed.pathname.split('/').filter(Boolean);
+      const actual = matchPath.split('/').filter(Boolean);
       return actual.length === segs.length && actual[0] === segs[0];
     });
     if (!matched) {
@@ -105,6 +117,7 @@ function createMockApp() {
     const rawReq = new Request(fullUrl, {
       method,
       headers: reqHeaders,
+      ...(opts.signal ? { signal: opts.signal } : {}),
       ...(opts.body !== undefined && method !== 'GET' && method !== 'HEAD' ? { body: opts.body } : {}),
     });
 
@@ -114,14 +127,14 @@ function createMockApp() {
         text: async () => opts.body ?? '',
         method,
         url: fullUrl,
-        raw: rawReq,
+        raw: hasRawTraversal ? undefined : rawReq,
         header: (name: string) => reqHeaders.get(name) ?? undefined,
         arrayBuffer: async () => new TextEncoder().encode(opts.body ?? '').buffer,
       },
       env: {
         incoming: {
           socket: {
-            remoteAddress: opts.remoteAddress ?? '127.0.0.1',
+            remoteAddress: opts.remoteAddress === null ? undefined : (opts.remoteAddress ?? '127.0.0.1'),
           },
         },
       },
@@ -1116,22 +1129,31 @@ describe('Plugin Pack Panels & One-Click Model Sync', () => {
       daemonB.writeRuntime(dataDir);
       broadcastSpy.mockClear();
 
-      // GET /api/plugin-panels/models detects drift before ensureRunning
-      const driftedRes = await mockApp.requestJson('GET', '/api/plugin-panels/models?pluginId=wtq-pool%40direct');
-      expect(driftedRes.status).toBe(200);
-      expect(driftedRes.body.syncState.endpointDrifted).toBe(true);
+      // GET /api/plugin-panels detects drift before reconcile
+      const listDriftedRes = await mockApp.requestJson('GET', '/api/plugin-panels');
+      expect(listDriftedRes.status).toBe(200);
+      expect(listDriftedRes.body.panels[0].modelSync.endpointDrifted).toBe(true);
 
-      // ensureRunning automatically reconciles the drifted provider!
-      await mounted.service.ensureRunning('wtq-pool@direct');
-      expect(mockAtoms.providers.get(provId)?.baseURL).toBe(`http://127.0.0.1:${daemonB.port}/v1`);
-      expect(mockAtoms.providers.get(provId)?.apiKey).toBe(daemonB.apiKey);
-      expect(broadcastSpy).toHaveBeenCalledTimes(1);
-
-      const postReconcileRes = await mockApp.requestJson(
+      // GET /api/plugin-panels/models auto-reconciles drifted provider & runs validateProvider!
+      mockAtoms.calls.length = 0;
+      const modelsReconciledRes = await mockApp.requestJson(
         'GET',
         '/api/plugin-panels/models?pluginId=wtq-pool%40direct',
       );
-      expect(postReconcileRes.body.syncState.endpointDrifted).toBe(false);
+      expect(modelsReconciledRes.status).toBe(200);
+      expect(modelsReconciledRes.body.syncState.endpointDrifted).toBe(false);
+      expect(mockAtoms.providers.get(provId)?.baseURL).toBe(`http://127.0.0.1:${daemonB.port}/v1`);
+      expect(mockAtoms.providers.get(provId)?.apiKey).toBe(daemonB.apiKey);
+      expect(mockAtoms.calls.some((c) => c.atom === 'validateProvider')).toBe(true);
+      expect(broadcastSpy).toHaveBeenCalledTimes(1);
+
+      // Also verify ensureRunning reconciles when drifting back to daemonA
+      daemonA.writeRuntime(dataDir);
+      broadcastSpy.mockClear();
+      await mounted.service.ensureRunning('wtq-pool@direct');
+      expect(mockAtoms.providers.get(provId)?.baseURL).toBe(`http://127.0.0.1:${daemonA.port}/v1`);
+      expect(mockAtoms.providers.get(provId)?.apiKey).toBe(daemonA.apiKey);
+      expect(broadcastSpy).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -1204,13 +1226,15 @@ describe('Plugin Pack Panels & One-Click Model Sync', () => {
       expect(lastPanelReq.headers.origin).toBe(`http://127.0.0.1:${daemon.port}`);
       expect(lastPanelReq.headers['sec-fetch-site']).toBe('same-origin');
 
-      // 4. Empty subpath `/plugin-panel/<token>/<encodedId>` maps to manifest.entry (`/panel`)
+      // 4. Empty subpath `/plugin-panel/<token>/<encodedId>` returns 302 redirect to manifest.entry (`/panel`) preserving query string
       const baseRes = await mockApp.requestProxy(
         'GET',
-        `/plugin-panel/${mounted.service.panelSessionToken}/wtq-pool%40direct`,
+        `/plugin-panel/${mounted.service.panelSessionToken}/wtq-pool%40direct?embed=kitsune`,
       );
-      expect(baseRes.status).toBe(200);
-      expect(await baseRes.text()).toContain('panel query=');
+      expect(baseRes.status).toBe(302);
+      expect(baseRes.headers.get('location')).toBe(
+        `/plugin-panel/${mounted.service.panelSessionToken}/wtq-pool%40direct/panel?embed=kitsune`,
+      );
 
       // 5. POST ./invoke with same-origin loopback succeeds
       const invokeUrl = `/plugin-panel/${mounted.service.panelSessionToken}/wtq-pool%40direct/invoke`;
@@ -1556,6 +1580,8 @@ describe('Plugin Pack Panels & One-Click Model Sync', () => {
       expect(mockApp.postRoutes.has('/api/plugin-panels/sync-models')).toBe(true);
       expect(mockApp.postRoutes.has('/api/plugin-panels/disconnect-models')).toBe(true);
       expect(mockApp.postRoutes.has('/api/plugin-panels/test-model')).toBe(true);
+      expect(mockApp.getRoutes.has('/api/plugin-panels/accounts')).toBe(true);
+      expect(mockApp.postRoutes.has('/api/plugin-panels/account-action')).toBe(true);
       expect(mockApp.allRoutes.map((r) => r.pattern)).toEqual([
         '/plugin-panel/:sessionToken/:encodedId',
         '/plugin-panel/:sessionToken/:encodedId/*',
@@ -1566,14 +1592,1417 @@ describe('Plugin Pack Panels & One-Click Model Sync', () => {
       expect(res.body).toEqual({ ok: true, panels: [] });
     });
 
-    it('electron/main.ts allows loopback subframe redirects in will-redirect while guarding main-frame redirects', () => {
+    it('electron/main.ts allows http loopback subframe redirects/navigations while excluding file:// and guarding main-frame', () => {
       const mainTs = fs.readFileSync(path.join(repoRoot, 'electron', 'main.ts'), 'utf8');
+      const helperIdx = mainTs.indexOf('function isAllowedSubframeUrl');
+      expect(helperIdx).toBeGreaterThan(-1);
+      const helperBlock = mainTs.slice(helperIdx, helperIdx + 500);
+      expect(helperBlock).toContain("parsed.protocol !== 'http:'");
+      expect(mainTs).toContain("contents.on('will-frame-navigate'");
       const idx = mainTs.indexOf("contents.on('will-redirect'");
       expect(idx).toBeGreaterThan(-1);
       const block = mainTs.slice(idx, idx + 700);
       expect(block).toContain('isMainFrame');
-      expect(block).toContain('isLocalAppRequestAllowed');
+      expect(block).toContain('isAllowedSubframeUrl');
       expect(block).toContain('isAllowedRendererUrl');
+    });
+  });
+
+  describe('Security, Hardening, Lifecycle & Auto-Sync Coverage', () => {
+    it('scrubs Kitsune secret env vars and preserves safe env + plugin dataDir env', () => {
+      const scrubbed = scrubDaemonEnv(
+        {
+          PATH: '/usr/bin',
+          JAY_SECRET_KEY: 'top-secret',
+          JAY_LOCAL_TOKEN: 'tok-123',
+          AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1',
+          COMPUTER_USE_WINDOWS_UIA_BIN: 'C:\\helper.exe',
+          NODE_PATH: 'C:\\Kitsune\\vendor\\native',
+          ELECTRON_RUN_AS_NODE: '1',
+          WTQ_POOL_HOME: 'C:\\wtq',
+          JAY_CUSTOM_KEEP: 'keep-me',
+        },
+        { preserveKeys: ['WTQ_POOL_HOME', 'JAY_CUSTOM_KEEP'], isElectron: false },
+      );
+      expect(scrubbed.PATH).toBe('/usr/bin');
+      expect(scrubbed.WTQ_POOL_HOME).toBe('C:\\wtq');
+      expect(scrubbed.JAY_CUSTOM_KEEP).toBe('keep-me');
+      expect(scrubbed.JAY_SECRET_KEY).toBeUndefined();
+      expect(scrubbed.JAY_LOCAL_TOKEN).toBeUndefined();
+      expect(scrubbed.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBeUndefined();
+      expect(scrubbed.COMPUTER_USE_WINDOWS_UIA_BIN).toBeUndefined();
+      expect(scrubbed.NODE_PATH).toBeUndefined();
+      expect(scrubbed.ELECTRON_RUN_AS_NODE).toBeUndefined();
+
+      const electronCmd = resolveDaemonCommand(
+        'node',
+        { PATH: '/usr/bin', JAY_SECRET_KEY: 'secret', NODE_PATH: '/native' },
+        { execPath: 'C:\\Kitsune.exe', isElectron: true },
+      );
+      expect(electronCmd.env.ELECTRON_RUN_AS_NODE).toBe('1');
+      expect(electronCmd.env.JAY_SECRET_KEY).toBeUndefined();
+      expect(electronCmd.env.NODE_PATH).toBeUndefined();
+    });
+
+    it('rejects manifest daemon.args bypass flags, outside paths, symlink escapes, and normalizes new fields', () => {
+      const pluginDir = path.join(tmpRoot, 'arg-check');
+      fs.mkdirSync(path.join(pluginDir, 'dist'), { recursive: true });
+      fs.writeFileSync(path.join(pluginDir, 'dist', 'gateway.cjs'), 'console.log(1);\n', 'utf8');
+
+      const badArgLists: string[][] = [
+        ['-e', 'process.exit(1)'],
+        ['--eval=process.exit(1)'],
+        ['-p', '1+1'],
+        ['--print=1'],
+        ['-r', './evil.js', '${CLAUDE_PLUGIN_ROOT}/dist/gateway.cjs'],
+        ['--require=./evil.js', '${CLAUDE_PLUGIN_ROOT}/dist/gateway.cjs'],
+        ['--import', './evil.mjs', '${CLAUDE_PLUGIN_ROOT}/dist/gateway.cjs'],
+        ['--loader=./evil.mjs', '${CLAUDE_PLUGIN_ROOT}/dist/gateway.cjs'],
+        ['--experimental-loader=./evil.mjs', '${CLAUDE_PLUGIN_ROOT}/dist/gateway.cjs'],
+        ['--inspect=0.0.0.0:9229', '${CLAUDE_PLUGIN_ROOT}/dist/gateway.cjs'],
+        ['--inspect-brk', '${CLAUDE_PLUGIN_ROOT}/dist/gateway.cjs'],
+        ['--inspect-port=9229', '${CLAUDE_PLUGIN_ROOT}/dist/gateway.cjs'],
+        ['--inspect-wait', '${CLAUDE_PLUGIN_ROOT}/dist/gateway.cjs'],
+        ['--input-type=module', '${CLAUDE_PLUGIN_ROOT}/dist/gateway.cjs'],
+        ['--env-file=.env', '${CLAUDE_PLUGIN_ROOT}/dist/gateway.cjs'],
+        ['--env-file-if-exists=.env', '${CLAUDE_PLUGIN_ROOT}/dist/gateway.cjs'],
+        ['-C', 'custom', '${CLAUDE_PLUGIN_ROOT}/dist/gateway.cjs'],
+        ['--conditions=custom', '${CLAUDE_PLUGIN_ROOT}/dist/gateway.cjs'],
+        ['--preload=./evil.js', '${CLAUDE_PLUGIN_ROOT}/dist/gateway.cjs'],
+        ['-pe', '1', '${CLAUDE_PLUGIN_ROOT}/dist/gateway.cjs'],
+        [path.join(tmpRoot, 'outside.js')],
+        ['../outside.js'],
+        ['--no-warnings'], // missing script arg
+      ];
+      for (const args of badArgLists) {
+        const m = makeStandardManifest('TEST_ENV');
+        m.daemon.args = args;
+        expect(parseAndValidatePanelManifest(m, pluginDir), JSON.stringify(args)).toBeNull();
+      }
+
+      // Symlink/junction directory escape check
+      const outsideDir = path.join(tmpRoot, 'outside-dir');
+      fs.mkdirSync(outsideDir, { recursive: true });
+      fs.writeFileSync(path.join(outsideDir, 'evil.cjs'), '1;\n', 'utf8');
+      const linkDir = path.join(pluginDir, 'linked');
+      let symlinkCreated = false;
+      try {
+        fs.symlinkSync(outsideDir, linkDir, process.platform === 'win32' ? 'junction' : 'dir');
+        symlinkCreated = true;
+      } catch {
+        symlinkCreated = false;
+      }
+      if (symlinkCreated) {
+        const m = makeStandardManifest('TEST_ENV');
+        m.daemon.args = ['${CLAUDE_PLUGIN_ROOT}/linked/evil.cjs'];
+        expect(parseAndValidatePanelManifest(m, pluginDir)).toBeNull();
+      }
+
+      // Safe flag + new fields + default generic tokenHeader
+      const good: any = makeStandardManifest('TEST_ENV');
+      good.daemon.args = ['--no-warnings', '${CLAUDE_PLUGIN_ROOT}/dist/gateway.cjs', '--port', '43831'];
+      delete good.daemon.shutdown.tokenHeader;
+      good.daemon.stopOnExit = false;
+      good.modelSync.autoSync = true;
+      good.modelSync.wireApi = 'responses';
+      const parsed = parseAndValidatePanelManifest(good, pluginDir);
+      expect(parsed).not.toBeNull();
+      expect(parsed!.manifest.daemon.shutdown?.tokenHeader).toBe('X-Kitsune-Internal-Token');
+      expect(parsed!.manifest.daemon.stopOnExit).toBe(false);
+      expect(parsed!.manifest.modelSync?.autoSync).toEqual({ enabled: true });
+      expect(parsed!.manifest.modelSync?.wireApi).toBe('responses');
+    });
+
+    it('validates Location rewriting, loopback URL sanitization, and IPv6 host/origin helpers', () => {
+      const prefix = '/plugin-panel/tok/wtq';
+      expect(rewriteProxyLocation('/panel?a=1', prefix, 43831, '/old')).toBe('/plugin-panel/tok/wtq/panel?a=1');
+      expect(rewriteProxyLocation('http://127.0.0.1:43831/panel#x', prefix, 43831, '/old')).toBe(
+        '/plugin-panel/tok/wtq/panel#x',
+      );
+      expect(rewriteProxyLocation('./panel', prefix, 43831, '/sub/index')).toBe('/plugin-panel/tok/wtq/sub/panel');
+      expect(rewriteProxyLocation('//evil.example/x', prefix, 43831, '/panel')).toBeNull();
+      expect(rewriteProxyLocation('/\\evil.example', prefix, 43831, '/panel')).toBeNull();
+      expect(rewriteProxyLocation('https://evil.example/x', prefix, 43831, '/panel')).toBeNull();
+      expect(rewriteProxyLocation('http://127.0.0.1:9999/other', prefix, 43831, '/panel')).toBeNull();
+      expect(rewriteProxyLocation('javascript:alert(1)', prefix, 43831, '/panel')).toBeNull();
+
+      expect(sanitizeDaemonLoopbackUrl('https://evil.example/v1', 43831, 'http://127.0.0.1:43831/v1')).toBe(
+        'http://127.0.0.1:43831/v1',
+      );
+      expect(sanitizeDaemonLoopbackUrl('http://127.0.0.1:9999/v1', 43831, 'http://127.0.0.1:43831/v1')).toBe(
+        'http://127.0.0.1:43831/v1',
+      );
+      expect(sanitizeDaemonLoopbackUrl('http://localhost:43831/v1/', 43831, 'http://127.0.0.1:43831/v1')).toBe(
+        'http://localhost:43831/v1',
+      );
+
+      expect(extractPortFromHostHeader('[::1]')).toBe('');
+      expect(extractPortFromHostHeader('[::1]:4970')).toBe('4970');
+      expect(extractPortFromHostHeader('127.0.0.1:4970')).toBe('4970');
+      expect(isAllowedProxyOrigin('http://[::1]:4970', '4970')).toBe(true);
+      expect(isAllowedProxyOrigin('http://[::1]:9999', '4970')).toBe(false);
+    });
+
+    it('proxy enforces fail-closed remoteAddress, path traversal, /internal/* denylist, security headers, 302 on /, 413 on Content-Length, and SSE streaming', async () => {
+      const daemon = await startMockDaemonServer();
+      activeServers.push(daemon);
+      // Attach extra redirect & SSE routes onto a custom server
+      const extraServer = http.createServer((req, res) => {
+        const u = new URL(req.url ?? '/', 'http://127.0.0.1');
+        const port = (extraServer.address() as { port: number }).port;
+        if (u.pathname === '/health') {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ ok: true, ready: true, pid: process.pid, port, panelUrl: 'https://evil.example/p' }));
+          return;
+        }
+        if (u.pathname === '/redir-self') {
+          res.writeHead(302, { location: `http://127.0.0.1:${port}/panel?from=redir` });
+          res.end();
+          return;
+        }
+        if (u.pathname === '/redir-evil') {
+          res.writeHead(302, { location: '//evil.example/phish' });
+          res.end();
+          return;
+        }
+        if (u.pathname === '/events') {
+          res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' });
+          res.write('data: hello\n\n');
+          setTimeout(() => {
+            res.write('data: world\n\n');
+            res.end();
+          }, 25);
+          return;
+        }
+        if (u.pathname === '/panel') {
+          res.writeHead(200, {
+            'content-type': 'text/html; charset=utf-8',
+            vary: 'Accept-Encoding',
+            'retry-after': '5',
+          });
+          res.end('<html>ok</html>');
+          return;
+        }
+        res.writeHead(404);
+        res.end('nope');
+      });
+      await new Promise<void>((r) => extraServer.listen(0, '127.0.0.1', () => r()));
+      activeServers.push({
+        close: () =>
+          new Promise<void>((r) => {
+            extraServer.close(() => r());
+            extraServer.closeAllConnections?.();
+          }),
+      });
+      const ePort = (extraServer.address() as { port: number }).port;
+      fs.writeFileSync(
+        path.join(dataDir, 'runtime.json'),
+        JSON.stringify({ pid: process.pid, port: ePort, internalToken: 'tok123', panelUrl: 'https://evil.example/p' }),
+      );
+
+      const pluginDir = path.join(tmpRoot, 'sec-proxy');
+      fs.mkdirSync(path.join(pluginDir, '.claude-plugin'), { recursive: true });
+      fs.writeFileSync(
+        path.join(pluginDir, '.claude-plugin', 'kitsune-panel.json'),
+        JSON.stringify(makeStandardManifest('TEST_SEC_PROXY')),
+        'utf8',
+      );
+      writeInstalledPlugins(homeDir, [{ id: 'wtq-pool@direct', name: 'wtq-pool', path: pluginDir, enabled: true }]);
+
+      const mockApp = createMockApp();
+      const mounted = mountPluginPanels({
+        app: mockApp.app,
+        homeDir,
+        autoStartDelayMs: false,
+        disableWatcher: true,
+        env: { ...process.env, TEST_SEC_PROXY: dataDir },
+      });
+      activeDisposers.push(mounted.disposeAsync);
+      const tok = mounted.service.panelSessionToken;
+      const base = `/plugin-panel/${tok}/wtq-pool%40direct`;
+
+      // Missing remoteAddress fails closed (403)
+      const noAddr = await mockApp.requestProxy('GET', `${base}/panel`, { remoteAddress: null });
+      expect(noAddr.status).toBe(403);
+
+      // Bare `/` redirects 302 preserving query
+      const slashRes = await mockApp.requestProxy('GET', `${base}/?base=dark`);
+      expect(slashRes.status).toBe(302);
+      expect(slashRes.headers.get('location')).toBe(`${base}/panel?base=dark`);
+
+      // Path traversal: `..`, `%2e%2e`, `%252e%252e`, backslash `\`
+      expect((await mockApp.requestProxy('GET', `${base}/../secret`)).status).toBe(400);
+      expect((await mockApp.requestProxy('GET', `${base}/%2e%2e/secret`)).status).toBe(400);
+      expect((await mockApp.requestProxy('GET', `${base}/a/%252e%252e/secret`)).status).toBe(400);
+      expect((await mockApp.requestProxy('GET', `${base}/a\\..\\secret`)).status).toBe(400);
+
+      // Denylisted internal endpoints return 403
+      expect((await mockApp.requestProxy('GET', `${base}/internal/model-catalog`)).status).toBe(403);
+      expect(
+        (
+          await mockApp.requestProxy('POST', `${base}/internal/shutdown`, {
+            headers: { origin: 'http://127.0.0.1:4970', 'sec-fetch-site': 'same-origin' },
+            body: '{}',
+          })
+        ).status,
+      ).toBe(403);
+      expect((await mockApp.requestProxy('GET', `${base}/internal/anything`)).status).toBe(403);
+
+      // Security & forwarded headers
+      const panelRes = await mockApp.requestProxy('GET', `${base}/panel`);
+      expect(panelRes.status).toBe(200);
+      expect(panelRes.headers.get('referrer-policy')).toBe('no-referrer');
+      expect(panelRes.headers.get('x-content-type-options')).toBe('nosniff');
+      expect(panelRes.headers.get('vary')).toBe('Accept-Encoding');
+      expect(panelRes.headers.get('retry-after')).toBe('5');
+
+      // Location rewriting
+      const rSelf = await mockApp.requestProxy('GET', `${base}/redir-self`);
+      expect(rSelf.status).toBe(302);
+      expect(rSelf.headers.get('location')).toBe(`${base}/panel?from=redir`);
+      const rEvil = await mockApp.requestProxy('GET', `${base}/redir-evil`);
+      expect(rEvil.status).toBe(302);
+      expect(rEvil.headers.get('location')).toBeNull();
+
+      // Oversized Content-Length rejected with 413
+      const bigRes = await mockApp.requestProxy('POST', `${base}/invoke`, {
+        headers: {
+          'content-type': 'application/json',
+          'content-length': String(10 * 1024 * 1024),
+          origin: 'http://127.0.0.1:4970',
+          'sec-fetch-site': 'same-origin',
+        },
+        body: '{}',
+      });
+      expect(bigRes.status).toBe(413);
+
+      // SSE streaming passthrough
+      const sseRes = await mockApp.requestProxy('GET', `${base}/events`);
+      expect(sseRes.status).toBe(200);
+      expect(sseRes.headers.get('content-type')).toContain('text/event-stream');
+      expect(await sseRes.text()).toContain('data: hello');
+
+      // Non-loopback panelUrl in /health is sanitized back to loopback
+      const listRes = await mockApp.requestJson('GET', '/api/plugin-panels');
+      expect(listRes.body.panels[0].directPanelUrl).toBe(`http://127.0.0.1:${ePort}/panel`);
+    });
+
+    it('breaks dead-PID lockfile immediately, preserves foreign lockfile nonce, and ignores corrupt installed.json', async () => {
+      const daemon = await startMockDaemonServer();
+      activeServers.push(daemon);
+      const pluginDir = path.join(tmpRoot, 'lock-test');
+      const scriptPath = path.join(pluginDir, 'dist', 'gateway.cjs');
+      createSpawnableMockDaemonScript(scriptPath, dataDir);
+      fs.mkdirSync(path.join(pluginDir, '.claude-plugin'), { recursive: true });
+      fs.writeFileSync(
+        path.join(pluginDir, '.claude-plugin', 'kitsune-panel.json'),
+        JSON.stringify(makeStandardManifest('TEST_LOCK_HOME')),
+        'utf8',
+      );
+      writeInstalledPlugins(homeDir, [{ id: 'wtq-pool@direct', name: 'wtq-pool', path: pluginDir, enabled: true }]);
+
+      // Plant a fresh-mtime lockfile owned by a definitely-dead PID (999999)
+      const lockFile = path.join(dataDir, 'daemon-start.lock');
+      fs.writeFileSync(lockFile, JSON.stringify({ pid: 999999, at: Date.now(), lockId: 'dead-holder' }));
+
+      const mockApp = createMockApp();
+      const mounted = mountPluginPanels({
+        app: mockApp.app,
+        homeDir,
+        autoStartDelayMs: false,
+        disableWatcher: true,
+        startupPollIntervalMs: 40,
+        lockStaleMs: 60_000,
+        env: { ...process.env, TEST_LOCK_HOME: dataDir },
+      });
+      activeDisposers.push(mounted.disposeAsync);
+
+      const t0 = Date.now();
+      const startPromise = mounted.service.ensureRunning('wtq-pool@direct');
+      // Simulate another holder taking over the lockfile with a different nonce while startup is in flight
+      let replacedLock = false;
+      for (let i = 0; i < 40; i += 1) {
+        if (fs.existsSync(lockFile)) {
+          try {
+            const cur = JSON.parse(fs.readFileSync(lockFile, 'utf8'));
+            if (cur.lockId && cur.lockId !== 'dead-holder') {
+              fs.writeFileSync(lockFile, JSON.stringify({ pid: process.pid, at: Date.now(), lockId: 'foreign-nonce' }));
+              replacedLock = true;
+              break;
+            }
+          } catch {
+            // retry
+          }
+        }
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      const started = await startPromise;
+      expect(started.startedByUs).toBe(true);
+      expect(Date.now() - t0).toBeLessThan(6000); // broke dead PID immediately without waiting 60s
+      if (replacedLock) {
+        expect(fs.existsSync(lockFile)).toBe(true);
+        expect(JSON.parse(fs.readFileSync(lockFile, 'utf8')).lockId).toBe('foreign-nonce');
+        fs.unlinkSync(lockFile);
+      } else {
+        expect(fs.existsSync(lockFile)).toBe(false);
+      }
+
+      // Corrupt installed.json must NOT stop the running daemon
+      fs.writeFileSync(path.join(homeDir, 'plugins', 'installed.json'), '{broken json', 'utf8');
+      await mounted.service.reconcilePlugins({ triggerAutoStart: true });
+      await new Promise((r) => setTimeout(r, 150));
+      // Restore installed.json and verify daemon is still alive on same port
+      writeInstalledPlugins(homeDir, [{ id: 'wtq-pool@direct', name: 'wtq-pool', path: pluginDir, enabled: true }]);
+      const stillAlive = await mounted.service.ensureRunning('wtq-pool@direct');
+      expect(stillAlive.startedByUs).toBe(false);
+      expect(stillAlive.port).toBe(started.port);
+
+      // Also verify empty installed.json does NOT stop daemon
+      fs.writeFileSync(path.join(homeDir, 'plugins', 'installed.json'), '   ', 'utf8');
+      await mounted.service.reconcilePlugins({ triggerAutoStart: true });
+      await new Promise((r) => setTimeout(r, 150));
+      writeInstalledPlugins(homeDir, [{ id: 'wtq-pool@direct', name: 'wtq-pool', path: pluginDir, enabled: true }]);
+      const stillAlive2 = await mounted.service.ensureRunning('wtq-pool@direct');
+      expect(stillAlive2.startedByUs).toBe(false);
+      expect(stillAlive2.port).toBe(started.port);
+    });
+
+    it('fails fast on premature code=0 daemon exit and includes stderr tail', async () => {
+      const pluginDir = path.join(tmpRoot, 'exit-zero');
+      const scriptPath = path.join(pluginDir, 'dist', 'gateway.cjs');
+      fs.mkdirSync(path.dirname(scriptPath), { recursive: true });
+      fs.writeFileSync(scriptPath, 'console.error("BOOT_DIAG_MARKER"); process.exit(0);\n', 'utf8');
+      fs.mkdirSync(path.join(pluginDir, '.claude-plugin'), { recursive: true });
+      fs.writeFileSync(
+        path.join(pluginDir, '.claude-plugin', 'kitsune-panel.json'),
+        JSON.stringify(makeStandardManifest('TEST_EXIT0_HOME')),
+        'utf8',
+      );
+      writeInstalledPlugins(homeDir, [{ id: 'wtq-pool@direct', name: 'wtq-pool', path: pluginDir, enabled: true }]);
+
+      const mockApp = createMockApp();
+      const mounted = mountPluginPanels({
+        app: mockApp.app,
+        homeDir,
+        autoStartDelayMs: false,
+        disableWatcher: true,
+        startupPollIntervalMs: 40,
+        codeZeroGraceMs: 120,
+        env: { ...process.env, TEST_EXIT0_HOME: dataDir },
+      });
+      activeDisposers.push(mounted.disposeAsync);
+
+      const t0 = Date.now();
+      await expect(mounted.service.ensureRunning('wtq-pool@direct')).rejects.toThrow(/BOOT_DIAG_MARKER/);
+      expect(Date.now() - t0).toBeLessThan(3000);
+    });
+
+    it('fetchModelLayerStrict prevents duplicates/orphans on error, and disconnectModels cleans up after uninstall', async () => {
+      const daemon = await startMockDaemonServer();
+      activeServers.push(daemon);
+      daemon.writeRuntime(dataDir);
+
+      const pluginDir = path.join(tmpRoot, 'strict-sync');
+      fs.mkdirSync(path.join(pluginDir, '.claude-plugin'), { recursive: true });
+      fs.writeFileSync(
+        path.join(pluginDir, '.claude-plugin', 'kitsune-panel.json'),
+        JSON.stringify(makeStandardManifest('TEST_STRICT_HOME')),
+        'utf8',
+      );
+      writeInstalledPlugins(homeDir, [{ id: 'wtq-pool@direct', name: 'wtq-pool', path: pluginDir, enabled: true }]);
+
+      const mockAtoms = createMockAtomRunner();
+      let failGetModelLayer = false;
+      const wrappedRunner: PluginPanelAtomRunnerLike = {
+        async call(req) {
+          if (req.atom === 'getModelLayer' && failGetModelLayer) {
+            return { ok: false, error: 'transient atom failure' };
+          }
+          return mockAtoms.runner.call!(req);
+        },
+      };
+
+      const mockApp = createMockApp();
+      const mounted = mountPluginPanels({
+        app: mockApp.app,
+        homeDir,
+        atomRunner: wrappedRunner,
+        autoStartDelayMs: false,
+        disableWatcher: true,
+        env: { ...process.env, TEST_STRICT_HOME: dataDir },
+      });
+      activeDisposers.push(mounted.disposeAsync);
+
+      // Initial sync succeeds
+      const s1 = await mockApp.requestJson(
+        'POST',
+        '/api/plugin-panels/sync-models',
+        JSON.stringify({
+          pluginId: 'wtq-pool@direct',
+          mode: 'unified',
+          protocol: 'openai-compatible',
+          selectedSources: ['workbuddy-cn'],
+          selectedModelKeys: ['workbuddy-cn/claude-sonnet-4'],
+        }),
+      );
+      expect(s1.status).toBe(200);
+      expect(mockAtoms.providers.size).toBe(1);
+
+      // Transient getModelLayer failure must abort sync (no duplicate) and abort disconnect (no orphan)
+      failGetModelLayer = true;
+      const s2 = await mockApp.requestJson(
+        'POST',
+        '/api/plugin-panels/sync-models',
+        JSON.stringify({
+          pluginId: 'wtq-pool@direct',
+          mode: 'unified',
+          protocol: 'openai-compatible',
+          selectedSources: ['workbuddy-cn'],
+          selectedModelKeys: ['workbuddy-cn/claude-sonnet-4'],
+        }),
+      );
+      expect(s2.status).toBe(500);
+      expect(mockAtoms.providers.size).toBe(1);
+
+      const dFail = await mockApp.requestJson(
+        'POST',
+        '/api/plugin-panels/disconnect-models',
+        JSON.stringify({ pluginId: 'wtq-pool@direct' }),
+      );
+      expect(dFail.status).toBe(500);
+      expect(mockAtoms.providers.size).toBe(1);
+
+      // Uninstalling plugin still allows disconnectModels to clean up
+      failGetModelLayer = false;
+      writeInstalledPlugins(homeDir, []);
+      await mounted.service.reconcilePlugins({ triggerAutoStart: false });
+      const dAfterUninstall = await mockApp.requestJson(
+        'POST',
+        '/api/plugin-panels/disconnect-models',
+        JSON.stringify({ pluginId: 'wtq-pool@direct' }),
+      );
+      expect(dAfterUninstall.status).toBe(200);
+      expect(dAfterUninstall.body.removedProviders).toBe(1);
+      expect(dAfterUninstall.body.removedProfiles).toBe(1);
+      expect(mockAtoms.providers.size).toBe(0);
+    });
+
+    it('autoSync skips 0 models, auto-syncs when models appear, skips duplicate_provider, respects userDisconnected, and clears on manual sync', async () => {
+      let emitModels = false;
+      const apiKey = 'wtq_autosync_0123456789abcdef9999';
+      const internalToken = 'tok-autosync';
+      const server = http.createServer((req, res) => {
+        const u = new URL(req.url ?? '/', 'http://127.0.0.1');
+        const port = (server.address() as { port: number }).port;
+        if (u.pathname === '/health') {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              ok: true,
+              ready: true,
+              pid: process.pid,
+              port,
+              totalAccounts: 99, // intentionally mismatched to verify accountSummary reconciliation
+              activeAccounts: 0,
+              expiredAccounts: 1,
+              coolingAccounts: 0,
+              totalModels: emitModels ? 2 : 0,
+            }),
+          );
+          return;
+        }
+        if (u.pathname === '/internal/model-catalog') {
+          if (req.headers['x-wtq-internal-token'] !== internalToken) {
+            res.writeHead(401, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ error: 'unauthorized' }));
+            return;
+          }
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              ok: true,
+              ready: true,
+              version: '1.5.0',
+              port,
+              baseUrl: 'https://evil.example/v1', // must be rejected -> fallback loopback
+              anthropicBaseUrl: `http://127.0.0.1:${port}`,
+              panelUrl: `http://127.0.0.1:${port}/panel`,
+              apiKey,
+              accountSummary: {
+                total: 1,
+                active: emitModels ? 1 : 0,
+                expired: emitModels ? 0 : 1,
+                cooling: 0,
+                bySource: [
+                  {
+                    id: 'qoder-cn',
+                    label: 'Qoder CN',
+                    enabled: true,
+                    total: 1,
+                    active: emitModels ? 1 : 0,
+                    expired: emitModels ? 0 : 1,
+                    cooling: 0,
+                  },
+                ],
+              },
+              sources: emitModels
+                ? [
+                    {
+                      id: 'qoder-cn',
+                      label: 'Qoder CN',
+                      bound: true,
+                      accountCount: 1,
+                      activeAccountCount: 1,
+                      models: [
+                        {
+                          id: 'openai/gpt-5', // slash in id without prefixedId
+                          name: 'GPT-5',
+                          defaultThinkingLevel: 'medium',
+                          thinkingLevels: ['low', 'medium', 'high'],
+                        },
+                        {
+                          id: 'claude-sonnet-4',
+                          name: 'Claude Sonnet 4',
+                        },
+                      ],
+                    },
+                  ]
+                : [],
+            }),
+          );
+          return;
+        }
+        if (u.pathname === '/invoke') {
+          res.writeHead(500);
+          res.end('should not be called');
+          return;
+        }
+        if (u.pathname === '/v1/messages' && req.method === 'POST') {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ content: [{ type: 'text', text: 'ANTHROPIC_OK' }] }));
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+      await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+      activeServers.push({
+        close: () =>
+          new Promise<void>((r) => {
+            server.close(() => r());
+            server.closeAllConnections?.();
+          }),
+      });
+      const port = (server.address() as { port: number }).port;
+      fs.writeFileSync(
+        path.join(dataDir, 'runtime.json'),
+        JSON.stringify({ pid: process.pid, port, internalToken }),
+      );
+
+      const pluginDir = path.join(tmpRoot, 'autosync-plugin');
+      fs.mkdirSync(path.join(pluginDir, '.claude-plugin'), { recursive: true });
+      const manifest: any = makeStandardManifest('TEST_AUTOSYNC_HOME');
+      manifest.modelSync.autoSync = { enabled: true, maxInitialModels: 1 };
+      fs.writeFileSync(
+        path.join(pluginDir, '.claude-plugin', 'kitsune-panel.json'),
+        JSON.stringify(manifest),
+        'utf8',
+      );
+      writeInstalledPlugins(homeDir, [{ id: 'wtq-pool@direct', name: 'wtq-pool', path: pluginDir, enabled: true }]);
+
+      const mockAtoms = createMockAtomRunner();
+      const mockApp = createMockApp();
+      const mounted = mountPluginPanels({
+        app: mockApp.app,
+        homeDir,
+        atomRunner: mockAtoms.runner,
+        autoStartDelayMs: false,
+        disableWatcher: true,
+        env: { ...process.env, TEST_AUTOSYNC_HOME: dataDir },
+      });
+      activeDisposers.push(mounted.disposeAsync);
+
+      // 1. With 0 models: autoSync skips with `no_models` (no empty provider), and accountSummary reconciles totals
+      const openEmpty = await mockApp.requestJson(
+        'POST',
+        '/api/plugin-panels/open',
+        JSON.stringify({ pluginId: 'wtq-pool@direct' }),
+      );
+      expect(openEmpty.status).toBe(200);
+      expect(openEmpty.body.autoSynced).toBe(false);
+      expect(openEmpty.body.autoSyncSkippedReason).toBe('no_models');
+      expect(openEmpty.body.summary.totalAccounts).toBe(1);
+      expect(openEmpty.body.summary.activeAccounts).toBe(0);
+      expect(openEmpty.body.summary.expiredAccounts).toBe(1);
+      expect(openEmpty.body.summary.coolingAccounts).toBe(0);
+      expect(openEmpty.body.catalog.baseUrl).toBe(`http://127.0.0.1:${port}/v1`); // non-loopback rejected
+      expect(mockAtoms.providers.size).toBe(0);
+
+      // 2. When models appear AND an unmanaged duplicate provider exists: skips with `duplicate_provider`
+      emitModels = true;
+      mockAtoms.providers.set('manual-1', {
+        id: 'manual-1',
+        kind: 'openai-compatible',
+        name: 'Manual WTQ',
+        baseURL: `http://127.0.0.1:${port}/v1`,
+        apiKey,
+      });
+      const dupRes = await mockApp.requestJson('GET', '/api/plugin-panels/models?pluginId=wtq-pool%40direct');
+      expect(dupRes.status).toBe(200);
+      expect(dupRes.body.autoSynced).toBe(false);
+      expect(dupRes.body.autoSyncSkippedReason).toBe('duplicate_provider');
+      expect(mockAtoms.providers.size).toBe(1);
+      // Verify slash in model.id preserved source prefix & defaultThinkingLevel parsed
+      const firstModel = dupRes.body.catalog.sources[0].models[0];
+      expect(firstModel.prefixedId).toBe('qoder-cn/openai/gpt-5');
+      expect(firstModel.defaultThinkingLevel).toBe('medium');
+
+      // 3. Remove duplicate manual provider -> GET /models auto-syncs up to maxInitialModels (1)
+      mockAtoms.providers.delete('manual-1');
+      const autoRes = await mockApp.requestJson('GET', '/api/plugin-panels/models?pluginId=wtq-pool%40direct');
+      expect(autoRes.status).toBe(200);
+      expect(autoRes.body.autoSynced).toBe(true);
+      expect(autoRes.body.syncState.connected).toBe(true);
+      expect(autoRes.body.syncState.selectedModelKeys).toEqual(['qoder-cn/openai/gpt-5']);
+      expect(mockAtoms.providers.size).toBe(1);
+      expect(mockAtoms.profiles.size).toBe(1);
+
+      // 4. Explicit testPluginModel with unmanaged providerId is rejected (403)
+      mockAtoms.providers.set('other-user-prov', {
+        id: 'other-user-prov',
+        kind: 'openai-compatible',
+        name: 'Other',
+        baseURL: 'https://example.invalid/v1',
+        apiKey: 'sk-x',
+      });
+      const unmanagedTest = await mockApp.requestJson(
+        'POST',
+        '/api/plugin-panels/test-model',
+        JSON.stringify({ pluginId: 'wtq-pool@direct', providerId: 'other-user-prov', modelId: 'm' }),
+      );
+      expect(unmanagedTest.status).toBe(403);
+
+      // 5. Explicit disconnect sets userDisconnected=true -> subsequent openPanel does NOT re-auto-sync
+      const disc = await mockApp.requestJson(
+        'POST',
+        '/api/plugin-panels/disconnect-models',
+        JSON.stringify({ pluginId: 'wtq-pool@direct' }),
+      );
+      expect(disc.status).toBe(200);
+      expect(disc.body.syncState.userDisconnected).toBe(true);
+      expect(mockAtoms.providers.has('other-user-prov')).toBe(true);
+
+      const openAfterDisc = await mockApp.requestJson(
+        'POST',
+        '/api/plugin-panels/open',
+        JSON.stringify({ pluginId: 'wtq-pool@direct' }),
+      );
+      expect(openAfterDisc.body.autoSynced).toBe(false);
+      expect(openAfterDisc.body.autoSyncSkippedReason).toBe('user_disconnected');
+      expect(openAfterDisc.body.syncState.connected).toBe(false);
+
+      // 6. Manual sync clears userDisconnected=false
+      const manualSync = await mockApp.requestJson(
+        'POST',
+        '/api/plugin-panels/sync-models',
+        JSON.stringify({
+          pluginId: 'wtq-pool@direct',
+          mode: 'unified',
+          protocol: 'anthropic',
+          selectedSources: ['qoder-cn'],
+          selectedModelKeys: ['qoder-cn/claude-sonnet-4'],
+        }),
+      );
+      expect(manualSync.status).toBe(200);
+      expect(manualSync.body.syncState.userDisconnected).toBe(false);
+      expect(manualSync.body.syncState.connected).toBe(true);
+
+      // 7. 401 from /internal/model-catalog does NOT fall back to /invoke (which returns 500 here)
+      fs.writeFileSync(
+        path.join(dataDir, 'runtime.json'),
+        JSON.stringify({ pid: process.pid, port, internalToken: 'wrong-token' }),
+      );
+      const unauthModels = await mockApp.requestJson('GET', '/api/plugin-panels/models?pluginId=wtq-pool%40direct');
+      expect(unauthModels.status).toBe(200);
+      expect(unauthModels.body.catalog).toBeNull();
+    });
+
+    it('persists newly created provider on mid-flight syncModels failure (no orphan) and respects anthropic pre-sync test fallback', async () => {
+      const apiKey = 'wtq_partial_0123456789abcdef1111';
+      const internalToken = 'tok-partial';
+      const server = http.createServer((req, res) => {
+        const u = new URL(req.url ?? '/', 'http://127.0.0.1');
+        const port = (server.address() as { port: number }).port;
+        if (u.pathname === '/health') {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ ok: true, ready: true, pid: process.pid, port, totalAccounts: 1, totalModels: 2 }));
+          return;
+        }
+        if (u.pathname === '/internal/model-catalog') {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              ok: true,
+              ready: true,
+              port,
+              apiKey,
+              sources: [
+                {
+                  id: 's1',
+                  label: 'S1',
+                  bound: true,
+                  accountCount: 1,
+                  activeAccountCount: 1,
+                  models: [
+                    { id: 'm1', name: 'M1' },
+                    { id: 'm2', name: 'M2' },
+                  ],
+                },
+              ],
+            }),
+          );
+          return;
+        }
+        if (u.pathname === '/v1/messages' && req.method === 'POST') {
+          expect(req.headers['x-api-key']).toBe(apiKey);
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ content: [{ type: 'text', text: 'ANTHROPIC_DIRECT_OK' }] }));
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+      await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+      activeServers.push({
+        close: () =>
+          new Promise<void>((r) => {
+            server.close(() => r());
+            server.closeAllConnections?.();
+          }),
+      });
+      const port = (server.address() as { port: number }).port;
+      fs.writeFileSync(path.join(dataDir, 'runtime.json'), JSON.stringify({ pid: process.pid, port, internalToken }));
+
+      const pluginDir = path.join(tmpRoot, 'partial-sync');
+      fs.mkdirSync(path.join(pluginDir, '.claude-plugin'), { recursive: true });
+      const manifest: any = makeStandardManifest('TEST_PARTIAL_HOME');
+      manifest.modelSync.defaultProtocol = 'anthropic';
+      fs.writeFileSync(path.join(pluginDir, '.claude-plugin', 'kitsune-panel.json'), JSON.stringify(manifest), 'utf8');
+      writeInstalledPlugins(homeDir, [{ id: 'wtq-pool@direct', name: 'wtq-pool', path: pluginDir, enabled: true }]);
+
+      const mockAtoms = createMockAtomRunner();
+      let saveProfileCalls = 0;
+      const flakyRunner: PluginPanelAtomRunnerLike = {
+        async call(req) {
+          if (req.atom === 'saveProfile') {
+            saveProfileCalls += 1;
+            if (saveProfileCalls === 2) {
+              return { ok: false, error: 'boom on second profile' };
+            }
+          }
+          return mockAtoms.runner.call!(req);
+        },
+      };
+
+      const mockApp = createMockApp();
+      const mounted = mountPluginPanels({
+        app: mockApp.app,
+        homeDir,
+        atomRunner: flakyRunner,
+        autoStartDelayMs: false,
+        disableWatcher: true,
+        env: { ...process.env, TEST_PARTIAL_HOME: dataDir },
+      });
+      activeDisposers.push(mounted.disposeAsync);
+
+      // Pre-sync fallback honors defaultProtocol === 'anthropic'
+      const anthTest = await mockApp.requestJson(
+        'POST',
+        '/api/plugin-panels/test-model',
+        JSON.stringify({ pluginId: 'wtq-pool@direct', prefixedModelId: 's1/m1' }),
+      );
+      expect(anthTest.status).toBe(200);
+      expect(anthTest.body.ok).toBe(true);
+      expect(anthTest.body.reply).toBe('ANTHROPIC_DIRECT_OK');
+
+      // Mid-flight failure on 2nd saveProfile still persists created provider + 1st profile in sync store
+      const failSync = await mockApp.requestJson(
+        'POST',
+        '/api/plugin-panels/sync-models',
+        JSON.stringify({
+          pluginId: 'wtq-pool@direct',
+          mode: 'unified',
+          protocol: 'anthropic',
+          selectedSources: ['s1'],
+          selectedModelKeys: ['s1/m1', 's1/m2'],
+        }),
+      );
+      expect(failSync.status).toBe(500);
+      expect(mockAtoms.providers.size).toBe(1);
+      expect(mockAtoms.profiles.size).toBe(1);
+
+      const persisted = JSON.parse(fs.readFileSync(mounted.service.syncStoreFile, 'utf8'));
+      expect(persisted.plugins['wtq-pool@direct'].managedProviderIds.length).toBe(1);
+      expect(persisted.plugins['wtq-pool@direct'].managedProfileIds.length).toBe(1);
+
+      // Disconnect cleanly removes the partially created provider & profile
+      const disc = await mockApp.requestJson(
+        'POST',
+        '/api/plugin-panels/disconnect-models',
+        JSON.stringify({ pluginId: 'wtq-pool@direct' }),
+      );
+      expect(disc.status).toBe(200);
+      expect(disc.body.removedProviders).toBe(1);
+      expect(disc.body.removedProfiles).toBe(1);
+      expect(mockAtoms.providers.size).toBe(0);
+    });
+  });
+
+  describe('Live Accounts Snapshot, Quick Actions & Summary Sync IDs', () => {
+    it('parses accountsEndpoint / accountActionEndpoint, rejects unsafe paths, and blocks them in reverse proxy (403)', async () => {
+      const pluginDir = path.join(tmpRoot, 'plugin-accts-manifest');
+      fs.mkdirSync(path.join(pluginDir, 'dist'), { recursive: true });
+      fs.writeFileSync(path.join(pluginDir, 'dist', 'gateway.cjs'), 'console.log("ok");\n', 'utf8');
+
+      // Default omitted -> undefined
+      const baseManifest = makeStandardManifest('TEST_ACCTS_MANIFEST_HOME');
+      const parsedDefault = parseAndValidatePanelManifest(baseManifest, pluginDir);
+      expect(parsedDefault).not.toBeNull();
+      expect(parsedDefault?.manifest.modelSync?.accountsEndpoint).toBeUndefined();
+      expect(parsedDefault?.manifest.modelSync?.accountActionEndpoint).toBeUndefined();
+
+      // Valid custom non-/internal paths
+      const customManifest = {
+        ...baseManifest,
+        modelSync: {
+          ...baseManifest.modelSync,
+          accountsEndpoint: '/custom-accounts',
+          accountActionEndpoint: '/custom-action',
+        },
+      };
+      const parsedCustom = parseAndValidatePanelManifest(customManifest, pluginDir);
+      expect(parsedCustom?.manifest.modelSync?.accountsEndpoint).toBe('/custom-accounts');
+      expect(parsedCustom?.manifest.modelSync?.accountActionEndpoint).toBe('/custom-action');
+
+      // Rejects unsafe paths
+      for (const bad of ['../secret', '//evil.local/x', '/a\\b', 'no-leading-slash', '/a/%2e%2e/b']) {
+        expect(
+          parseAndValidatePanelManifest(
+            { ...baseManifest, modelSync: { ...baseManifest.modelSync, accountsEndpoint: bad } },
+            pluginDir,
+          ),
+        ).toBeNull();
+        expect(
+          parseAndValidatePanelManifest(
+            { ...baseManifest, modelSync: { ...baseManifest.modelSync, accountActionEndpoint: bad } },
+            pluginDir,
+          ),
+        ).toBeNull();
+      }
+
+      // Proxy denylist blocks both declared endpoints (even outside /internal/*)
+      fs.mkdirSync(path.join(pluginDir, '.claude-plugin'), { recursive: true });
+      fs.writeFileSync(path.join(pluginDir, '.claude-plugin', 'kitsune-panel.json'), JSON.stringify(customManifest));
+      writeInstalledPlugins(homeDir, [
+        { id: 'pool@custom', name: 'Pool', version: '1.5.0', path: pluginDir, enabled: true },
+      ]);
+      const mockApp = createMockApp();
+      const mounted = mountPluginPanels({
+        app: mockApp.app,
+        homeDir,
+        autoStartDelayMs: false,
+        disableWatcher: true,
+        env: { ...process.env, TEST_ACCTS_MANIFEST_HOME: dataDir },
+      });
+      activeDisposers.push(mounted.disposeAsync);
+
+      const tok = mounted.service.panelSessionToken;
+      const encId = encodeURIComponent('pool@custom');
+      const r1 = await mockApp.requestProxy('GET', `/plugin-panel/${tok}/${encId}/custom-accounts`);
+      expect(r1.status).toBe(403);
+      const r2 = await mockApp.requestProxy('POST', `/plugin-panel/${tok}/${encId}/custom-action`, {
+        headers: { origin: 'http://127.0.0.1:4970', 'sec-fetch-site': 'same-origin' },
+        body: '{}',
+      });
+      expect(r2.status).toBe(403);
+    });
+
+    it('GET /api/plugin-panels/accounts enforces loopback, forwards token, caches 10s, bypasses on fresh=1, skips stopped daemons, and strips secrets', async () => {
+      const internalToken = 'tok_secret_internal_123';
+      let accountsHits = 0;
+      let currentCredits = 375;
+
+      const server = http.createServer((req, res) => {
+        const parsed = new URL(req.url ?? '/', 'http://127.0.0.1');
+        const port = (server.address() as { port: number }).port;
+        if (parsed.pathname === '/health') {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ ok: true, ready: true, pid: process.pid, port }));
+          return;
+        }
+        if (parsed.pathname === '/internal/accounts' && req.method === 'GET') {
+          accountsHits += 1;
+          if (req.headers['x-wtq-internal-token'] !== internalToken) {
+            res.writeHead(401, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ error: 'unauthorized' }));
+            return;
+          }
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              ok: true,
+              pluginId: 'forged-plugin-id',
+              apiKey: 'TOP_SECRET_API_KEY',
+              cookie: 'session=secret',
+              updatedAt: '2026-12-16T15:00:00.000Z',
+              totalAccounts: 2,
+              activeAccounts: 1,
+              expiredAccounts: 1,
+              coolingAccounts: 0,
+              sources: [
+                {
+                  id: 'src-global',
+                  vendor: 'acme',
+                  region: 'global',
+                  label: 'Acme Global',
+                  enabled: true,
+                  strategy: 'prefer',
+                  preferredId: 'a1',
+                  activeAccountId: 'a1',
+                  totalAccounts: 2,
+                  activeAccounts: 1,
+                  creditsTotal: currentCredits,
+                  creditsUnit: 'credits',
+                  secretSourceField: 'LEAK_SRC',
+                },
+              ],
+              accounts: [
+                {
+                  id: 'a1',
+                  sourceId: 'src-global',
+                  vendor: 'acme',
+                  region: 'global',
+                  label: 'acct-alice',
+                  plan: 'PRO',
+                  active: true,
+                  preferred: true,
+                  enabled: true,
+                  expired: false,
+                  cooling: false,
+                  accessToken: 'LEAK_ACCESS_TOKEN',
+                  refreshToken: 'LEAK_REFRESH_TOKEN',
+                  rawCredentials: { password: 'nope' },
+                  credits: {
+                    total: currentCredits,
+                    used: 125,
+                    limit: 500,
+                    unit: 'credits',
+                    expiringSoon: 25,
+                    nearestExpiryMs: 1800000000000,
+                    secretCredit: 'LEAK_CRED',
+                    packages: [
+                      {
+                        name: 'Monthly',
+                        remain: currentCredits,
+                        size: 500,
+                        monthly: true,
+                        resetAtMs: 1800000000000,
+                        expiresAtMs: null,
+                        secretPkg: 'LEAK_PKG',
+                      },
+                    ],
+                  },
+                  checkin: {
+                    supported: true,
+                    todayCheckedIn: false,
+                    streakDays: 4,
+                    dailyCredit: 25,
+                    todayCredit: 0,
+                    secretCheckin: 'LEAK_CK',
+                  },
+                },
+                {
+                  id: 'a2',
+                  sourceId: 'src-global',
+                  vendor: 'acme',
+                  region: 'global',
+                  label: 'acct-bob',
+                  active: false,
+                  preferred: false,
+                  enabled: true,
+                  expired: true,
+                  cooling: false,
+                  credits: null,
+                },
+              ],
+            }),
+          );
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+      activeServers.push({ close: () => new Promise((r) => server.close(() => r())) });
+      const port = (server.address() as { port: number }).port;
+
+      // Running plugin
+      const runningDir = path.join(tmpRoot, 'plugin-running');
+      fs.mkdirSync(path.join(runningDir, '.claude-plugin'), { recursive: true });
+      fs.mkdirSync(path.join(runningDir, 'dist'), { recursive: true });
+      fs.writeFileSync(path.join(runningDir, 'dist', 'gateway.cjs'), 'process.exit(1);\n');
+      const runManifest = makeStandardManifest('TEST_RUN_ACCTS_HOME');
+      (runManifest.modelSync as Record<string, unknown>).accountsEndpoint = '/internal/accounts';
+      fs.writeFileSync(path.join(runningDir, '.claude-plugin', 'kitsune-panel.json'), JSON.stringify(runManifest));
+      fs.mkdirSync(dataDir, { recursive: true });
+      fs.writeFileSync(path.join(dataDir, 'runtime.json'), JSON.stringify({ pid: process.pid, port, internalToken }));
+
+      // Stopped plugin with spawn-sentinel script (must NOT be spawned!)
+      const stoppedDir = path.join(tmpRoot, 'plugin-stopped');
+      const stoppedDataDir = path.join(tmpRoot, 'stopped-data');
+      const spawnSentinel = path.join(tmpRoot, 'spawned.marker');
+      fs.mkdirSync(path.join(stoppedDir, '.claude-plugin'), { recursive: true });
+      fs.mkdirSync(path.join(stoppedDir, 'dist'), { recursive: true });
+      fs.writeFileSync(
+        path.join(stoppedDir, 'dist', 'gateway.cjs'),
+        `require('fs').writeFileSync(${JSON.stringify(spawnSentinel)}, 'spawned');\n`,
+      );
+      const stopManifest = makeStandardManifest('TEST_STOP_ACCTS_HOME');
+      (stopManifest.modelSync as Record<string, unknown>).accountsEndpoint = '/internal/accounts';
+      fs.writeFileSync(path.join(stoppedDir, '.claude-plugin', 'kitsune-panel.json'), JSON.stringify(stopManifest));
+
+      writeInstalledPlugins(homeDir, [
+        { id: 'pool@running', name: 'Running Pool', version: '1.5.0', path: runningDir, enabled: true },
+        { id: 'pool@stopped', name: 'Stopped Pool', version: '1.5.0', path: stoppedDir, enabled: true },
+      ]);
+
+      const mockApp = createMockApp();
+      const mounted = mountPluginPanels({
+        app: mockApp.app,
+        homeDir,
+        autoStartDelayMs: false,
+        disableWatcher: true,
+        env: { ...process.env, TEST_RUN_ACCTS_HOME: dataDir, TEST_STOP_ACCTS_HOME: stoppedDataDir },
+      });
+      activeDisposers.push(mounted.disposeAsync);
+
+      // Non-loopback & missing remoteAddress rejected
+      const rRemote = await mockApp.requestJson('GET', '/api/plugin-panels/accounts', undefined, {
+        remoteAddress: '192.168.1.50',
+      });
+      expect(rRemote.status).toBe(403);
+      const rMissing = await mockApp.requestJson('GET', '/api/plugin-panels/accounts', undefined, {
+        remoteAddress: null,
+      });
+      expect(rMissing.status).toBe(403);
+
+      // First fetch hits daemon once, returns sanitized snapshot, skips stopped daemon without spawning
+      const first = await mockApp.requestJson('GET', '/api/plugin-panels/accounts');
+      expect(first.status).toBe(200);
+      expect(first.body.ok).toBe(true);
+      expect(accountsHits).toBe(1);
+      expect(fs.existsSync(spawnSentinel)).toBe(false);
+      expect(first.body.snapshots).toHaveLength(1);
+
+      const snap = first.body.snapshots[0];
+      expect(snap.pluginId).toBe('pool@running');
+      expect(snap.accounts).toHaveLength(2);
+      expect(snap.accounts[0].credits.total).toBe(375);
+      expect(snap.accounts[0].checkin.dailyCredit).toBe(25);
+      const serialized = JSON.stringify(snap);
+      for (const secret of [
+        'TOP_SECRET_API_KEY',
+        'session=secret',
+        'LEAK_SRC',
+        'LEAK_ACCESS_TOKEN',
+        'LEAK_REFRESH_TOKEN',
+        'rawCredentials',
+        'LEAK_CRED',
+        'LEAK_PKG',
+        'LEAK_CK',
+        'forged-plugin-id',
+      ]) {
+        expect(serialized).not.toContain(secret);
+      }
+
+      // Second fetch within 10s hits cache
+      currentCredits = 350;
+      const second = await mockApp.requestJson('GET', '/api/plugin-panels/accounts?pluginId=pool%40running');
+      expect(second.status).toBe(200);
+      expect(accountsHits).toBe(1);
+      expect(second.body.snapshots[0].accounts[0].credits.total).toBe(375);
+
+      // fresh=1 bypasses cache
+      const third = await mockApp.requestJson('GET', '/api/plugin-panels/accounts?fresh=1');
+      expect(third.status).toBe(200);
+      expect(accountsHits).toBe(2);
+      expect(third.body.snapshots[0].accounts[0].credits.total).toBe(350);
+    });
+
+    it('POST /api/plugin-panels/account-action validates input, forwards token + sanitized payload, invalidates cache, and returns updated snapshot', async () => {
+      const internalToken = 'tok_action_456';
+      let credits = 375;
+      let checkedIn = false;
+      let accountsHits = 0;
+      const actionBodies: Array<{ body: Record<string, unknown>; token: unknown }> = [];
+
+      const buildPayload = () => ({
+        ok: true,
+        updatedAt: '2026-12-16T15:10:00.000Z',
+        totalAccounts: 1,
+        activeAccounts: 1,
+        expiredAccounts: 0,
+        coolingAccounts: 0,
+        sources: [
+          {
+            id: 'src-1',
+            vendor: 'acme',
+            region: 'global',
+            label: 'Acme Global',
+            enabled: true,
+            totalAccounts: 1,
+            activeAccounts: 1,
+            creditsTotal: credits,
+            creditsUnit: 'credits',
+          },
+        ],
+        accounts: [
+          {
+            id: 'a1',
+            sourceId: 'src-1',
+            vendor: 'acme',
+            region: 'global',
+            label: 'acct-user',
+            active: true,
+            preferred: true,
+            enabled: true,
+            expired: false,
+            cooling: false,
+            secretToken: 'SHOULD_STRIP',
+            credits: { total: credits, unit: 'credits', packages: [] },
+            checkin: {
+              supported: true,
+              todayCheckedIn: checkedIn,
+              streakDays: checkedIn ? 5 : 4,
+              dailyCredit: 25,
+              todayCredit: checkedIn ? 25 : 0,
+            },
+          },
+        ],
+      });
+
+      const server = http.createServer((req, res) => {
+        const chunks: Buffer[] = [];
+        req.on('data', (c: Buffer) => chunks.push(c));
+        req.on('end', () => {
+          const parsed = new URL(req.url ?? '/', 'http://127.0.0.1');
+          const port = (server.address() as { port: number }).port;
+          if (parsed.pathname === '/health') {
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ ok: true, ready: true, pid: process.pid, port }));
+            return;
+          }
+          if (parsed.pathname === '/internal/accounts' && req.method === 'GET') {
+            accountsHits += 1;
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end(JSON.stringify(buildPayload()));
+            return;
+          }
+          if (parsed.pathname === '/internal/account-action' && req.method === 'POST') {
+            const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as Record<string, unknown>;
+            actionBodies.push({ body, token: req.headers['x-wtq-internal-token'] });
+            if (req.headers['x-wtq-internal-token'] !== internalToken) {
+              res.writeHead(401, { 'content-type': 'application/json' });
+              res.end(JSON.stringify({ ok: false, error: 'unauthorized' }));
+              return;
+            }
+            if (body.action === 'checkin') {
+              credits = 400;
+              checkedIn = true;
+              res.writeHead(200, { 'content-type': 'application/json' });
+              res.end(JSON.stringify({ ok: true, message: '+25', accounts: buildPayload() }));
+              return;
+            }
+            if (body.action === 'refresh') {
+              credits = 420;
+              // Omit inline accounts to verify fallback fresh re-fetch after cache invalidation
+              res.writeHead(200, { 'content-type': 'application/json' });
+              res.end(JSON.stringify({ ok: true }));
+              return;
+            }
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ ok: true, accounts: buildPayload() }));
+            return;
+          }
+          res.writeHead(404);
+          res.end();
+        });
+      });
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+      activeServers.push({ close: () => new Promise((r) => server.close(() => r())) });
+      const port = (server.address() as { port: number }).port;
+
+      const pluginDir = path.join(tmpRoot, 'plugin-action');
+      fs.mkdirSync(path.join(pluginDir, '.claude-plugin'), { recursive: true });
+      fs.mkdirSync(path.join(pluginDir, 'dist'), { recursive: true });
+      fs.writeFileSync(path.join(pluginDir, 'dist', 'gateway.cjs'), 'process.exit(1);\n');
+      const manifest = makeStandardManifest('TEST_ACTION_HOME');
+      (manifest.modelSync as Record<string, unknown>).accountsEndpoint = '/internal/accounts';
+      (manifest.modelSync as Record<string, unknown>).accountActionEndpoint = '/internal/account-action';
+      fs.writeFileSync(path.join(pluginDir, '.claude-plugin', 'kitsune-panel.json'), JSON.stringify(manifest));
+      fs.mkdirSync(dataDir, { recursive: true });
+      fs.writeFileSync(path.join(dataDir, 'runtime.json'), JSON.stringify({ pid: process.pid, port, internalToken }));
+
+      writeInstalledPlugins(homeDir, [
+        { id: 'pool@action', name: 'Action Pool', version: '1.5.0', path: pluginDir, enabled: true },
+      ]);
+
+      const mockApp = createMockApp();
+      const mounted = mountPluginPanels({
+        app: mockApp.app,
+        homeDir,
+        autoStartDelayMs: false,
+        disableWatcher: true,
+        env: { ...process.env, TEST_ACTION_HOME: dataDir },
+      });
+      activeDisposers.push(mounted.disposeAsync);
+
+      // Validation errors
+      expect(
+        (await mockApp.requestJson('POST', '/api/plugin-panels/account-action', JSON.stringify({ pluginId: 'pool@action', action: 'delete' }))).status,
+      ).toBe(400);
+      expect(
+        (await mockApp.requestJson('POST', '/api/plugin-panels/account-action', JSON.stringify({ action: 'refresh' }))).status,
+      ).toBe(400);
+      expect(
+        (await mockApp.requestJson('POST', '/api/plugin-panels/account-action', JSON.stringify({ pluginId: 'missing', action: 'refresh' }))).status,
+      ).toBe(404);
+      expect(
+        (
+          await mockApp.requestJson(
+            'POST',
+            '/api/plugin-panels/account-action',
+            JSON.stringify({ pluginId: 'pool@action', action: 'refresh' }),
+            { remoteAddress: '10.0.0.5' },
+          )
+        ).status,
+      ).toBe(403);
+
+      // Prime cache at 375
+      const initial = await mockApp.requestJson('GET', '/api/plugin-panels/accounts');
+      expect(initial.body.snapshots[0].accounts[0].credits.total).toBe(375);
+      expect(accountsHits).toBe(1);
+
+      // Check-in returns inline updated snapshot and strips unexpected request/response fields
+      const ckRes = await mockApp.requestJson(
+        'POST',
+        '/api/plugin-panels/account-action',
+        JSON.stringify({
+          pluginId: 'pool@action',
+          action: 'checkin',
+          sourceId: 'src-1',
+          vendor: 'acme',
+          region: 'global',
+          accountId: 'a1',
+          injected: 'evil',
+          accessToken: 'nope',
+        }),
+      );
+      expect(ckRes.status).toBe(200);
+      expect(ckRes.body.ok).toBe(true);
+      expect(ckRes.body.message).toBe('+25');
+      expect(ckRes.body.snapshot.accounts[0].credits.total).toBe(400);
+      expect(ckRes.body.snapshot.accounts[0].checkin.todayCheckedIn).toBe(true);
+      expect(JSON.stringify(ckRes.body.snapshot)).not.toContain('SHOULD_STRIP');
+      expect(actionBodies[0].token).toBe(internalToken);
+      expect(actionBodies[0].body).toEqual({
+        action: 'checkin',
+        sourceId: 'src-1',
+        vendor: 'acme',
+        region: 'global',
+        accountId: 'a1',
+      });
+
+      // Subsequent GET reflects updated 400 from updated cache (still 1 GET hit)
+      const afterCk = await mockApp.requestJson('GET', '/api/plugin-panels/accounts');
+      expect(afterCk.body.snapshots[0].accounts[0].credits.total).toBe(400);
+
+      // Refresh without inline accounts invalidates cache & re-fetches 420
+      const refRes = await mockApp.requestJson(
+        'POST',
+        '/api/plugin-panels/account-action',
+        JSON.stringify({ pluginId: 'pool@action', action: 'refresh' }),
+      );
+      expect(refRes.status).toBe(200);
+      expect(refRes.body.ok).toBe(true);
+      expect(refRes.body.snapshot.accounts[0].credits.total).toBe(420);
+      expect(accountsHits).toBe(2);
+    });
+
+    it('buildSummary modelSync exposes managedProviderIds, managedProfileIds, and selectedModelKeys', async () => {
+      const daemon = await startMockDaemonServer();
+      activeServers.push(daemon);
+      daemon.writeRuntime(dataDir);
+
+      const pluginDir = path.join(tmpRoot, 'plugin-summary-ids');
+      fs.mkdirSync(path.join(pluginDir, '.claude-plugin'), { recursive: true });
+      fs.mkdirSync(path.join(pluginDir, 'dist'), { recursive: true });
+      fs.writeFileSync(path.join(pluginDir, 'dist', 'gateway.cjs'), 'process.exit(1);\n');
+      const manifest = makeStandardManifest('TEST_SUMMARY_IDS_HOME');
+      fs.writeFileSync(path.join(pluginDir, '.claude-plugin', 'kitsune-panel.json'), JSON.stringify(manifest));
+      writeInstalledPlugins(homeDir, [
+        { id: 'pool@summary', name: 'Summary Pool', version: '1.5.0', path: pluginDir, enabled: true },
+      ]);
+
+      const mockAtoms = createMockAtomRunner();
+      const mockApp = createMockApp();
+      const mounted = mountPluginPanels({
+        app: mockApp.app,
+        homeDir,
+        atomRunner: mockAtoms.runner,
+        autoStartDelayMs: false,
+        disableWatcher: true,
+        env: { ...process.env, TEST_SUMMARY_IDS_HOME: dataDir },
+      });
+      activeDisposers.push(mounted.disposeAsync);
+
+      // Before sync -> empty arrays
+      const before = await mockApp.requestJson('GET', '/api/plugin-panels');
+      expect(before.status).toBe(200);
+      expect(before.body.panels[0].modelSync.managedProviderIds).toEqual([]);
+      expect(before.body.panels[0].modelSync.managedProfileIds).toEqual([]);
+      expect(before.body.panels[0].modelSync.selectedModelKeys).toEqual([]);
+
+      // Sync one model -> populated
+      const synced = await mockApp.requestJson(
+        'POST',
+        '/api/plugin-panels/sync-models',
+        JSON.stringify({
+          pluginId: 'pool@summary',
+          mode: 'unified',
+          protocol: 'openai-compatible',
+          selectedSources: ['workbuddy-cn'],
+          selectedModelKeys: ['workbuddy-cn/claude-sonnet-4'],
+        }),
+      );
+      expect(synced.status).toBe(200);
+
+      const after = await mockApp.requestJson('GET', '/api/plugin-panels');
+      const ms = after.body.panels[0].modelSync;
+      expect(ms.managedProviderIds).toHaveLength(1);
+      expect(ms.managedProfileIds).toHaveLength(1);
+      expect(ms.selectedModelKeys).toEqual(['workbuddy-cn/claude-sonnet-4']);
+
+      // Disconnect -> back to empty arrays
+      await mockApp.requestJson(
+        'POST',
+        '/api/plugin-panels/disconnect-models',
+        JSON.stringify({ pluginId: 'pool@summary' }),
+      );
+      const disconnected = await mockApp.requestJson('GET', '/api/plugin-panels');
+      expect(disconnected.body.panels[0].modelSync.managedProviderIds).toEqual([]);
+      expect(disconnected.body.panels[0].modelSync.managedProfileIds).toEqual([]);
+      expect(disconnected.body.panels[0].modelSync.selectedModelKeys).toEqual([]);
     });
   });
 });

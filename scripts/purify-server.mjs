@@ -162,6 +162,21 @@ export function purifyServerMainContent(original, targetVersion = rootPkgVersion
   src = r.src;
   report.relayRedeemInvite = r.status;
 
+  // 4b) Fix local-mode relay info stub returning ownAuthRefused:false (boolean) instead of [] (string[]),
+  //     which crashes the "Pay another way / 换个额度来源" setup dialog with:
+  //     TypeError: ((intermediate value) ?? []).join is not a function
+  const relayOwnAuthRefusedPatched =
+    'let _raw=this["relay"]["info"]();return{..._raw,"available":false,"signedIn":false,"mode":"local","agentRoutes":{},"account":null,"credit":null,"invite":void 0,"experiments":void 0,"ownAuthRefused":[]};';
+  r = replaceAnchor(
+    src,
+    'relay info local stub ownAuthRefused array',
+    /let _raw=this\["relay"\]\["info"\]\(\);return\{\.\.\._raw,"available":false,"signedIn":false,"mode":"local","agentRoutes":\{\},"account":null,"credit":null,"invite":void 0,"experiments":void 0,"ownAuthRefused":(?:false|\[\])\};/,
+    relayOwnAuthRefusedPatched,
+    (s) => s.includes(relayOwnAuthRefusedPatched),
+  );
+  src = r.src;
+  report.relayOwnAuthRefused = r.status;
+
   // 5) Short-circuit getResetCards and redeemResetCard
   const resetCardsPatched =
     'case"getResetCards":c10["client"]["send"]({"type":"resetCards","cards":null,"ok":false,"reason":"unsupported"});break;case"redeemResetCard":c10["client"]["send"]({"type":"resetCardRedeemed","cardId":d10["cardId"],"ok":false,"reason":"unsupported"});break;';

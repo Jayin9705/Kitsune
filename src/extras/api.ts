@@ -27,6 +27,9 @@ import {
 } from '../../shared/v122-types';
 import type { WorklogAgentOption, WorklogModelCatalog } from '../../shared/worklog-types';
 import type {
+  PluginPanelAccountActionRequest,
+  PluginPanelAccountActionResponse,
+  PluginPanelAccountsResponse,
   PluginPanelDisconnectResponse,
   PluginPanelListResponse,
   PluginPanelModelsResponse,
@@ -800,19 +803,33 @@ export interface PluginPanelDaemonResponse {
   summary: PluginPanelSummary;
 }
 
+export function canOpenExternal(raw: unknown): boolean {
+  if (typeof raw !== 'string') return false;
+  if (/[\r\n\0]/.test(raw)) return false;
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    return Boolean(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
 export function openExternalUrl(url: string): void {
   const clean = (url ?? '').trim();
-  if (!clean) return;
+  if (!canOpenExternal(clean)) return;
   const jay = getJayBridge();
   if (jay?.shell?.openExternal) {
     void jay.shell.openExternal(clean).catch(() => {
-      if (typeof window !== 'undefined') {
+      if (typeof window !== 'undefined' && canOpenExternal(clean)) {
         window.open(clean, '_blank', 'noopener,noreferrer');
       }
     });
     return;
   }
-  if (typeof window !== 'undefined') {
+  if (typeof window !== 'undefined' && canOpenExternal(clean)) {
     window.open(clean, '_blank', 'noopener,noreferrer');
   }
 }
@@ -874,6 +891,26 @@ export async function testPluginPanelModel(
   return await apiPost<PluginPanelTestResponse>('/api/plugin-panels/test-model', req);
 }
 
+export async function getPluginPanelAccounts(
+  pluginId?: string,
+  fresh?: boolean,
+): Promise<PluginPanelAccountsResponse> {
+  const data = await apiGet<PluginPanelAccountsResponse>('/api/plugin-panels/accounts', {
+    pluginId: pluginId?.trim() || undefined,
+    fresh: fresh ? '1' : undefined,
+  });
+  return {
+    ok: true,
+    snapshots: Array.isArray(data?.snapshots) ? data.snapshots : [],
+  };
+}
+
+export async function runPluginPanelAccountAction(
+  req: PluginPanelAccountActionRequest,
+): Promise<PluginPanelAccountActionResponse> {
+  return await apiPost<PluginPanelAccountActionResponse>('/api/plugin-panels/account-action', req);
+}
+
 export const pluginPanelApi = {
   list: listPluginPanels,
   open: openPluginPanel,
@@ -882,4 +919,6 @@ export const pluginPanelApi = {
   syncModels: syncPluginPanelModels,
   disconnectModels: disconnectPluginPanelModels,
   testModel: testPluginPanelModel,
+  accounts: getPluginPanelAccounts,
+  accountAction: runPluginPanelAccountAction,
 };

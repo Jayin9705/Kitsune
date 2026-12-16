@@ -6,7 +6,7 @@
  *                                   of the right-side Plugin Pack detail drawer (`nC`).
  *   3. `PluginPackModelsSection`  — Native Settings -> Models card right below `ModelShareSection`
  *                                   showing enabled model-sync plugin packs with 1-click sync.
- *   4. `PluginPackPanelModal` &   — Singleton portaled large modal (`min(1140px, 94vw) x min(840px, 90vh)`)
+ *   4. `PluginPackPanelModal` &   — Singleton portaled large modal (`min(1180px, 94vw) x min(840px, 90vh)`)
  *      `PluginPackPanelModalHost`   housing the persistent embedded Web Panel iframe (Tab 1) and
  *                                   Native One-Click Model Sync configurator (Tab 2).
  */
@@ -16,7 +16,11 @@ import { createPortal } from 'react-dom';
 import type {
   PluginModelSyncMode,
   PluginModelSyncProtocol,
+  PluginPanelAccountSourceSummary,
   PluginPanelAgentOption,
+  PluginPanelAppearanceTokens,
+  PluginPanelClientMessage,
+  PluginPanelHostMessage,
   PluginPanelModelCatalog,
   PluginPanelModelItem,
   PluginPanelModelSource,
@@ -26,6 +30,7 @@ import type {
   PluginPanelTestResponse,
 } from '../../shared/plugin-panel-types';
 import {
+  canOpenExternal,
   controlPluginPanelDaemon,
   disconnectPluginPanelModels,
   getPluginPanelModels,
@@ -82,16 +87,30 @@ export interface PluginPanelStoreSnapshot {
   loading: boolean;
   error: string | null;
   loadedAt: number;
+  lastAttemptAt: number;
 }
+
+const PANEL_STORE_BACKOFF_MS = [2000, 5000, 15000, 30000] as const;
 
 let panelStoreSnap: PluginPanelStoreSnapshot = {
   panels: [],
   loading: false,
   error: null,
   loadedAt: 0,
+  lastAttemptAt: 0,
 };
 let panelStoreInflight: Promise<PluginPanelSummary[]> | null = null;
+let panelStoreFailCount = 0;
+let panelStoreNextRetryAt = 0;
+let panelStoreRetryTimer: ReturnType<typeof setTimeout> | null = null;
 const panelStoreListeners = new Set<() => void>();
+
+function clearPanelStoreRetryTimer(): void {
+  if (panelStoreRetryTimer !== null) {
+    clearTimeout(panelStoreRetryTimer);
+    panelStoreRetryTimer = null;
+  }
+}
 
 function emitPanelStore(): void {
   for (const fn of panelStoreListeners) {
@@ -103,6 +122,23 @@ function emitPanelStore(): void {
   }
 }
 
+function schedulePanelStoreRetry(): void {
+  clearPanelStoreRetryTimer();
+  if (panelStoreListeners.size === 0) return;
+  if (panelStoreFailCount <= 0 || panelStoreFailCount > PANEL_STORE_BACKOFF_MS.length) return;
+  const delay = PANEL_STORE_BACKOFF_MS[panelStoreFailCount - 1];
+  panelStoreNextRetryAt = Date.now() + delay;
+  panelStoreRetryTimer = setTimeout(() => {
+    panelStoreRetryTimer = null;
+    if (panelStoreListeners.size === 0 || panelStoreSnap.loadedAt > 0 || panelStoreSnap.loading) {
+      return;
+    }
+    void pluginPanelStore.load(false).catch(() => {
+      // backoff already updated inside load()
+    });
+  }, delay);
+}
+
 export const pluginPanelStore = {
   getSnapshot(): PluginPanelStoreSnapshot {
     return panelStoreSnap;
@@ -112,6 +148,9 @@ export const pluginPanelStore = {
     panelStoreListeners.add(listener);
     return () => {
       panelStoreListeners.delete(listener);
+      if (panelStoreListeners.size === 0) {
+        clearPanelStoreRetryTimer();
+      }
     };
   },
 
@@ -122,43 +161,64 @@ export const pluginPanelStore = {
       idx === -1
         ? [...panelStoreSnap.panels, summary]
         : panelStoreSnap.panels.map((p, i) => (i === idx ? summary : p));
+    panelStoreFailCount = 0;
+    panelStoreNextRetryAt = 0;
+    clearPanelStoreRetryTimer();
     panelStoreSnap = {
       ...panelStoreSnap,
       panels: nextPanels,
       loadedAt: Date.now(),
+      error: null,
     };
     emitPanelStore();
   },
 
   async load(force = false): Promise<PluginPanelSummary[]> {
-    if (!force && panelStoreSnap.loadedAt > 0 && Date.now() - panelStoreSnap.loadedAt < 3000) {
+    const now = Date.now();
+    if (!force && panelStoreSnap.loadedAt > 0 && now - panelStoreSnap.loadedAt < 3000) {
       return panelStoreSnap.panels;
     }
     if (panelStoreInflight && !force) {
       return panelStoreInflight;
     }
-    panelStoreSnap = { ...panelStoreSnap, loading: true, error: null };
+    if (!force && panelStoreNextRetryAt > now) {
+      return panelStoreSnap.panels;
+    }
+    if (force) {
+      clearPanelStoreRetryTimer();
+      panelStoreNextRetryAt = 0;
+    }
+    panelStoreSnap = { ...panelStoreSnap, loading: true, error: null, lastAttemptAt: now };
     emitPanelStore();
 
     const promise = listPluginPanels()
       .then((res) => {
         const panels = Array.isArray(res?.panels) ? res.panels : [];
+        panelStoreFailCount = 0;
+        panelStoreNextRetryAt = 0;
+        clearPanelStoreRetryTimer();
         panelStoreSnap = {
           panels,
           loading: false,
           error: null,
           loadedAt: Date.now(),
+          lastAttemptAt: now,
         };
         emitPanelStore();
         return panels;
       })
       .catch((err) => {
         const msg = err instanceof Error ? err.message : String(err);
+        panelStoreFailCount += 1;
         panelStoreSnap = {
           ...panelStoreSnap,
           loading: false,
           error: msg,
+          lastAttemptAt: now,
         };
+        const backoffIdx = Math.min(panelStoreFailCount - 1, PANEL_STORE_BACKOFF_MS.length - 1);
+        panelStoreNextRetryAt = Date.now() + PANEL_STORE_BACKOFF_MS[backoffIdx];
+        schedulePanelStoreRetry();
         emitPanelStore();
         throw err;
       })
@@ -173,8 +233,11 @@ export const pluginPanelStore = {
   },
 
   reset(): void {
+    clearPanelStoreRetryTimer();
     panelStoreInflight = null;
-    panelStoreSnap = { panels: [], loading: false, error: null, loadedAt: 0 };
+    panelStoreFailCount = 0;
+    panelStoreNextRetryAt = 0;
+    panelStoreSnap = { panels: [], loading: false, error: null, loadedAt: 0, lastAttemptAt: 0 };
     emitPanelStore();
   },
 };
@@ -336,37 +399,224 @@ function useSingletonHostOwnership(): boolean {
 }
 
 // ---------------------------------------------------------------------------
-// 2. Theme Observer (`<html data-theme>`) & WS Refresh Helpers
+// 2. Theme Observer (`<html data-theme>` + CSS tokens) & WS Refresh Helpers
 // ---------------------------------------------------------------------------
 
-function readCurrentKitsuneTheme(): 'dark' | 'light' {
-  if (typeof document === 'undefined') return 'dark';
-  const attr = document.documentElement.getAttribute('data-theme');
-  if (attr === 'dark') return 'dark';
-  if (attr === 'light') return 'light';
-  if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches) {
-    return 'dark';
-  }
-  return 'light';
+interface KitsuneThemeState {
+  base: 'dark' | 'light';
+  themeName: string;
+  tokens: PluginPanelAppearanceTokens;
+  tokensKey: string;
 }
 
-function useKitsuneTheme(): 'dark' | 'light' {
-  const [theme, setTheme] = useState<'dark' | 'light'>(() => readCurrentKitsuneTheme());
+const SAFE_CSS_COLOR_RE = /^(#[0-9a-fA-F]{3,8}|(?:rgb|rgba|hsl|hsla|color-mix)\([^;{}<>]{1,120}\))$/;
+const CSS_VAR_REF_RE = /^var\(\s*(--[A-Za-z0-9_-]+)\s*(?:,\s*(.+))?\)$/;
+
+function resolveCssColorValue(
+  style: CSSStyleDeclaration,
+  raw: string,
+  depth = 0,
+): string | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed || depth > 4) return undefined;
+  if (SAFE_CSS_COLOR_RE.test(trimmed)) return trimmed;
+  const match = CSS_VAR_REF_RE.exec(trimmed);
+  if (!match) return undefined;
+  const referenced = style.getPropertyValue(match[1]).trim();
+  if (referenced) {
+    const resolved = resolveCssColorValue(style, referenced, depth + 1);
+    if (resolved) return resolved;
+  }
+  if (match[2]) {
+    return resolveCssColorValue(style, match[2], depth + 1);
+  }
+  return undefined;
+}
+
+function pickCssToken(style: CSSStyleDeclaration, names: readonly string[]): string | undefined {
+  for (const name of names) {
+    const raw = style.getPropertyValue(name);
+    if (!raw) continue;
+    const resolved = resolveCssColorValue(style, raw);
+    if (resolved) return resolved;
+  }
+  return undefined;
+}
+
+function readKitsuneAppearanceTokens(base: 'dark' | 'light'): PluginPanelAppearanceTokens {
+  if (typeof document === 'undefined' || typeof window === 'undefined' || !window.getComputedStyle) {
+    return {};
+  }
+  const style = window.getComputedStyle(document.documentElement);
+  const bg = pickCssToken(style, ['--surface-0', '--th-surface']);
+  const bgSoft = pickCssToken(style, ['--surface-1', '--th-panel-alt']);
+  const card = pickCssToken(style, ['--surface-2', '--th-panel', '--surface-elev']);
+  const surface0 = pickCssToken(style, ['--surface-0']);
+  const surface1 = pickCssToken(style, ['--surface-1']);
+  const surface2 = pickCssToken(style, ['--surface-2']);
+  const fg = pickCssToken(style, ['--th-fg', '--th-fg-1', '--th-fg-2']);
+  const muted = pickCssToken(style, ['--th-fg-4', '--th-fg-3']);
+  const subtle = pickCssToken(style, ['--th-fg-faint', '--th-fg-5', '--th-fg-4']);
+  const border = pickCssToken(style, ['--edge-subtle', '--edge-default']);
+  const borderStrong = pickCssToken(style, ['--edge-strong', '--edge-default']);
+  const accent = pickCssToken(style, ['--brand-cta']);
+  const explicitAccentHover = pickCssToken(style, ['--brand-cta-hover', '--brand-cta-h']);
+  const accentHover =
+    explicitAccentHover ??
+    (accent
+      ? `color-mix(in srgb, ${accent} 88%, ${base === 'dark' ? '#ffffff' : '#000000'})`
+      : undefined);
+  const onAccent = pickCssToken(style, ['--brand-cta-fg']);
+  const brandInk = pickCssToken(style, ['--brand-cta-fg', '--brand-cta-ink']);
+  const ok = pickCssToken(style, ['--th-ok']);
+  const okFg = pickCssToken(style, ['--th-ok-fg']);
+  const warn = pickCssToken(style, ['--th-warn']);
+  const danger = pickCssToken(style, ['--th-err']);
+
+  const tokens: PluginPanelAppearanceTokens = {};
+  if (bg) tokens.bg = bg;
+  if (bgSoft) tokens.bgSoft = bgSoft;
+  if (card) tokens.card = card;
+  if (surface0) tokens.surface0 = surface0;
+  if (surface1) tokens.surface1 = surface1;
+  if (surface2) tokens.surface2 = surface2;
+  if (fg) tokens.fg = fg;
+  if (muted) tokens.muted = muted;
+  if (subtle) tokens.subtle = subtle;
+  if (border) tokens.border = border;
+  if (borderStrong) tokens.borderStrong = borderStrong;
+  if (accent) tokens.accent = accent;
+  if (accentHover && SAFE_CSS_COLOR_RE.test(accentHover)) tokens.accentHover = accentHover;
+  if (onAccent) tokens.onAccent = onAccent;
+  if (brandInk) tokens.brandInk = brandInk;
+  if (ok) tokens.ok = ok;
+  if (okFg) tokens.okFg = okFg;
+  if (warn) tokens.warn = warn;
+  if (danger) tokens.danger = danger;
+  return tokens;
+}
+
+function readCurrentKitsuneThemeState(): KitsuneThemeState {
+  if (typeof document === 'undefined') {
+    return { base: 'dark', themeName: '', tokens: {}, tokensKey: '{}' };
+  }
+  const attr = document.documentElement.getAttribute('data-theme');
+  let base: 'dark' | 'light';
+  if (attr === 'dark') {
+    base = 'dark';
+  } else if (attr === 'light') {
+    base = 'light';
+  } else if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches) {
+    base = 'dark';
+  } else {
+    base = 'light';
+  }
+  const themeName = (
+    document.documentElement.getAttribute('data-theme-name') ??
+    document.body?.getAttribute('data-theme-name') ??
+    ''
+  ).trim();
+  const tokens = readKitsuneAppearanceTokens(base);
+  return {
+    base,
+    themeName,
+    tokens,
+    tokensKey: JSON.stringify(tokens),
+  };
+}
+
+function useKitsuneTheme(): KitsuneThemeState {
+  const [theme, setTheme] = useState<KitsuneThemeState>(() => readCurrentKitsuneThemeState());
 
   useEffect(() => {
-    if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') return;
-    setTheme(readCurrentKitsuneTheme());
-    const observer = new MutationObserver(() => {
-      setTheme(readCurrentKitsuneTheme());
-    });
-    observer.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ['data-theme', 'data-theme-name'],
-    });
-    return () => observer.disconnect();
+    if (typeof document === 'undefined') return;
+    const sync = () => {
+      const next = readCurrentKitsuneThemeState();
+      setTheme((prev) =>
+        prev.base === next.base && prev.themeName === next.themeName && prev.tokensKey === next.tokensKey
+          ? prev
+          : next,
+      );
+    };
+    sync();
+
+    let observer: MutationObserver | null = null;
+    if (typeof MutationObserver !== 'undefined') {
+      observer = new MutationObserver(sync);
+      observer.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ['data-theme', 'data-theme-name', 'class'],
+      });
+      if (document.body) {
+        observer.observe(document.body, {
+          attributes: true,
+          attributeFilter: ['data-theme', 'data-theme-name', 'class'],
+        });
+      }
+    }
+
+    const mql =
+      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-color-scheme: dark)')
+        : null;
+    const onMediaChange = () => {
+      if (!document.documentElement.getAttribute('data-theme')) {
+        sync();
+      }
+    };
+    if (mql) {
+      if (typeof mql.addEventListener === 'function') {
+        mql.addEventListener('change', onMediaChange);
+      } else if (typeof mql.addListener === 'function') {
+        mql.addListener(onMediaChange);
+      }
+    }
+
+    return () => {
+      observer?.disconnect();
+      if (mql) {
+        if (typeof mql.removeEventListener === 'function') {
+          mql.removeEventListener('change', onMediaChange);
+        } else if (typeof mql.removeListener === 'function') {
+          mql.removeListener(onMediaChange);
+        }
+      }
+    };
   }, []);
 
   return theme;
+}
+
+function dispatchPluginAccountsDirty(pluginId: string | null | undefined): void {
+  if (!pluginId || typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') {
+    return;
+  }
+  try {
+    window.dispatchEvent(
+      new CustomEvent('kitsune:plugin-accounts-dirty', { detail: { pluginId } }),
+    );
+  } catch {
+    // ignore event dispatch failure
+  }
+}
+
+function formatCompactHost(url: string): string {
+  try {
+    const parsed = new URL(url);
+    return parsed.host || url;
+  } catch {
+    return url.replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
+  }
+}
+
+function areStringSetsEqual(a: readonly string[], b: readonly string[]): boolean {
+  const setA = new Set(a);
+  const setB = new Set(b);
+  if (setA.size !== setB.size) return false;
+  for (const item of setA) {
+    if (!setB.has(item)) return false;
+  }
+  return true;
 }
 
 function notifyModelLayerRefresh(
@@ -399,6 +649,33 @@ function resolveOrigin(url: string | null | undefined): string {
     return new URL(url).origin;
   } catch {
     return '*';
+  }
+}
+
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  if (!text || typeof document === 'undefined') return false;
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fall through to textarea fallback when clipboard-write is blocked
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    ta.style.pointerEvents = 'none';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
   }
 }
 
@@ -496,6 +773,7 @@ function formatSyncTime(iso: string | null | undefined): string {
 interface PluginPanelCopy {
   // Card Action
   cardOpenPanel: string;
+  cardStartAndConnect: string;
   cardSynced: (count: number) => string;
   cardDrifted: string;
   cardConnect: string;
@@ -503,6 +781,7 @@ interface PluginPanelCopy {
   drawerTitle: string;
   drawerEnablePrompt: string;
   drawerEnableBtn: string;
+  drawerActivatingBtn: string;
   drawerDaemonRunning: (port: number | null, accounts: number, models: number) => string;
   drawerDaemonStarting: string;
   drawerDaemonStopped: string;
@@ -511,6 +790,7 @@ interface PluginPanelCopy {
   drawerSyncDrifted: string;
   drawerSyncDisconnected: string;
   drawerOpenPanelBtn: string;
+  drawerStartAndConnectBtn: string;
   drawerConnectBtn: string;
   drawerManageModelsBtn: string;
   drawerUpdateModelsBtn: string;
@@ -519,9 +799,10 @@ interface PluginPanelCopy {
   modelsSecDesc: string;
   modelsSecRefreshAria: string;
   modelsSecOpenPanel: string;
+  modelsSecStartAndConnect: string;
   modelsSecSyncModels: string;
   modelsSecUpdateSync: string;
-  modelsSecStatusRunningSynced: (accounts: number, synced: number) => string;
+  modelsSecStatusRunningSynced: (synced: number) => string;
   modelsSecStatusRunningIdle: (accounts: number) => string;
   modelsSecStatusDrifted: string;
   modelsSecStatusStarting: string;
@@ -533,12 +814,15 @@ interface PluginPanelCopy {
   statusStopped: string;
   statusError: string;
   countsBadge: (accounts: number, models: number) => string;
+  countsAllExpired: (expired: number, models: number) => string;
+  countsMixed: (active: number, expired: number, models: number) => string;
   tabPanel: string;
   tabModels: string;
   tabSyncedBadge: (count: number) => string;
   tabDriftedBadge: string;
   tabNotConnectedBadge: string;
   actRefresh: string;
+  actRefreshHint: string;
   actRestart: string;
   actRestarting: string;
   actOpenExternal: string;
@@ -547,54 +831,83 @@ interface PluginPanelCopy {
   iframeLoading: string;
   iframeStartingHint: string;
   iframeRetry: string;
+  iframeTimeoutTitle: string;
+  iframeTimeoutHint: string;
+  iframeLoadErrTitle: string;
+  stripHintExpiredAuto: (expired: number) => string;
+  stripHintExpiredManual: (expired: number) => string;
+  stripHintEmptyAuto: string;
+  stripHintEmptyManual: string;
   stripNotConnected: (modelsCount: number) => string;
-  stripNotConnectedCta: string;
+  stripConnectNow: (count: number) => string;
+  stripConnectCustom: string;
+  stripCapFull: string;
   stripDrifted: (port: number | null) => string;
-  stripDriftedCta: string;
+  stripUpdateNow: string;
+  stripDismissAria: string;
   // Tab 2 (Model Sync)
-  bannerConnected: (providers: number, models: number) => string;
-  bannerDrifted: string;
-  bannerDisconnected: string;
+  heroTitleConnected: string;
+  heroTitleDrifted: string;
+  heroTitleDisconnected: string;
+  heroSubConnected: (providers: number, models: number, autoSync: boolean) => string;
+  heroSubDrifted: string;
+  heroSubDisconnected: string;
   gatewayUrlLabel: string;
   apiKeyLabel: string;
-  capacityLabel: (selected: number, remaining: number, maxProfiles: number) => string;
+  copyUrlAria: string;
+  copiedUrlAria: string;
+  quotaGaugeLabel: (used: number, limit: number) => string;
+  quotaGaugeTooltip: (used: number, otherUsed: number, maxProfiles: number) => string;
   capacityExceeded: (overBy: number, remaining: number) => string;
+  advExpand: string;
+  advCollapse: string;
+  advAgentsAllInstalled: (count: number) => string;
+  advAgentsSelected: (count: number) => string;
   modeLabel: string;
   modeUnified: string;
+  modeUnifiedShort: string;
   modeUnifiedHint: string;
   modePerSource: string;
+  modePerSourceShort: string;
   modePerSourceHint: string;
   protocolLabel: string;
   protocolOpenai: string;
+  protocolOpenaiShort: string;
   protocolAnthropic: string;
+  protocolAnthropicShort: string;
   providerNameLabel: string;
   providerNamePlaceholder: string;
-  providerNamePerSourceHint: string;
+  providerNamePerSourceHint: (provider: string) => string;
   agentsLabel: string;
   agentsAll: string;
   agentsNotInstalled: string;
+  agentsShowUninstalled: (count: number) => string;
+  agentsHideUninstalled: string;
   sourcesLabel: string;
-  sourceMeta: (accounts: number, models: number) => string;
+  sourcesAll: string;
+  sourceFilterTooltip: (active: number, total: number, models: number) => string;
   searchPlaceholder: string;
   searchClearAria: string;
   btnSelectAllVisible: string;
+  btnSelectAllVisibleHint: string;
   btnClearAll: string;
   btnRecommended: string;
-  groupSelectAll: string;
-  groupClear: string;
-  groupAccounts: (n: number) => string;
+  btnRecommendedHint: string;
   badgeVision: string;
   badgeThinking: string;
   badgeMaxTokens: (txt: string) => string;
   emptyCatalogTitle: string;
   emptyCatalogDesc: string;
   emptyCatalogCta: string;
+  emptySourceExpired: (label: string, expired: number) => string;
+  emptySourceInactive: (label: string, total: number) => string;
   emptySearch: string;
   // Test Result
   testSuccess: (latencyMs: number) => string;
   testFailed: (latencyMs: number) => string;
   // Footer
   lastSyncedAt: (time: string) => string;
+  unsavedChangesPill: (selected: number) => string;
   btnDisconnect: string;
   confirmDisconnectPrompt: string;
   btnConfirmDisconnect: string;
@@ -607,6 +920,7 @@ interface PluginPanelCopy {
   // Toasts / Errors
   toastRestarted: (title: string, port: number | null) => string;
   toastRestartFailed: string;
+  toastAutoSynced: (title: string, count: number) => string;
   toastSynced: (providers: number, profiles: number) => string;
   toastSyncFailed: string;
   toastDisconnected: (providers: number, profiles: number) => string;
@@ -619,12 +933,14 @@ interface PluginPanelCopy {
 const COPY: Record<ExtrasLocale, PluginPanelCopy> = {
   'zh-CN': {
     cardOpenPanel: '打开面板',
+    cardStartAndConnect: '启动并连接',
     cardSynced: (n) => `已连接 ${n} 模型`,
     cardDrifted: '端口已变更',
     cardConnect: '连接模型',
     drawerTitle: '管理面板与模型连接',
     drawerEnablePrompt: '请先启用插件',
     drawerEnableBtn: '启用插件',
+    drawerActivatingBtn: '启用中…',
     drawerDaemonRunning: (port, accounts, models) =>
       `网关运行中${port ? ` :${port}` : ''} · ${accounts} 个账号 · ${models} 个模型`,
     drawerDaemonStarting: '网关启动中…',
@@ -634,6 +950,7 @@ const COPY: Record<ExtrasLocale, PluginPanelCopy> = {
     drawerSyncDrifted: '端口已变更，点击更新',
     drawerSyncDisconnected: '未连接到模型',
     drawerOpenPanelBtn: '打开管理面板',
+    drawerStartAndConnectBtn: '启动并连接',
     drawerConnectBtn: '连接到模型',
     drawerManageModelsBtn: '管理模型连接',
     drawerUpdateModelsBtn: '更新模型连接',
@@ -641,11 +958,12 @@ const COPY: Record<ExtrasLocale, PluginPanelCopy> = {
     modelsSecDesc: '将已启用插件包管理的本地账号池一键接入 Kitsune 模型列表，实时生效无需重启。',
     modelsSecRefreshAria: '刷新插件账号池状态',
     modelsSecOpenPanel: '打开面板',
+    modelsSecStartAndConnect: '启动并连接',
     modelsSecSyncModels: '同步模型',
     modelsSecUpdateSync: '更新同步',
-    modelsSecStatusRunningSynced: (a, m) => `运行中 · ${a} 个账号 · 已同步 ${m} 个模型`,
+    modelsSecStatusRunningSynced: (m) => `已连接 ${m} 个模型`,
     modelsSecStatusRunningIdle: (a) => `运行中 · ${a} 个账号 · 未连接`,
-    modelsSecStatusDrifted: '端口已变更 · 点击更新同步',
+    modelsSecStatusDrifted: '需更新 · 端口已变更',
     modelsSecStatusStarting: '网关启动中…',
     modelsSecStatusStopped: '未启动',
     modelsSecStatusError: '网关异常',
@@ -654,12 +972,15 @@ const COPY: Record<ExtrasLocale, PluginPanelCopy> = {
     statusStopped: '已停止',
     statusError: '异常',
     countsBadge: (a, m) => `${a} 个账号 · ${m} 个模型`,
-    tabPanel: '账号与网关面板',
-    tabModels: '连接到 Kitsune 模型',
-    tabSyncedBadge: (n) => `已同步 ${n}`,
+    countsAllExpired: (e, m) => `${e} 个账号已过期 · ${m} 个模型`,
+    countsMixed: (a, e, m) => `${a} 可用 / ${e} 过期 · ${m} 个模型`,
+    tabPanel: '账号与面板',
+    tabModels: '模型同步',
+    tabSyncedBadge: (n) => `已连接 ${n}`,
     tabDriftedBadge: '需更新',
     tabNotConnectedBadge: '未连接',
     actRefresh: '刷新',
+    actRefreshHint: '刷新（按住 Shift 强制重载）',
     actRestart: '重启网关',
     actRestarting: '重启中…',
     actOpenExternal: '外部浏览器打开',
@@ -667,67 +988,102 @@ const COPY: Record<ExtrasLocale, PluginPanelCopy> = {
     iframeLoading: '正在启动插件网关并加载管理面板…',
     iframeStartingHint: '首次启动可能需要数秒以发现本地客户端账号',
     iframeRetry: '重新加载',
-    stripNotConnected: (m) =>
-      m > 0
-        ? `尚未将账号池模型连接到 Kitsune（当前已发现 ${m} 个可用模型）`
-        : '尚未将账号池模型连接到 Kitsune',
-    stripNotConnectedCta: '去一键连接模型 →',
+    iframeTimeoutTitle: '管理面板加载较慢',
+    iframeTimeoutHint: '插件网关可能仍在初始化，可重试或直接在外部浏览器中打开。',
+    iframeLoadErrTitle: '无法加载插件管理面板',
+    stripHintExpiredAuto: (n) => `检测到 ${n} 个已过期账号，在下方重新登录后将自动接入 Kitsune 模型`,
+    stripHintExpiredManual: (n) => `检测到 ${n} 个已过期账号，在下方重新登录后即可连接模型`,
+    stripHintEmptyAuto: '在下方添加或检测账号后，将自动接入 Kitsune 模型',
+    stripHintEmptyManual: '请先在下方添加或检测账号',
+    stripNotConnected: (m) => `当前已发现 ${m} 个可用模型，尚未连接到 Kitsune`,
+    stripConnectNow: (n) => `立即连接 ${n} 个推荐模型`,
+    stripConnectCustom: '自定义',
+    stripCapFull: '模型配额已满，请先清理部分已配置模型',
     stripDrifted: (port) =>
       `检测到网关端口已变更为 ${port ? `:${port}` : '新端口'}，已同步的模型端点需要更新`,
-    stripDriftedCta: '去更新连接 →',
-    bannerConnected: (p, m) => `已连接（${p} 个提供商 · ${m} 个模型）`,
-    bannerDrifted: '端口已变更（点击下方「更新同步」即可自动修正端点）',
-    bannerDisconnected: '未连接到 Kitsune 模型',
+    stripUpdateNow: '立即更新',
+    stripDismissAria: '关闭提示',
+    heroTitleConnected: '已连接',
+    heroTitleDrifted: '需更新',
+    heroTitleDisconnected: '未连接',
+    heroSubConnected: (p, m, autoSync) =>
+      `${p} 个提供商 · ${m} 个模型${autoSync ? ' · 新增或切号后自动保持同步' : ''}`,
+    heroSubDrifted: '网关端口已变更，点击下方「更新同步」即可修正端点',
+    heroSubDisconnected: '选择下方模型并一键接入 Kitsune 模型列表',
     gatewayUrlLabel: '网关地址',
     apiKeyLabel: '凭据',
-    capacityLabel: (sel, rem, max) => `已选 ${sel} / 剩余配额 ${rem}，Kitsune 总上限 ${max}`,
+    copyUrlAria: '复制网关地址',
+    copiedUrlAria: '已复制',
+    quotaGaugeLabel: (used, limit) => `已用 ${used} / ${limit} 配额`,
+    quotaGaugeTooltip: (used, otherUsed, max) =>
+      otherUsed > 0
+        ? `当前插件已选 ${used} 个，其他提供商已占 ${otherUsed} 个，Kitsune 总上限 ${max} 个`
+        : `当前已选 ${used} 个，Kitsune 总上限 ${max} 个`,
     capacityExceeded: (over, rem) =>
       `已超出可用配额 ${over} 个（最多可选 ${rem} 个），请取消勾选部分模型后再同步`,
+    advExpand: '高级设置',
+    advCollapse: '收起',
+    advAgentsAllInstalled: (n) => `全部已安装智能体 (${n})`,
+    advAgentsSelected: (n) => `已选 ${n} 个智能体`,
     modeLabel: '提供商模式',
     modeUnified: '统一提供商（推荐）',
-    modeUnifiedHint: '创建 1 个提供商，模型 ID 自动加来源前缀（如 workbuddy-cn/...）',
+    modeUnifiedShort: '统一提供商',
+    modeUnifiedHint: '创建 1 个提供商，模型 ID 自动加来源前缀（如 source/...）',
     modePerSource: '按来源独立提供商',
+    modePerSourceShort: '按来源独立',
     modePerSourceHint: '每个来源独立创建提供商，保留原生模型 ID',
     protocolLabel: '接入协议',
     protocolOpenai: 'OpenAI 兼容（推荐）',
+    protocolOpenaiShort: 'OpenAI 兼容',
     protocolAnthropic: 'Anthropic 兼容',
+    protocolAnthropicShort: 'Anthropic 兼容',
     providerNameLabel: '提供商显示名称',
-    providerNamePlaceholder: 'WTQ Pool',
-    providerNamePerSourceHint: '按来源拆分时作为名称前缀（如 WTQ Pool · WorkBuddy CN）',
+    providerNamePlaceholder: '输入提供商显示名称',
+    providerNamePerSourceHint: (p) => `按来源拆分时作为名称前缀（例如 ${p} · Source）`,
     agentsLabel: '生效智能体',
     agentsAll: '全部智能体',
     agentsNotInstalled: '未安装',
+    agentsShowUninstalled: (n) => `+ 显示 ${n} 个未安装`,
+    agentsHideUninstalled: '收起未安装',
     sourcesLabel: '账号来源筛选',
-    sourceMeta: (a, m) => `${a} 账号 · ${m} 模型`,
-    searchPlaceholder: '搜索模型名称或 ID，如 claude / gpt / deepseek…',
+    sourcesAll: '全部来源',
+    sourceFilterTooltip: (active, total, models) =>
+      active !== total
+        ? `${active} / ${total} 个活跃账号 · ${models} 个模型`
+        : `${active} 个活跃账号 · ${models} 个模型`,
+    searchPlaceholder: '搜索模型名称或 ID…',
     searchClearAria: '清空搜索',
-    btnSelectAllVisible: '全选当前来源',
+    btnSelectAllVisible: '全选',
+    btnSelectAllVisibleHint: '全选当前筛选可见模型',
     btnClearAll: '清空',
-    btnRecommended: '推荐精选 (最多 12 个)',
-    groupSelectAll: '全选本组',
-    groupClear: '取消本组',
-    groupAccounts: (n) => `${n} 个活跃账号`,
+    btnRecommended: '推荐精选',
+    btnRecommendedHint: '自动挑选最多 12 个常用模型',
     badgeVision: '视觉',
     badgeThinking: '思考',
     badgeMaxTokens: (txt) => `输出 ${txt}`,
     emptyCatalogTitle: '暂未检测到可用账号或模型',
-    emptyCatalogDesc: '请先在账号面板中扫描本机桌面端、浏览器登录或导入 Qoder PAT，完成后此列表将自动刷新。',
-    emptyCatalogCta: '前往账号面板扫描/登录 →',
-    emptySearch: '没有匹配的模型，请尝试其他关键词或勾选更多来源',
+    emptyCatalogDesc: '请先在「账号与面板」中扫描本机客户端、登录账号或导入凭据，切换回此标签页时将自动刷新。',
+    emptyCatalogCta: '前往账号面板',
+    emptySourceExpired: (label, expired) =>
+      `${label}：${expired} 个已过期账号 — 请切回「账号与面板」重新登录`,
+    emptySourceInactive: (label, total) => `${label}：${total} 个账号暂无可用模型`,
+    emptySearch: '没有匹配的模型，请尝试其他关键词或切换来源筛选',
     testSuccess: (ms) => `连通性测试成功 · ${ms}ms`,
     testFailed: (ms) => `连通性测试失败 · ${ms}ms`,
-    lastSyncedAt: (t) => `上次同步 ${t}`,
+    lastSyncedAt: (t) => `已同步 · ${t}`,
+    unsavedChangesPill: (n) => `有未保存改动（已选 ${n} 个）`,
     btnDisconnect: '断开连接',
     confirmDisconnectPrompt: '确定移除所有已同步的提供商和模型？',
     btnConfirmDisconnect: '确认断开',
     btnCancel: '取消',
-    btnTest: '测试对话连通性',
+    btnTest: '测试连通性',
     btnTesting: '测试中…',
-    btnSync: '一键同步到 Kitsune 模型',
+    btnSync: '一键连接',
     btnUpdateSync: '更新同步',
     btnSyncing: '同步中…',
     toastRestarted: (title, port) => `已重启「${title}」网关${port ? ` (:${port})` : ''}`,
     toastRestartFailed: '重启插件网关失败',
+    toastAutoSynced: (title, count) => `已自动连接 ${title}（${count} 个模型）`,
     toastSynced: (p, m) => `同步成功：已写入 ${p} 个提供商、${m} 个模型`,
     toastSyncFailed: '同步模型到 Kitsune 失败',
     toastDisconnected: (p, m) => `已断开连接（移除 ${p} 个提供商、${m} 个模型）`,
@@ -738,12 +1094,14 @@ const COPY: Record<ExtrasLocale, PluginPanelCopy> = {
   },
   en: {
     cardOpenPanel: 'Open Panel',
+    cardStartAndConnect: 'Start & Connect',
     cardSynced: (n) => `${n} synced`,
     cardDrifted: 'Port changed',
     cardConnect: 'Connect models',
     drawerTitle: 'Control Panel & Model Sync',
     drawerEnablePrompt: 'Enable plugin first',
     drawerEnableBtn: 'Enable',
+    drawerActivatingBtn: 'Enabling…',
     drawerDaemonRunning: (port, accounts, models) =>
       `Gateway running${port ? ` :${port}` : ''} · ${accounts} accounts · ${models} models`,
     drawerDaemonStarting: 'Starting gateway…',
@@ -753,6 +1111,7 @@ const COPY: Record<ExtrasLocale, PluginPanelCopy> = {
     drawerSyncDrifted: 'Port changed — click to update',
     drawerSyncDisconnected: 'Not connected to Models',
     drawerOpenPanelBtn: 'Open Panel',
+    drawerStartAndConnectBtn: 'Start & Connect',
     drawerConnectBtn: 'Connect Models',
     drawerManageModelsBtn: 'Manage Sync',
     drawerUpdateModelsBtn: 'Update Sync',
@@ -760,11 +1119,12 @@ const COPY: Record<ExtrasLocale, PluginPanelCopy> = {
     modelsSecDesc: 'Sync local account pools from enabled plugin packs directly into Kitsune Models with one click.',
     modelsSecRefreshAria: 'Refresh plugin pools',
     modelsSecOpenPanel: 'Open Panel',
+    modelsSecStartAndConnect: 'Start & Connect',
     modelsSecSyncModels: 'Sync Models',
     modelsSecUpdateSync: 'Update Sync',
-    modelsSecStatusRunningSynced: (a, m) => `Running · ${a} accounts · ${m} models synced`,
+    modelsSecStatusRunningSynced: (m) => `Connected · ${m} model${m === 1 ? '' : 's'}`,
     modelsSecStatusRunningIdle: (a) => `Running · ${a} accounts · Not connected`,
-    modelsSecStatusDrifted: 'Port changed — click to update',
+    modelsSecStatusDrifted: 'Update needed · Port changed',
     modelsSecStatusStarting: 'Starting…',
     modelsSecStatusStopped: 'Stopped',
     modelsSecStatusError: 'Error',
@@ -773,12 +1133,15 @@ const COPY: Record<ExtrasLocale, PluginPanelCopy> = {
     statusStopped: 'Stopped',
     statusError: 'Error',
     countsBadge: (a, m) => `${a} accounts · ${m} models`,
-    tabPanel: 'Accounts & Gateway',
-    tabModels: 'Connect to Kitsune Models',
-    tabSyncedBadge: (n) => `Synced ${n}`,
+    countsAllExpired: (e, m) => `${e} expired · ${m} models`,
+    countsMixed: (a, e, m) => `${a} active / ${e} expired · ${m} models`,
+    tabPanel: 'Accounts',
+    tabModels: 'Model Sync',
+    tabSyncedBadge: (n) => `${n} synced`,
     tabDriftedBadge: 'Update',
     tabNotConnectedBadge: 'Not connected',
     actRefresh: 'Refresh',
+    actRefreshHint: 'Refresh (Shift-click to reload)',
     actRestart: 'Restart Gateway',
     actRestarting: 'Restarting…',
     actOpenExternal: 'Open in Browser',
@@ -786,67 +1149,107 @@ const COPY: Record<ExtrasLocale, PluginPanelCopy> = {
     iframeLoading: 'Starting plugin gateway and loading control panel…',
     iframeStartingHint: 'First start may take a few seconds to discover local accounts',
     iframeRetry: 'Retry',
-    stripNotConnected: (m) =>
-      m > 0
-        ? `Pool models are not connected to Kitsune yet (${m} models available)`
-        : 'Pool models are not connected to Kitsune yet',
-    stripNotConnectedCta: 'One-click Connect →',
+    iframeTimeoutTitle: 'Control panel is taking longer to load',
+    iframeTimeoutHint: 'The plugin gateway may still be initializing. Retry or open it in your browser.',
+    iframeLoadErrTitle: 'Failed to load plugin panel',
+    stripHintExpiredAuto: (n) =>
+      `${n} expired account${n === 1 ? '' : 's'} detected — sign in again below to auto-connect Kitsune models`,
+    stripHintExpiredManual: (n) =>
+      `${n} expired account${n === 1 ? '' : 's'} detected — sign in again below to connect models`,
+    stripHintEmptyAuto: 'Add or detect an account below to auto-connect Kitsune models',
+    stripHintEmptyManual: 'Add or detect an account below to get started',
+    stripNotConnected: (m) => `${m} available model${m === 1 ? '' : 's'} not connected to Kitsune yet`,
+    stripConnectNow: (n) => `Connect ${n} recommended`,
+    stripConnectCustom: 'Customize',
+    stripCapFull: 'Model quota is full — remove some configured models first',
     stripDrifted: (port) =>
       `Gateway port changed${port ? ` to :${port}` : ''}; synced provider endpoints need an update`,
-    stripDriftedCta: 'Update Sync →',
-    bannerConnected: (p, m) => `Connected (${p} provider${p === 1 ? '' : 's'} · ${m} model${m === 1 ? '' : 's'})`,
-    bannerDrifted: 'Port changed (click Update Sync below to refresh endpoints)',
-    bannerDisconnected: 'Not connected to Kitsune Models',
+    stripUpdateNow: 'Update Now',
+    stripDismissAria: 'Dismiss notice',
+    heroTitleConnected: 'Connected',
+    heroTitleDrifted: 'Update Needed',
+    heroTitleDisconnected: 'Not Connected',
+    heroSubConnected: (p, m, autoSync) =>
+      `${p} provider${p === 1 ? '' : 's'} · ${m} model${m === 1 ? '' : 's'}${autoSync ? ' · Auto-syncs on account changes' : ''}`,
+    heroSubDrifted: 'Gateway port changed — click Update Sync below to refresh endpoints',
+    heroSubDisconnected: 'Select models below to connect them to Kitsune Models',
     gatewayUrlLabel: 'Gateway',
     apiKeyLabel: 'Key',
-    capacityLabel: (sel, rem, max) => `Selected ${sel} / ${rem} available (Kitsune cap ${max})`,
+    copyUrlAria: 'Copy gateway URL',
+    copiedUrlAria: 'Copied',
+    quotaGaugeLabel: (used, limit) => `${used} / ${limit} quota used`,
+    quotaGaugeTooltip: (used, otherUsed, max) =>
+      otherUsed > 0
+        ? `${used} selected here, ${otherUsed} used by other providers (Kitsune cap ${max})`
+        : `${used} selected (Kitsune cap ${max})`,
     capacityExceeded: (over, rem) =>
       `${over} over capacity (max ${rem} selectable). Uncheck some models before syncing.`,
+    advExpand: 'Advanced',
+    advCollapse: 'Collapse',
+    advAgentsAllInstalled: (n) => `All installed agents (${n})`,
+    advAgentsSelected: (n) => `${n} agent${n === 1 ? '' : 's'} selected`,
     modeLabel: 'Provider Mode',
     modeUnified: 'Unified Provider (Recommended)',
-    modeUnifiedHint: 'Single provider with source-prefixed IDs (e.g. workbuddy-cn/...)',
+    modeUnifiedShort: 'Unified',
+    modeUnifiedHint: 'Single provider with source-prefixed IDs (e.g. source/...)',
     modePerSource: 'Per-Source Providers',
+    modePerSourceShort: 'Per-Source',
     modePerSourceHint: 'Separate provider per source with native unprefixed model IDs',
     protocolLabel: 'Protocol',
     protocolOpenai: 'OpenAI-Compatible (Recommended)',
+    protocolOpenaiShort: 'OpenAI-Compatible',
     protocolAnthropic: 'Anthropic-Compatible',
+    protocolAnthropicShort: 'Anthropic-Compatible',
     providerNameLabel: 'Provider Display Name',
-    providerNamePlaceholder: 'WTQ Pool',
-    providerNamePerSourceHint: 'Used as name prefix per source (e.g. WTQ Pool · WorkBuddy CN)',
+    providerNamePlaceholder: 'Provider display name',
+    providerNamePerSourceHint: (p) => `Used as name prefix per source (e.g. ${p} · Source)`,
     agentsLabel: 'Target Agents',
     agentsAll: 'All Agents',
     agentsNotInstalled: 'Not installed',
+    agentsShowUninstalled: (n) => `+ Show ${n} uninstalled`,
+    agentsHideUninstalled: 'Hide uninstalled',
     sourcesLabel: 'Account Sources',
-    sourceMeta: (a, m) => `${a} accts · ${m} models`,
-    searchPlaceholder: 'Search models by name or ID, e.g. claude / gpt / deepseek…',
+    sourcesAll: 'All',
+    sourceFilterTooltip: (active, total, models) =>
+      active !== total
+        ? `${active} / ${total} active account${total === 1 ? '' : 's'} · ${models} model${models === 1 ? '' : 's'}`
+        : `${active} active account${active === 1 ? '' : 's'} · ${models} model${models === 1 ? '' : 's'}`,
+    searchPlaceholder: 'Search models by name or ID…',
     searchClearAria: 'Clear search',
-    btnSelectAllVisible: 'Select Visible',
+    btnSelectAllVisible: 'Select All',
+    btnSelectAllVisibleHint: 'Select all visible models',
     btnClearAll: 'Clear',
-    btnRecommended: 'Recommended (up to 12)',
-    groupSelectAll: 'Select group',
-    groupClear: 'Clear group',
-    groupAccounts: (n) => `${n} active`,
+    btnRecommended: 'Recommended',
+    btnRecommendedHint: 'Pick up to 12 recommended models',
     badgeVision: 'Vision',
     badgeThinking: 'Thinking',
     badgeMaxTokens: (txt) => `max ${txt}`,
     emptyCatalogTitle: 'No accounts or models detected yet',
-    emptyCatalogDesc: 'Scan local desktop apps, sign in via browser, or add a Qoder PAT in the Accounts panel — this list updates automatically.',
-    emptyCatalogCta: 'Go to Accounts Panel →',
-    emptySearch: 'No models match your search or selected sources',
+    emptyCatalogDesc:
+      'Scan local desktop apps, sign in, or import credentials in the Accounts tab — switching back here refreshes automatically.',
+    emptyCatalogCta: 'Go to Accounts',
+    emptySourceExpired: (label, expired) =>
+      `${label}: ${expired} expired account${expired === 1 ? '' : 's'} — switch back to Accounts to sign in again`,
+    emptySourceInactive: (label, total) =>
+      `${label}: ${total} account${total === 1 ? '' : 's'} with no available models yet`,
+    emptySearch: 'No models match your search or selected source',
     testSuccess: (ms) => `Connection test passed · ${ms}ms`,
     testFailed: (ms) => `Connection test failed · ${ms}ms`,
-    lastSyncedAt: (t) => `Synced ${t}`,
+    lastSyncedAt: (t) => `Synced · ${t}`,
+    unsavedChangesPill: (n) => `Unsaved changes (${n} selected)`,
     btnDisconnect: 'Disconnect',
     confirmDisconnectPrompt: 'Remove all synced providers & models?',
     btnConfirmDisconnect: 'Confirm',
     btnCancel: 'Cancel',
-    btnTest: 'Test Chat Connectivity',
+    btnTest: 'Test Connectivity',
     btnTesting: 'Testing…',
-    btnSync: 'Sync to Kitsune Models',
+    btnSync: 'Connect',
     btnUpdateSync: 'Update Sync',
     btnSyncing: 'Syncing…',
     toastRestarted: (title, port) => `Restarted ${title} gateway${port ? ` (:${port})` : ''}`,
     toastRestartFailed: 'Failed to restart plugin gateway',
+    toastAutoSynced: (title, count) =>
+      `Auto-connected ${title} (${count} model${count === 1 ? '' : 's'})`,
     toastSynced: (p, m) => `Synced ${m} model${m === 1 ? '' : 's'} across ${p} provider${p === 1 ? '' : 's'}`,
     toastSyncFailed: 'Failed to sync models to Kitsune',
     toastDisconnected: (p, m) => `Disconnected (removed ${p} provider${p === 1 ? '' : 's'}, ${m} model${m === 1 ? '' : 's'})`,
@@ -857,12 +1260,14 @@ const COPY: Record<ExtrasLocale, PluginPanelCopy> = {
   },
   ja: {
     cardOpenPanel: 'パネルを開く',
+    cardStartAndConnect: '起動して接続',
     cardSynced: (n) => `${n} モデル連携済`,
     cardDrifted: 'ポート変更',
     cardConnect: 'モデル連携',
     drawerTitle: '管理パネル・モデル連携',
     drawerEnablePrompt: '先にプラグインを有効化してください',
     drawerEnableBtn: '有効化',
+    drawerActivatingBtn: '有効化中…',
     drawerDaemonRunning: (port, accounts, models) =>
       `ゲートウェイ稼働中${port ? ` :${port}` : ''} · ${accounts} アカウント · ${models} モデル`,
     drawerDaemonStarting: 'ゲートウェイ起動中…',
@@ -872,6 +1277,7 @@ const COPY: Record<ExtrasLocale, PluginPanelCopy> = {
     drawerSyncDrifted: 'ポート変更あり・更新が必要',
     drawerSyncDisconnected: 'モデル未連携',
     drawerOpenPanelBtn: '管理パネルを開く',
+    drawerStartAndConnectBtn: '起動して接続',
     drawerConnectBtn: 'モデルへ接続',
     drawerManageModelsBtn: 'モデル連携を管理',
     drawerUpdateModelsBtn: 'モデル連携を更新',
@@ -879,11 +1285,12 @@ const COPY: Record<ExtrasLocale, PluginPanelCopy> = {
     modelsSecDesc: '有効なプラグインのアカウントプールをワンクリックで Kitsune モデルへ同期します。',
     modelsSecRefreshAria: 'プラグインアカウントプールを更新',
     modelsSecOpenPanel: 'パネルを開く',
+    modelsSecStartAndConnect: '起動して接続',
     modelsSecSyncModels: 'モデル同期',
     modelsSecUpdateSync: '同期を更新',
-    modelsSecStatusRunningSynced: (a, m) => `稼働中 · ${a} アカウント · ${m} モデル同期済`,
+    modelsSecStatusRunningSynced: (m) => `接続済み · ${m} モデル`,
     modelsSecStatusRunningIdle: (a) => `稼働中 · ${a} アカウント · 未接続`,
-    modelsSecStatusDrifted: 'ポート変更・同期更新が必要',
+    modelsSecStatusDrifted: '要更新 · ポート変更',
     modelsSecStatusStarting: '起動中…',
     modelsSecStatusStopped: '停止中',
     modelsSecStatusError: 'エラー',
@@ -892,12 +1299,15 @@ const COPY: Record<ExtrasLocale, PluginPanelCopy> = {
     statusStopped: '停止中',
     statusError: 'エラー',
     countsBadge: (a, m) => `${a} アカウント · ${m} モデル`,
-    tabPanel: 'アカウント・ゲートウェイ',
-    tabModels: 'Kitsune モデルへ接続',
-    tabSyncedBadge: (n) => `同期済 ${n}`,
+    countsAllExpired: (e, m) => `期限切れ ${e} 件 · ${m} モデル`,
+    countsMixed: (a, e, m) => `有効 ${a} / 期限切れ ${e} · ${m} モデル`,
+    tabPanel: 'アカウント',
+    tabModels: 'モデル同期',
+    tabSyncedBadge: (n) => `接続済 ${n}`,
     tabDriftedBadge: '要更新',
     tabNotConnectedBadge: '未接続',
     actRefresh: '更新',
+    actRefreshHint: '更新（Shift+クリックで再読み込み）',
     actRestart: '再起動',
     actRestarting: '再起動中…',
     actOpenExternal: 'ブラウザで開く',
@@ -905,67 +1315,105 @@ const COPY: Record<ExtrasLocale, PluginPanelCopy> = {
     iframeLoading: 'プラグインゲートウェイを起動しパネルを読み込み中…',
     iframeStartingHint: '初回起動時はアカウント検出に数秒かかる場合があります',
     iframeRetry: '再試行',
-    stripNotConnected: (m) =>
-      m > 0
-        ? `アカウントプールのモデルはまだ Kitsune に未接続です（${m} 件利用可能）`
-        : 'アカウントプールのモデルはまだ Kitsune に未接続です',
-    stripNotConnectedCta: 'ワンクリック接続へ →',
+    iframeTimeoutTitle: 'パネルの読み込みに時間がかかっています',
+    iframeTimeoutHint: 'ゲートウェイが初期化中の可能性があります。再試行するかブラウザで開いてください。',
+    iframeLoadErrTitle: 'プラグインパネルを読み込めませんでした',
+    stripHintExpiredAuto: (n) =>
+      `期限切れアカウントが ${n} 件あります。下で再ログインすると自動で Kitsune モデルに接続されます`,
+    stripHintExpiredManual: (n) =>
+      `期限切れアカウントが ${n} 件あります。下で再ログインするとモデルを接続できます`,
+    stripHintEmptyAuto: '下でアカウントを追加または検出すると、自動で Kitsune モデルに接続されます',
+    stripHintEmptyManual: '先に下でアカウントを追加または検出してください',
+    stripNotConnected: (m) => `利用可能な ${m} 件のモデルがまだ Kitsune に未接続です`,
+    stripConnectNow: (n) => `おすすめ ${n} 件を今すぐ接続`,
+    stripConnectCustom: 'カスタマイズ',
+    stripCapFull: 'モデル枠が上限に達しています。不要なモデルを削除してください',
     stripDrifted: (port) =>
       `ゲートウェイポートが${port ? ` :${port} に` : ''}変更されました。同期の更新が必要です`,
-    stripDriftedCta: '接続を更新 →',
-    bannerConnected: (p, m) => `接続済み（${p} プロバイダー · ${m} モデル）`,
-    bannerDrifted: 'ポート変更あり（下の「同期を更新」で自動修復）',
-    bannerDisconnected: 'Kitsune モデル未接続',
+    stripUpdateNow: '今すぐ更新',
+    stripDismissAria: '通知を閉じる',
+    heroTitleConnected: '接続済み',
+    heroTitleDrifted: '要更新',
+    heroTitleDisconnected: '未接続',
+    heroSubConnected: (p, m, autoSync) =>
+      `${p} プロバイダー · ${m} モデル${autoSync ? ' · アカウント変更時に自動同期' : ''}`,
+    heroSubDrifted: 'ポートが変更されました。下の「同期を更新」で修正できます',
+    heroSubDisconnected: '下のモデルを選択して Kitsune モデルへ接続',
     gatewayUrlLabel: 'ゲートウェイ',
     apiKeyLabel: 'キー',
-    capacityLabel: (sel, rem, max) => `選択 ${sel} / 残り枠 ${rem}（Kitsune 上限 ${max}）`,
+    copyUrlAria: 'ゲートウェイ URL をコピー',
+    copiedUrlAria: 'コピーしました',
+    quotaGaugeLabel: (used, limit) => `使用中 ${used} / ${limit} 枠`,
+    quotaGaugeTooltip: (used, otherUsed, max) =>
+      otherUsed > 0
+        ? `ここで ${used} 件選択中、他プロバイダー ${otherUsed} 件（上限 ${max} 件）`
+        : `${used} 件選択中（Kitsune 上限 ${max} 件）`,
     capacityExceeded: (over, rem) =>
       `残り枠を ${over} 件超過しています（最大 ${rem} 件）。モデルを減らしてください`,
+    advExpand: '詳細設定',
+    advCollapse: '閉じる',
+    advAgentsAllInstalled: (n) => `導入済みすべて (${n})`,
+    advAgentsSelected: (n) => `${n} 件のエージェントを選択`,
     modeLabel: 'プロバイダー構成',
     modeUnified: '統合プロバイダー（推奨）',
-    modeUnifiedHint: '1 つのプロバイダーにソース接頭辞付きモデル ID（workbuddy-cn/...）を登録',
+    modeUnifiedShort: '統合プロバイダー',
+    modeUnifiedHint: '1 つのプロバイダーにソース接頭辞付きモデル ID（source/...）を登録',
     modePerSource: 'ソース別プロバイダー',
+    modePerSourceShort: 'ソース別',
     modePerSourceHint: 'ソースごとに独立したプロバイダーを作成しネイティブ ID を維持',
     protocolLabel: 'プロトコル',
     protocolOpenai: 'OpenAI 互換（推奨）',
+    protocolOpenaiShort: 'OpenAI 互換',
     protocolAnthropic: 'Anthropic 互換',
+    protocolAnthropicShort: 'Anthropic 互換',
     providerNameLabel: 'プロバイダー表示名',
-    providerNamePlaceholder: 'WTQ Pool',
-    providerNamePerSourceHint: 'ソース別モードでは接頭辞として使用（例: WTQ Pool · WorkBuddy CN）',
+    providerNamePlaceholder: 'プロバイダー表示名',
+    providerNamePerSourceHint: (p) => `ソース別モードでは接頭辞として使用（例: ${p} · Source）`,
     agentsLabel: '対象エージェント',
     agentsAll: 'すべてのエージェント',
     agentsNotInstalled: '未導入',
+    agentsShowUninstalled: (n) => `+ 未導入 ${n} 件を表示`,
+    agentsHideUninstalled: '未導入を隠す',
     sourcesLabel: 'アカウントソース',
-    sourceMeta: (a, m) => `${a}件 · ${m}モデル`,
-    searchPlaceholder: 'モデル名・ID を検索（例: claude / gpt / deepseek）…',
+    sourcesAll: 'すべて',
+    sourceFilterTooltip: (active, total, models) =>
+      active !== total
+        ? `有効 ${active} / ${total} 件 · ${models} モデル`
+        : `有効なアカウント ${active} 件 · ${models} モデル`,
+    searchPlaceholder: 'モデル名・ID を検索…',
     searchClearAria: '検索をクリア',
-    btnSelectAllVisible: '表示中を全選択',
+    btnSelectAllVisible: '全選択',
+    btnSelectAllVisibleHint: '表示中のモデルをすべて選択',
     btnClearAll: 'クリア',
-    btnRecommended: 'おすすめ（最大 12 件）',
-    groupSelectAll: 'すべて選択',
-    groupClear: '解除',
-    groupAccounts: (n) => `有効 ${n} 件`,
+    btnRecommended: 'おすすめ',
+    btnRecommendedHint: 'おすすめモデルを最大 12 件選択',
     badgeVision: '画像',
     badgeThinking: '思考',
     badgeMaxTokens: (txt) => `出力 ${txt}`,
     emptyCatalogTitle: '利用可能なアカウントまたはモデルが見つかりません',
-    emptyCatalogDesc: '先にアカウントパネルでデスクトップ検出・ログイン・Qoder PAT 登録を行うと自動で反映されます。',
-    emptyCatalogCta: 'アカウントパネルへ戻る →',
+    emptyCatalogDesc:
+      '先に「アカウント」タブで検出・ログイン・認証情報の追加を行ってください。このタブに戻ると自動で更新されます。',
+    emptyCatalogCta: 'アカウントパネルへ',
+    emptySourceExpired: (label, expired) =>
+      `${label}：期限切れ ${expired} 件 — 「アカウント」タブに戻って再ログインしてください`,
+    emptySourceInactive: (label, total) => `${label}：${total} 件（利用可能なモデルなし）`,
     emptySearch: '条件に一致するモデルがありません',
     testSuccess: (ms) => `疎通テスト成功 · ${ms}ms`,
     testFailed: (ms) => `疎通テスト失敗 · ${ms}ms`,
-    lastSyncedAt: (t) => `前回同期 ${t}`,
+    lastSyncedAt: (t) => `同期済み · ${t}`,
+    unsavedChangesPill: (n) => `未保存の変更（${n} 件選択）`,
     btnDisconnect: '接続解除',
     confirmDisconnectPrompt: '同期済みプロバイダーとモデルを削除しますか？',
     btnConfirmDisconnect: '解除する',
     btnCancel: 'キャンセル',
-    btnTest: 'チャット疎通テスト',
+    btnTest: '疎通テスト',
     btnTesting: 'テスト中…',
-    btnSync: 'Kitsune モデルへ一括同期',
+    btnSync: '接続',
     btnUpdateSync: '同期を更新',
     btnSyncing: '同期中…',
     toastRestarted: (title, port) => `「${title}」ゲートウェイを再起動しました${port ? ` (:${port})` : ''}`,
     toastRestartFailed: 'ゲートウェイの再起動に失敗しました',
+    toastAutoSynced: (title, count) => `${title} を自動接続しました（${count} モデル）`,
     toastSynced: (p, m) => `${p} プロバイダー・${m} モデルを同期しました`,
     toastSyncFailed: 'モデルの同期に失敗しました',
     toastDisconnected: (p, m) => `接続解除完了（${p} プロバイダー・${m} モデルを削除）`,
@@ -1159,6 +1607,45 @@ function BoltIcon({ size = 12 }: { size?: number }): React.ReactElement {
   );
 }
 
+function ChevronDownIcon({ size = 12, rotated = false }: { size?: number; rotated?: boolean }): React.ReactElement {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={`kx-ico kx-pp-adv-chev ${rotated ? 'is-open' : ''}`}
+    >
+      <path d="M4 6l4 4 4-4" />
+    </svg>
+  );
+}
+
+function CopyIcon({ size = 11 }: { size?: number }): React.ReactElement {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.65"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className="kx-ico"
+    >
+      <rect x="5.5" y="5.5" width="8" height="8" rx="1.6" />
+      <path d="M3.8 10.5H3.5a1.5 1.5 0 0 1-1.5-1.5V3.5A1.5 1.5 0 0 1 3.5 2H9a1.5 1.5 0 0 1 1.5 1.5v.3" />
+    </svg>
+  );
+}
+
 // ---------------------------------------------------------------------------
 // 6. Core Portaled Modal (`PluginPackPanelModal`)
 // ---------------------------------------------------------------------------
@@ -1172,6 +1659,64 @@ interface PluginPackPanelModalProps {
   client?: KitsuneWsClientLike | null;
   toast?: PluginPanelToastFn | null;
   onClose: () => void;
+}
+
+interface LivePanelCounts {
+  totalAccounts: number;
+  activeAccounts: number;
+  expiredAccounts: number;
+  coolingAccounts?: number;
+  totalModels: number;
+}
+
+const WARMING_BACKOFF_MS = [1500, 2500, 4000, 6000, 8000] as const;
+const IFRAME_LOAD_TIMEOUT_MS = 12_000;
+const DATA_CHANGED_DEBOUNCE_MS = 400;
+const NOISY_PANEL_CHANNELS = new Set<string>([
+  'xd.growthCatTravel',
+  'xd.growthLottery',
+  'xd.growthClaimGifts',
+  'xd.growthRun',
+  'xd.keepAlive',
+  'xd.preferAccount',
+  'xd.preferSourceAccount',
+  'xd.distribution',
+  'xd.sourceDistribution',
+  'xd.setCreditReserve',
+]);
+
+function formatCountsDigest(c: LivePanelCounts): string {
+  return `${c.totalAccounts}:${c.activeAccounts}:${c.expiredAccounts}:${c.coolingAccounts ?? 0}:${c.totalModels}`;
+}
+
+function digestFromServer(
+  summary: PluginPanelSummary | null,
+  catalog: PluginPanelModelCatalog | null,
+): string | null {
+  if (!summary && !catalog) return null;
+  const totalAccounts =
+    summary?.totalAccounts ??
+    catalog?.accountSummary?.total ??
+    (catalog?.sources ?? []).reduce((acc, s) => acc + s.accountCount, 0);
+  const activeAccounts =
+    (typeof summary?.activeAccounts === 'number' ? summary.activeAccounts : null) ??
+    (typeof catalog?.accountSummary?.active === 'number' ? catalog.accountSummary.active : null) ??
+    (catalog?.sources ?? []).reduce((acc, s) => acc + (s.activeAccountCount ?? s.accountCount), 0);
+  const expiredAccounts =
+    (typeof summary?.expiredAccounts === 'number' ? summary.expiredAccounts : null) ??
+    (typeof catalog?.accountSummary?.expired === 'number' ? catalog.accountSummary.expired : 0);
+  const coolingAccounts =
+    (typeof summary?.coolingAccounts === 'number' ? summary.coolingAccounts : null) ??
+    (typeof catalog?.accountSummary?.cooling === 'number' ? catalog.accountSummary.cooling : 0);
+  const totalModels =
+    summary?.totalModels ?? (catalog?.sources ?? []).reduce((acc, s) => acc + s.models.length, 0);
+  return formatCountsDigest({
+    totalAccounts,
+    activeAccounts,
+    expiredAccounts,
+    coolingAccounts,
+    totalModels,
+  });
 }
 
 function PluginPackPanelModal({
@@ -1197,11 +1742,23 @@ function PluginPackPanelModal({
   const [panelPath, setPanelPath] = useState<string | null>(null);
   const [kitsuneBaseUrl, setKitsuneBaseUrl] = useState<string | null>(null);
   const [directPanelUrl, setDirectPanelUrl] = useState<string | null>(null);
-  const [iframeInitAppearance, setIframeInitAppearance] = useState<{ base: 'dark' | 'light'; lang: ExtrasLocale }>({
-    base: theme,
+  const [iframeInitAppearance, setIframeInitAppearance] = useState<{
+    base: 'dark' | 'light';
+    themeName: string;
+    lang: ExtrasLocale;
+  }>({
+    base: theme.base,
+    themeName: theme.themeName,
     lang: loc,
   });
   const [iframeReloadKey, setIframeReloadKey] = useState(0);
+  const [iframeLoading, setIframeLoading] = useState(false);
+  const [iframeTimedOut, setIframeTimedOut] = useState(false);
+  const [iframeLoadError, setIframeLoadError] = useState(false);
+  const [liveCounts, setLiveCounts] = useState<LivePanelCounts | null>(null);
+  const [stripDismissed, setStripDismissed] = useState(false);
+  const [quickSyncing, setQuickSyncing] = useState(false);
+  const [copiedUrl, setCopiedUrl] = useState(false);
 
   const [summary, setSummary] = useState<PluginPanelSummary | null>(null);
   const [catalog, setCatalog] = useState<PluginPanelModelCatalog | null>(null);
@@ -1217,11 +1774,13 @@ function PluginPackPanelModal({
   // Tab 2 editable form state
   const [mode, setMode] = useState<PluginModelSyncMode>('unified');
   const [protocol, setProtocol] = useState<PluginModelSyncProtocol>('openai-compatible');
-  const [providerName, setProviderName] = useState<string>('WTQ Pool');
-  const [selectedSources, setSelectedSources] = useState<string[]>([]);
+  const [providerName, setProviderName] = useState<string>('');
+  const [activeSourceFilter, setActiveSourceFilter] = useState<string>('all');
   const [selectedModelKeys, setSelectedModelKeys] = useState<string[]>([]);
   const [selectedAgents, setSelectedAgents] = useState<string[]>([]);
   const [modelSearch, setModelSearch] = useState<string>('');
+  const [advancedOpen, setAdvancedOpen] = useState<boolean>(false);
+  const [showUninstalledAgents, setShowUninstalledAgents] = useState<boolean>(false);
 
   const [syncing, setSyncing] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
@@ -1230,15 +1789,89 @@ function PluginPackPanelModal({
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<PluginPanelTestResponse | null>(null);
 
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const prevFocusRef = useRef<HTMLElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const testResultRef = useRef<HTMLDivElement | null>(null);
+  const syncErrorRef = useRef<HTMLDivElement | null>(null);
+  const iframeReadyRef = useRef(false);
+  const iframeTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dataChangedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastCountsDigestRef = useRef<string | null>(null);
+  const lastAutoSyncToastKeyRef = useRef<string | null>(null);
   const userDirtyRef = useRef(false);
   const reqSeqRef = useRef(0);
+  const modelsReqSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+  const openRef = useRef(open);
+  const pluginIdRef = useRef(pluginId);
+  const wasOpenRef = useRef(false);
+  const openedPluginIdRef = useRef<string | null>(null);
+  const loadedPluginIdRef = useRef<string | null>(null);
+  const prevDisplayModelsRef = useRef(0);
   const themeRef = useRef(theme);
   const locRef = useRef(loc);
   const copyRef = useRef(t);
+  const toastRef = useRef(toast);
+  const clientRef = useRef(client);
+  const onCloseRef = useRef(onClose);
+  const agentsRef = useRef(agents);
+  const catalogRef = useRef(catalog);
+  openRef.current = open;
+  pluginIdRef.current = pluginId;
   themeRef.current = theme;
   locRef.current = loc;
   copyRef.current = t;
+  toastRef.current = toast;
+  clientRef.current = client;
+  onCloseRef.current = onClose;
+  agentsRef.current = agents;
+  catalogRef.current = catalog;
+
+  const clearIframeTimeout = useCallback(() => {
+    if (iframeTimeoutRef.current !== null) {
+      clearTimeout(iframeTimeoutRef.current);
+      iframeTimeoutRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      clearIframeTimeout();
+      if (dataChangedTimerRef.current !== null) {
+        clearTimeout(dataChangedTimerRef.current);
+        dataChangedTimerRef.current = null;
+      }
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, [clearIframeTimeout]);
+
+  // Move focus into modal on open and restore when closed
+  useEffect(() => {
+    if (!open || typeof document === 'undefined') return;
+    prevFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const raf = requestAnimationFrame(() => {
+      dialogRef.current?.focus({ preventScroll: true });
+    });
+    return () => {
+      cancelAnimationFrame(raf);
+      const prev = prevFocusRef.current;
+      prevFocusRef.current = null;
+      if (prev && prev.isConnected) {
+        try {
+          prev.focus({ preventScroll: true });
+        } catch {
+          // ignore focus error
+        }
+      }
+    };
+  }, [open]);
 
   // Escape handler in window capture phase so it closes ONLY this modal (not drawer / SettingsModal beneath)
   useEffect(() => {
@@ -1248,14 +1881,54 @@ function PluginPackPanelModal({
         ev.preventDefault();
         ev.stopPropagation();
         ev.stopImmediatePropagation();
-        onClose();
+        onCloseRef.current();
       }
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => {
       window.removeEventListener('keydown', onKeyDown, true);
     };
-  }, [open, onClose]);
+  }, [open]);
+
+  // Scroll Tab 2 feedback banners into view so they are never hidden below the fold
+  useEffect(() => {
+    if (testResult) {
+      testResultRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }, [testResult]);
+
+  useEffect(() => {
+    if (syncError) {
+      syncErrorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }, [syncError]);
+
+  const getInstalledAgentIds = useCallback((list?: PluginPanelAgentOption[]): string[] => {
+    const src = list ?? agentsRef.current;
+    return src.filter((a) => a.installed).map((a) => a.id);
+  }, []);
+
+  const handleAutoSyncedResult = useCallback(
+    (
+      nextSummary: PluginPanelSummary,
+      nextSync: PluginPanelSyncState,
+      nextAgents: PluginPanelAgentOption[],
+    ) => {
+      if (!nextSync.connected) return;
+      const key = `${nextSummary.pluginId}:${nextSync.lastSyncedAt ?? nextSync.selectedModelKeys.length}`;
+      if (lastAutoSyncToastKeyRef.current === key) return;
+      lastAutoSyncToastKeyRef.current = key;
+      const title = nextSummary.title || nextSummary.pluginId;
+      toastRef.current?.(copyRef.current.toastAutoSynced(title, nextSync.selectedModelKeys.length), true);
+      const targetAgents =
+        Array.isArray(nextSync.agents) && nextSync.agents.length > 0
+          ? nextSync.agents
+          : getInstalledAgentIds(nextAgents);
+      notifyModelLayerRefresh(clientRef.current, targetAgents);
+      dispatchPluginAccountsDirty(nextSummary.pluginId);
+    },
+    [getInstalledAgentIds],
+  );
 
   const hydrateSyncForm = useCallback(
     (
@@ -1281,10 +1954,17 @@ function PluginPackPanelModal({
         return;
       }
 
-      setMode(nextSync.mode || 'unified');
-      setProtocol(nextSync.protocol || 'openai-compatible');
+      const allowPerSource = nextSummary.modelSync?.supportsPerSource !== false;
+      const allowAnthropic = nextSummary.modelSync?.supportsAnthropic !== false;
+      setMode(allowPerSource && nextSync.mode === 'per-source' ? 'per-source' : 'unified');
+      setProtocol(allowAnthropic && nextSync.protocol === 'anthropic' ? 'anthropic' : 'openai-compatible');
       setProviderName(
-        (nextSync.providerName || nextSummary.modelSync?.providerName || nextSummary.title || 'WTQ Pool').trim(),
+        (
+          nextSync.providerName ||
+          nextSummary.modelSync?.providerName ||
+          nextSummary.title ||
+          nextSummary.pluginId
+        ).trim(),
       );
       setSelectedAgents(Array.isArray(nextSync.agents) ? [...nextSync.agents] : []);
 
@@ -1293,23 +1973,17 @@ function PluginPackPanelModal({
           validKeys.size > 0
             ? nextSync.selectedModelKeys.filter((k) => validKeys.has(k))
             : [...nextSync.selectedModelKeys];
-        const keptSources =
-          nextSync.selectedSources.length > 0
-            ? [...nextSync.selectedSources]
-            : [...new Set(keptKeys.map((k) => k.split('/')[0]).filter(Boolean))];
-        setSelectedSources(keptSources);
         setSelectedModelKeys(keptKeys);
       } else {
-        const populatedSourceIds = sources.filter((s) => s.models.length > 0).map((s) => s.id);
-        const defaultSources =
-          populatedSourceIds.length > 0 ? populatedSourceIds : sources.map((s) => s.id);
-        setSelectedSources(defaultSources);
         const recommended = pickRecommendedModelKeys(
           sources,
-          defaultSources,
+          [],
           Math.min(12, Math.max(0, nextCap.remainingForPlugin)),
         );
         setSelectedModelKeys(recommended);
+      }
+      if (forceReset) {
+        setActiveSourceFilter('all');
       }
       userDirtyRef.current = false;
     },
@@ -1317,163 +1991,439 @@ function PluginPackPanelModal({
   );
 
   const performOpen = useCallback(
-    async (targetPluginId: string, resetIframe = true) => {
+    async (targetPluginId: string, resetIframe = true): Promise<boolean> => {
       const seq = ++reqSeqRef.current;
+      // Supersede any in-flight /models refresh so it cannot overwrite a fresh open
+      modelsReqSeqRef.current += 1;
+      const isDifferentPlugin =
+        loadedPluginIdRef.current !== null && loadedPluginIdRef.current !== targetPluginId;
+
       setOpening(true);
       setOpenError(null);
       setSyncError(null);
       setTestResult(null);
       setConfirmDisconnect(false);
+      if (isDifferentPlugin) {
+        setPanelPath(null);
+        setDirectPanelUrl(null);
+        setSummary(null);
+        setCatalog(null);
+        setSyncState(null);
+        setLiveCounts(null);
+        lastCountsDigestRef.current = null;
+        iframeReadyRef.current = false;
+      }
       if (resetIframe) {
-        setIframeInitAppearance({ base: themeRef.current, lang: locRef.current });
+        iframeReadyRef.current = false;
+        setIframeInitAppearance({
+          base: themeRef.current.base,
+          themeName: themeRef.current.themeName,
+          lang: locRef.current,
+        });
       }
       try {
         const res = await openPluginPanel(targetPluginId, true);
-        if (reqSeqRef.current !== seq) return;
+        if (!mountedRef.current || reqSeqRef.current !== seq) return false;
+        loadedPluginIdRef.current = targetPluginId;
+        const nextAgents = Array.isArray(res.agents) ? res.agents : [];
+        const nextCatalog = res.catalog ?? null;
         setPanelPath(res.panelPath);
         setKitsuneBaseUrl(res.kitsuneBaseUrl);
         setDirectPanelUrl(res.directPanelUrl ?? res.summary.directPanelUrl ?? null);
         setSummary(res.summary);
-        setCatalog(res.catalog ?? null);
+        setCatalog(nextCatalog);
         setSyncState(res.syncState);
         setCapacity(res.capacity);
-        setAgents(Array.isArray(res.agents) ? res.agents : []);
+        setAgents(nextAgents);
+        setLiveCounts(null);
+        lastCountsDigestRef.current = digestFromServer(res.summary, nextCatalog);
         pluginPanelStore.upsertSummary(res.summary);
-        hydrateSyncForm(res.summary, res.catalog ?? null, res.syncState, res.capacity, true);
+        hydrateSyncForm(res.summary, nextCatalog, res.syncState, res.capacity, true);
+        if (Boolean(res.autoSynced || res.summary.modelSync?.autoSynced) && res.syncState.connected) {
+          handleAutoSyncedResult(res.summary, res.syncState, nextAgents);
+        }
         if (resetIframe) {
           setIframeReloadKey((k) => k + 1);
         }
+        return true;
       } catch (err) {
-        if (reqSeqRef.current !== seq) return;
+        if (!mountedRef.current || reqSeqRef.current !== seq) return false;
         setOpenError(err instanceof Error ? err.message : copyRef.current.errOpenPanel);
+        return false;
       } finally {
-        if (reqSeqRef.current === seq) {
+        if (mountedRef.current && reqSeqRef.current === seq) {
           setOpening(false);
         }
       }
     },
-    [hydrateSyncForm],
+    [hydrateSyncForm, handleAutoSyncedResult],
   );
 
   const refreshModelsData = useCallback(
     async (showSpinner = true, forceHydrate = false) => {
-      if (!pluginId) return;
+      const targetId = pluginIdRef.current;
+      if (!targetId || !openRef.current) return;
+      const seq = ++modelsReqSeqRef.current;
       if (showSpinner) setRefreshing(true);
       try {
-        const res = await getPluginPanelModels(pluginId);
+        const res = await getPluginPanelModels(targetId);
+        if (
+          !mountedRef.current ||
+          !openRef.current ||
+          pluginIdRef.current !== targetId ||
+          modelsReqSeqRef.current !== seq
+        ) {
+          return;
+        }
+        const nextAgents = Array.isArray(res.agents) ? res.agents : [];
+        const nextCatalog = res.catalog ?? null;
         setSummary(res.summary);
-        setCatalog(res.catalog ?? null);
+        setCatalog(nextCatalog);
         setSyncState(res.syncState);
         setCapacity(res.capacity);
-        setAgents(Array.isArray(res.agents) ? res.agents : []);
-        setDirectPanelUrl(res.summary.directPanelUrl ?? res.catalog?.panelUrl ?? null);
+        setAgents(nextAgents);
+        setDirectPanelUrl(res.summary.directPanelUrl ?? nextCatalog?.panelUrl ?? null);
+        setLiveCounts(null);
+        lastCountsDigestRef.current = digestFromServer(res.summary, nextCatalog);
         pluginPanelStore.upsertSummary(res.summary);
-        hydrateSyncForm(res.summary, res.catalog ?? null, res.syncState, res.capacity, forceHydrate);
+        hydrateSyncForm(res.summary, nextCatalog, res.syncState, res.capacity, forceHydrate);
+        if (Boolean(res.autoSynced || res.summary.modelSync?.autoSynced) && res.syncState.connected) {
+          handleAutoSyncedResult(res.summary, res.syncState, nextAgents);
+        }
+        dispatchPluginAccountsDirty(targetId);
       } catch (err) {
-        if (showSpinner) {
-          toast?.(err instanceof Error ? err.message : t.errLoadModels, false);
+        if (
+          showSpinner &&
+          mountedRef.current &&
+          openRef.current &&
+          pluginIdRef.current === targetId &&
+          modelsReqSeqRef.current === seq
+        ) {
+          toastRef.current?.(err instanceof Error ? err.message : copyRef.current.errLoadModels, false);
         }
       } finally {
-        if (showSpinner) setRefreshing(false);
+        if (showSpinner && mountedRef.current && modelsReqSeqRef.current === seq) {
+          setRefreshing(false);
+        }
       }
     },
-    [pluginId, hydrateSyncForm, toast, t.errLoadModels],
+    [hydrateSyncForm, handleAutoSyncedResult],
   );
 
-  // Open/reset whenever modal opens or target plugin/tab changes
+  const refreshModelsDataRef = useRef(refreshModelsData);
+  refreshModelsDataRef.current = refreshModelsData;
+
+  // Open/reset only when modal opens freshly or switches pluginId (never reload iframe on tab-only openSeq!)
   useEffect(() => {
-    if (!open || !pluginId) return;
+    if (!open || !pluginId) {
+      wasOpenRef.current = false;
+      openedPluginIdRef.current = null;
+      return;
+    }
+    const isSameAlreadyOpen = wasOpenRef.current && openedPluginIdRef.current === pluginId;
+    wasOpenRef.current = true;
     setActiveTab(initialTab);
+    if (isSameAlreadyOpen) {
+      if (initialTab === 'models') {
+        void refreshModelsDataRef.current(false, false);
+      }
+      return;
+    }
+    openedPluginIdRef.current = pluginId;
+    loadedPluginIdRef.current = null;
     setModelSearch('');
+    setActiveSourceFilter('all');
+    setAdvancedOpen(false);
+    setShowUninstalledAgents(false);
+    setStripDismissed(false);
+    setQuickSyncing(false);
+    setPanelPath(null);
+    setDirectPanelUrl(null);
+    setSummary(null);
+    setCatalog(null);
+    setSyncState(null);
+    setLiveCounts(null);
+    setOpenError(null);
+    lastCountsDigestRef.current = null;
+    lastAutoSyncToastKeyRef.current = null;
+    prevDisplayModelsRef.current = 0;
+    iframeReadyRef.current = false;
     userDirtyRef.current = false;
     void performOpen(pluginId, true);
   }, [open, pluginId, openSeq, initialTab, performOpen]);
 
-  // If daemon just booted and catalog isn't ready yet, gently poll up to 3 times until ready
+  // If daemon just booted and catalog isn't ready yet, poll with bounded backoff (primitive deps only)
+  const isWarming =
+    open &&
+    Boolean(pluginId) &&
+    !opening &&
+    !openError &&
+    (!catalog || !catalog.ready || summary?.daemonStatus === 'starting');
+
   useEffect(() => {
-    if (!open || !pluginId || opening || openError) return;
-    const isWarming = !catalog || !catalog.ready || summary?.daemonStatus === 'starting';
-    if (!isWarming) return;
-
+    if (!isWarming || !pluginId) return;
     let cancelled = false;
-    let attempts = 0;
-    const timer = setInterval(() => {
-      attempts += 1;
-      if (cancelled || attempts > 3) {
-        clearInterval(timer);
-        return;
-      }
-      void refreshModelsData(false, !userDirtyRef.current);
-    }, 1800);
+    let attempt = 0;
+    let timer: ReturnType<typeof setTimeout> | null = null;
 
+    const scheduleNext = () => {
+      if (cancelled || attempt >= WARMING_BACKOFF_MS.length) return;
+      const delay = WARMING_BACKOFF_MS[attempt++];
+      timer = setTimeout(() => {
+        if (cancelled) return;
+        void refreshModelsDataRef.current(false, false).finally(() => {
+          if (!cancelled) scheduleNext();
+        });
+      }, delay);
+    };
+
+    scheduleNext();
     return () => {
       cancelled = true;
-      clearInterval(timer);
+      if (timer !== null) clearTimeout(timer);
     };
-  }, [open, pluginId, opening, openError, catalog, summary?.daemonStatus, refreshModelsData]);
+  }, [isWarming, pluginId]);
 
-  // Sync appearance (theme + locale) into embedded iframe without reloading it
-  const pushAppearanceToIframe = useCallback(() => {
-    const win = iframeRef.current?.contentWindow;
-    if (!win) return;
-    const targetOrigin = resolveOrigin(kitsuneBaseUrl);
-    try {
-      win.postMessage({ type: 'kitsune:appearance', base: theme, lang: loc }, targetOrigin);
-    } catch {
-      // ignore cross-origin transient state
+  const iframeSrc = useMemo(() => {
+    if (!kitsuneBaseUrl || !panelPath) return null;
+    const qIdx = panelPath.indexOf('?');
+    const pathOnly = qIdx >= 0 ? panelPath.slice(0, qIdx) : panelPath;
+    const qs = new URLSearchParams(qIdx >= 0 ? panelPath.slice(qIdx + 1) : '');
+    qs.set('embed', 'kitsune');
+    qs.set('base', iframeInitAppearance.base);
+    if (iframeInitAppearance.themeName) {
+      qs.set('theme', iframeInitAppearance.themeName);
     }
-  }, [kitsuneBaseUrl, theme, loc]);
+    qs.set('lang', iframeInitAppearance.lang);
+    return `${kitsuneBaseUrl}${pathOnly}?${qs.toString()}`;
+  }, [kitsuneBaseUrl, panelPath, iframeInitAppearance]);
+
+  // Track iframe loading skeleton & 12s timeout fallback
+  useEffect(() => {
+    clearIframeTimeout();
+    if (!open || !iframeSrc || openError) {
+      setIframeLoading(false);
+      setIframeTimedOut(false);
+      setIframeLoadError(false);
+      return;
+    }
+    iframeReadyRef.current = false;
+    setIframeLoading(true);
+    setIframeTimedOut(false);
+    setIframeLoadError(false);
+    iframeTimeoutRef.current = setTimeout(() => {
+      if (!mountedRef.current || iframeReadyRef.current) return;
+      setIframeTimedOut(true);
+    }, IFRAME_LOAD_TIMEOUT_MS);
+    return clearIframeTimeout;
+  }, [open, iframeSrc, iframeReloadKey, openError, clearIframeTimeout]);
+
+  const postToIframe = useCallback(
+    (msg: PluginPanelHostMessage): boolean => {
+      const win = iframeRef.current?.contentWindow;
+      if (!win || !kitsuneBaseUrl) return false;
+      const targetOrigin = resolveOrigin(kitsuneBaseUrl);
+      if (targetOrigin === '*') return false;
+      try {
+        win.postMessage(msg, targetOrigin);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    [kitsuneBaseUrl],
+  );
+
+  // Sync appearance (base + themeName + locale + CSS tokens) into embedded iframe without reloading it
+  const pushAppearanceToIframe = useCallback(() => {
+    const cur = themeRef.current;
+    postToIframe({
+      type: 'kitsune:appearance',
+      base: cur.base,
+      ...(cur.themeName ? { theme: cur.themeName } : {}),
+      lang: locRef.current,
+      tokens: cur.tokens,
+    });
+  }, [postToIframe]);
 
   useEffect(() => {
     if (!open || !panelPath) return;
     pushAppearanceToIframe();
-  }, [open, panelPath, theme, loc, pushAppearanceToIframe]);
+  }, [open, panelPath, theme.base, theme.themeName, theme.tokensKey, loc, pushAppearanceToIframe]);
 
-  // Listen for `kitsune:panel-data-changed` from embedded iframe and refresh Tab 2 catalog
+  const handleIframeLoad = useCallback(() => {
+    clearIframeTimeout();
+    setIframeLoading(false);
+    setIframeTimedOut(false);
+    setIframeLoadError(false);
+    pushAppearanceToIframe();
+  }, [clearIframeTimeout, pushAppearanceToIframe]);
+
+  const handleIframeError = useCallback(() => {
+    clearIframeTimeout();
+    setIframeLoading(false);
+    setIframeLoadError(true);
+  }, [clearIframeTimeout]);
+
+  // Listen for origin-validated `PluginPanelClientMessage` events from embedded iframe
   useEffect(() => {
-    if (!open || !pluginId) return;
+    if (!open || !pluginId || !kitsuneBaseUrl) return;
+    const expectedOrigin = resolveOrigin(kitsuneBaseUrl);
+    if (expectedOrigin === '*') return;
+
     const onMessage = (ev: MessageEvent) => {
       const iframeWin = iframeRef.current?.contentWindow;
       if (!iframeWin || ev.source !== iframeWin) return;
-      const data = ev.data;
-      if (!data || typeof data !== 'object') return;
-      const msgType = (data as { type?: unknown }).type;
-      if (msgType === 'kitsune:panel-data-changed') {
-        void refreshModelsData(false, false);
+      if (ev.origin !== expectedOrigin) return;
+      const raw = ev.data;
+      if (!raw || typeof raw !== 'object') return;
+      const msg = raw as PluginPanelClientMessage;
+
+      if (msg.type === 'kitsune:ready') {
+        iframeReadyRef.current = true;
+        clearIframeTimeout();
+        setIframeLoading(false);
+        setIframeTimedOut(false);
+        setIframeLoadError(false);
+        pushAppearanceToIframe();
+        return;
+      }
+
+      if (msg.type === 'kitsune:open-external') {
+        if (typeof msg.url === 'string' && canOpenExternal(msg.url)) {
+          openExternalUrl(msg.url);
+        }
+        return;
+      }
+
+      if (msg.type === 'kitsune:close') {
+        onCloseRef.current();
+        return;
+      }
+
+      if (msg.type === 'kitsune:panel-data-changed') {
+        dispatchPluginAccountsDirty(pluginId);
+        const channel = typeof msg.channel === 'string' ? msg.channel : '';
+        const isNoisy = channel !== '' && NOISY_PANEL_CHANNELS.has(channel);
+        const c = msg.counts;
+        let digestChanged = true;
+        if (
+          c &&
+          typeof c === 'object' &&
+          typeof c.totalAccounts === 'number' &&
+          typeof c.activeAccounts === 'number' &&
+          typeof c.expiredAccounts === 'number' &&
+          typeof c.totalModels === 'number'
+        ) {
+          const normalized: LivePanelCounts = {
+            totalAccounts: c.totalAccounts,
+            activeAccounts: c.activeAccounts,
+            expiredAccounts: c.expiredAccounts,
+            ...(typeof c.coolingAccounts === 'number' ? { coolingAccounts: c.coolingAccounts } : {}),
+            totalModels: c.totalModels,
+          };
+          const nextDigest = formatCountsDigest(normalized);
+          digestChanged = lastCountsDigestRef.current !== nextDigest;
+          lastCountsDigestRef.current = nextDigest;
+          setLiveCounts(normalized);
+        } else if (isNoisy) {
+          return;
+        }
+        if (!digestChanged && isNoisy) return;
+
+        if (dataChangedTimerRef.current !== null) {
+          clearTimeout(dataChangedTimerRef.current);
+        }
+        dataChangedTimerRef.current = setTimeout(() => {
+          dataChangedTimerRef.current = null;
+          void refreshModelsDataRef.current(false, false);
+        }, DATA_CHANGED_DEBOUNCE_MS);
       }
     };
+
     window.addEventListener('message', onMessage);
     return () => {
       window.removeEventListener('message', onMessage);
+      if (dataChangedTimerRef.current !== null) {
+        clearTimeout(dataChangedTimerRef.current);
+        dataChangedTimerRef.current = null;
+      }
     };
-  }, [open, pluginId, refreshModelsData]);
+  }, [open, pluginId, kitsuneBaseUrl, clearIframeTimeout, pushAppearanceToIframe]);
 
-  const handleHeaderRefresh = useCallback(async () => {
-    if (!pluginId) return;
-    if (activeTab === 'panel') {
-      setIframeInitAppearance({ base: themeRef.current, lang: locRef.current });
-      setIframeReloadKey((k) => k + 1);
-    }
-    await refreshModelsData(true, false);
-  }, [pluginId, activeTab, refreshModelsData]);
+  const handleSelectTab = useCallback(
+    (nextTab: PluginPanelModalTab) => {
+      setActiveTab(nextTab);
+      if (nextTab === 'models' && !opening) {
+        void refreshModelsDataRef.current(false, false);
+      }
+    },
+    [opening],
+  );
+
+  const handleHeaderRefresh = useCallback(
+    async (ev?: React.MouseEvent<HTMLButtonElement>) => {
+      if (!pluginId) return;
+      const forceHard = Boolean(ev?.shiftKey);
+      if (!panelPath || openError) {
+        await performOpen(pluginId, true);
+        return;
+      }
+      if (activeTab === 'panel') {
+        if (iframeReadyRef.current && !forceHard) {
+          postToIframe({ type: 'kitsune:refresh' });
+          await refreshModelsData(true, false);
+          return;
+        }
+        setIframeInitAppearance({
+          base: themeRef.current.base,
+          themeName: themeRef.current.themeName,
+          lang: locRef.current,
+        });
+        setIframeReloadKey((k) => k + 1);
+      } else if (forceHard) {
+        setIframeInitAppearance({
+          base: themeRef.current.base,
+          themeName: themeRef.current.themeName,
+          lang: locRef.current,
+        });
+        setIframeReloadKey((k) => k + 1);
+      }
+      await refreshModelsData(true, false);
+    },
+    [pluginId, panelPath, openError, activeTab, performOpen, postToIframe, refreshModelsData],
+  );
 
   const handleRestartDaemon = useCallback(async () => {
     if (!pluginId || restarting) return;
     setRestarting(true);
     try {
       const res = await controlPluginPanelDaemon(pluginId, 'restart');
-      if (res?.summary) {
+      if (mountedRef.current && res?.summary) {
         setSummary(res.summary);
         pluginPanelStore.upsertSummary(res.summary);
       }
-      await performOpen(pluginId, true);
-      toast?.(t.toastRestarted(res?.summary?.title || summary?.title || pluginId, res?.summary?.port ?? null), true);
+      const reopened = await performOpen(pluginId, true);
+      dispatchPluginAccountsDirty(pluginId);
+      if (reopened) {
+        toastRef.current?.(
+          copyRef.current.toastRestarted(
+            res?.summary?.title || summary?.title || pluginId,
+            res?.summary?.port ?? null,
+          ),
+          true,
+        );
+      } else {
+        toastRef.current?.(copyRef.current.toastRestartFailed, false);
+      }
     } catch (err) {
-      toast?.(err instanceof Error ? err.message : t.toastRestartFailed, false);
+      toastRef.current?.(err instanceof Error ? err.message : copyRef.current.toastRestartFailed, false);
     } finally {
-      setRestarting(false);
+      if (mountedRef.current) {
+        setRestarting(false);
+      }
     }
-  }, [pluginId, restarting, performOpen, toast, t, summary?.title]);
+  }, [pluginId, restarting, performOpen, summary?.title]);
 
   // Model catalog helpers
   const sources = useMemo(() => catalog?.sources ?? [], [catalog?.sources]);
@@ -1481,136 +2431,77 @@ function PluginPackPanelModal({
     () => sources.reduce((acc, s) => acc + s.models.length, 0),
     [sources],
   );
-  const selectedSourceSet = useMemo(() => new Set(selectedSources), [selectedSources]);
+  const effectiveSourceFilter = useMemo(
+    () =>
+      activeSourceFilter !== 'all' && sources.some((s) => s.id === activeSourceFilter)
+        ? activeSourceFilter
+        : 'all',
+    [activeSourceFilter, sources],
+  );
   const selectedModelSet = useMemo(() => new Set(selectedModelKeys), [selectedModelKeys]);
 
-  const filteredGroups = useMemo(() => {
+  const visibleModelEntries = useMemo(() => {
     const q = modelSearch.trim().toLowerCase();
-    const groups: Array<{ source: PluginPanelModelSource; models: PluginPanelModelItem[] }> = [];
+    const entries: Array<{ source: PluginPanelModelSource; item: PluginPanelModelItem }> = [];
     for (const src of sources) {
       if (src.models.length === 0) continue;
-      if (selectedSourceSet.size > 0 && !selectedSourceSet.has(src.id)) continue;
-      const models = q
-        ? src.models.filter(
-            (m) =>
-              m.name.toLowerCase().includes(q) ||
-              m.id.toLowerCase().includes(q) ||
-              m.prefixedId.toLowerCase().includes(q) ||
-              src.label.toLowerCase().includes(q),
-          )
-        : src.models;
-      if (models.length > 0) {
-        groups.push({ source: src, models });
-      }
-    }
-    return groups;
-  }, [sources, selectedSourceSet, modelSearch]);
-
-  const allVisibleKeys = useMemo(() => {
-    const keys: string[] = [];
-    for (const g of filteredGroups) {
-      for (const m of g.models) keys.push(m.prefixedId);
-    }
-    return keys;
-  }, [filteredGroups]);
-
-  const toggleSource = useCallback(
-    (source: PluginPanelModelSource) => {
-      userDirtyRef.current = true;
-      setSyncError(null);
-      const isSelected = selectedSourceSet.has(source.id);
-      if (isSelected) {
-        setSelectedSources((prev) => prev.filter((id) => id !== source.id));
-        const dropSet = new Set(source.models.map((m) => m.prefixedId));
-        setSelectedModelKeys((prev) => prev.filter((k) => !dropSet.has(k)));
-      } else {
-        setSelectedSources((prev) => [...prev, source.id]);
-        if (source.models.length > 0) {
-          setSelectedModelKeys((prev) => {
-            const existing = new Set(prev);
-            const hasAny = source.models.some((m) => existing.has(m.prefixedId));
-            if (hasAny) return prev;
-            const room = Math.max(0, capacity.remainingForPlugin - prev.length);
-            if (room === 0) return prev;
-            const toAdd = source.models.slice(0, room).map((m) => m.prefixedId);
-            return [...prev, ...toAdd];
-          });
+      if (effectiveSourceFilter !== 'all' && src.id !== effectiveSourceFilter) continue;
+      for (const m of src.models) {
+        if (
+          q &&
+          !m.name.toLowerCase().includes(q) &&
+          !m.id.toLowerCase().includes(q) &&
+          !m.prefixedId.toLowerCase().includes(q) &&
+          !src.label.toLowerCase().includes(q)
+        ) {
+          continue;
         }
+        entries.push({ source: src, item: m });
       }
-    },
-    [selectedSourceSet, capacity.remainingForPlugin],
+    }
+    return entries;
+  }, [sources, effectiveSourceFilter, modelSearch]);
+
+  const allVisibleKeys = useMemo(
+    () => visibleModelEntries.map((e) => e.item.prefixedId),
+    [visibleModelEntries],
   );
 
-  const toggleModelKey = useCallback((item: PluginPanelModelItem) => {
-    userDirtyRef.current = true;
-    setSyncError(null);
-    setSelectedModelKeys((prev) => {
-      if (prev.includes(item.prefixedId)) {
-        return prev.filter((k) => k !== item.prefixedId);
-      }
-      return [...prev, item.prefixedId];
-    });
-    setSelectedSources((prev) => (prev.includes(item.sourceId) ? prev : [...prev, item.sourceId]));
-  }, []);
-
-  const toggleGroupModels = useCallback(
-    (src: PluginPanelModelSource, models: PluginPanelModelItem[]) => {
+  const toggleModelKey = useCallback(
+    (item: PluginPanelModelItem) => {
       userDirtyRef.current = true;
       setSyncError(null);
-      const groupKeys = models.map((m) => m.prefixedId);
-      const allChecked = groupKeys.length > 0 && groupKeys.every((k) => selectedModelSet.has(k));
-      if (allChecked) {
-        const drop = new Set(groupKeys);
-        setSelectedModelKeys((prev) => prev.filter((k) => !drop.has(k)));
-      } else {
-        setSelectedModelKeys((prev) => {
-          const next = [...prev];
-          const seen = new Set(prev);
-          const cap = Math.max(0, capacity.remainingForPlugin);
-          let truncated = false;
-          for (const k of groupKeys) {
-            if (seen.has(k)) continue;
-            if (next.length >= cap) {
-              truncated = true;
-              break;
-            }
-            seen.add(k);
-            next.push(k);
-          }
-          if (truncated) {
-            toast?.(t.toastCappedSelection(cap), true);
-          }
-          return next;
-        });
-        setSelectedSources((prev) => (prev.includes(src.id) ? prev : [...prev, src.id]));
+      const isRemoving = selectedModelSet.has(item.prefixedId);
+      if (isRemoving) {
+        setSelectedModelKeys((prev) => prev.filter((k) => k !== item.prefixedId));
+        return;
       }
+      setSelectedModelKeys((prev) => (prev.includes(item.prefixedId) ? prev : [...prev, item.prefixedId]));
     },
-    [selectedModelSet, capacity.remainingForPlugin, toast, t],
+    [selectedModelSet],
   );
 
   const handleSelectAllVisible = useCallback(() => {
     userDirtyRef.current = true;
     setSyncError(null);
     const cap = Math.max(0, capacity.remainingForPlugin);
-    setSelectedModelKeys((prev) => {
-      const next = [...prev];
-      const seen = new Set(prev);
-      let truncated = false;
-      for (const k of allVisibleKeys) {
-        if (seen.has(k)) continue;
-        if (next.length >= cap) {
-          truncated = true;
-          break;
-        }
-        seen.add(k);
-        next.push(k);
+    const next = [...selectedModelKeys];
+    const seen = new Set(selectedModelKeys);
+    let truncated = false;
+    for (const k of allVisibleKeys) {
+      if (seen.has(k)) continue;
+      if (next.length >= cap) {
+        truncated = true;
+        break;
       }
-      if (truncated) {
-        toast?.(t.toastCappedSelection(cap), true);
-      }
-      return next;
-    });
-  }, [allVisibleKeys, capacity.remainingForPlugin, toast, t]);
+      seen.add(k);
+      next.push(k);
+    }
+    setSelectedModelKeys(next);
+    if (truncated) {
+      toastRef.current?.(copyRef.current.toastCappedSelection(cap), true);
+    }
+  }, [allVisibleKeys, selectedModelKeys, capacity.remainingForPlugin]);
 
   const handleClearModels = useCallback(() => {
     userDirtyRef.current = true;
@@ -1621,17 +2512,14 @@ function PluginPackPanelModal({
   const handlePickRecommended = useCallback(() => {
     userDirtyRef.current = true;
     setSyncError(null);
+    const scopeSources = effectiveSourceFilter === 'all' ? [] : [effectiveSourceFilter];
     const rec = pickRecommendedModelKeys(
       sources,
-      selectedSources,
+      scopeSources,
       Math.min(12, Math.max(0, capacity.remainingForPlugin)),
     );
     setSelectedModelKeys(rec);
-    const recSources = [...new Set(rec.map((k) => k.split('/')[0]).filter(Boolean))];
-    if (recSources.length > 0) {
-      setSelectedSources((prev) => [...new Set([...prev, ...recSources])]);
-    }
-  }, [sources, selectedSources, capacity.remainingForPlugin]);
+  }, [sources, effectiveSourceFilter, capacity.remainingForPlugin]);
 
   const toggleAgent = useCallback((agentId: string) => {
     userDirtyRef.current = true;
@@ -1640,10 +2528,26 @@ function PluginPackPanelModal({
     );
   }, []);
 
+  const quickRecKeys = useMemo(
+    () =>
+      pickRecommendedModelKeys(
+        sources,
+        [],
+        Math.min(12, Math.max(0, capacity.remainingForPlugin)),
+      ),
+    [sources, capacity.remainingForPlugin],
+  );
+
   const handleSync = useCallback(async () => {
     if (!pluginId || syncing) return;
     if (selectedModelKeys.length === 0) return;
     if (selectedModelKeys.length > capacity.remainingForPlugin) return;
+
+    const allowPerSource = summary?.modelSync?.supportsPerSource !== false;
+    const allowAnthropic = summary?.modelSync?.supportsAnthropic !== false;
+    const effectiveMode: PluginModelSyncMode = allowPerSource ? mode : 'unified';
+    const effectiveProtocol: PluginModelSyncProtocol = allowAnthropic ? protocol : 'openai-compatible';
+    const targetPluginId = pluginId;
 
     setSyncing(true);
     setSyncError(null);
@@ -1652,50 +2556,200 @@ function PluginPackPanelModal({
       const effectiveSources = [
         ...new Set(selectedModelKeys.map((k) => k.split('/')[0]).filter(Boolean)),
       ];
+      const fallbackName = summary?.modelSync?.providerName || summary?.title || targetPluginId;
       const res = await syncPluginPanelModels({
-        pluginId,
-        mode,
-        protocol,
-        providerName: providerName.trim() || summary?.title || 'WTQ Pool',
+        pluginId: targetPluginId,
+        mode: effectiveMode,
+        protocol: effectiveProtocol,
+        providerName: providerName.trim() || fallbackName,
         selectedSources: effectiveSources,
         selectedModelKeys: [...selectedModelKeys],
         agents: [...selectedAgents],
       });
+      if (!mountedRef.current || pluginIdRef.current !== targetPluginId) return;
       setSummary(res.summary);
       setSyncState(res.syncState);
       setCapacity(res.capacity);
       userDirtyRef.current = false;
       pluginPanelStore.upsertSummary(res.summary);
-      notifyModelLayerRefresh(client, selectedAgents);
-      toast?.(t.toastSynced(res.providerCount, res.profileCount), true);
+      const affected =
+        selectedAgents.length > 0 ? selectedAgents : getInstalledAgentIds();
+      notifyModelLayerRefresh(clientRef.current, affected);
+      dispatchPluginAccountsDirty(targetPluginId);
+      toastRef.current?.(copyRef.current.toastSynced(res.providerCount, res.profileCount), true);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : t.toastSyncFailed;
+      if (!mountedRef.current || pluginIdRef.current !== targetPluginId) return;
+      const msg = err instanceof Error ? err.message : copyRef.current.toastSyncFailed;
       setSyncError(msg);
-      toast?.(msg, false);
+      toastRef.current?.(msg, false);
     } finally {
-      setSyncing(false);
+      if (mountedRef.current) {
+        setSyncing(false);
+      }
     }
   }, [
     pluginId,
     syncing,
     selectedModelKeys,
     capacity.remainingForPlugin,
+    summary?.modelSync?.supportsPerSource,
+    summary?.modelSync?.supportsAnthropic,
+    summary?.modelSync?.providerName,
+    summary?.title,
     mode,
     protocol,
     providerName,
-    summary?.title,
     selectedAgents,
-    client,
-    toast,
-    t,
+    getInstalledAgentIds,
+  ]);
+
+  const handleQuickConnect = useCallback(async () => {
+    if (!pluginId || quickSyncing || syncing || quickRecKeys.length === 0) return;
+    const targetPluginId = pluginId;
+    const allowAnthropic = summary?.modelSync?.supportsAnthropic !== false;
+    const recProtocol: PluginModelSyncProtocol =
+      allowAnthropic && summary?.modelSync?.protocol === 'anthropic'
+        ? 'anthropic'
+        : 'openai-compatible';
+    const fallbackName = summary?.modelSync?.providerName || summary?.title || targetPluginId;
+    const effectiveSources = [
+      ...new Set(quickRecKeys.map((k) => k.split('/')[0]).filter(Boolean)),
+    ];
+    setQuickSyncing(true);
+    setSyncError(null);
+    try {
+      const res = await syncPluginPanelModels({
+        pluginId: targetPluginId,
+        mode: 'unified',
+        protocol: recProtocol,
+        providerName: fallbackName,
+        selectedSources: effectiveSources,
+        selectedModelKeys: [...quickRecKeys],
+        agents: [],
+      });
+      if (!mountedRef.current || pluginIdRef.current !== targetPluginId) return;
+      setSummary(res.summary);
+      setSyncState(res.syncState);
+      setCapacity(res.capacity);
+      userDirtyRef.current = false;
+      pluginPanelStore.upsertSummary(res.summary);
+      hydrateSyncForm(res.summary, catalogRef.current, res.syncState, res.capacity, true);
+      notifyModelLayerRefresh(clientRef.current, getInstalledAgentIds());
+      dispatchPluginAccountsDirty(targetPluginId);
+      toastRef.current?.(copyRef.current.toastSynced(res.providerCount, res.profileCount), true);
+    } catch (err) {
+      if (!mountedRef.current || pluginIdRef.current !== targetPluginId) return;
+      const msg = err instanceof Error ? err.message : copyRef.current.toastSyncFailed;
+      setSyncError(msg);
+      toastRef.current?.(msg, false);
+    } finally {
+      if (mountedRef.current) {
+        setQuickSyncing(false);
+      }
+    }
+  }, [
+    pluginId,
+    quickSyncing,
+    syncing,
+    quickRecKeys,
+    summary?.modelSync?.supportsAnthropic,
+    summary?.modelSync?.protocol,
+    summary?.modelSync?.providerName,
+    summary?.title,
+    hydrateSyncForm,
+    getInstalledAgentIds,
+  ]);
+
+  const handleQuickUpdateDrifted = useCallback(async () => {
+    if (!pluginId || quickSyncing || syncing) return;
+    const keys =
+      syncState?.selectedModelKeys && syncState.selectedModelKeys.length > 0
+        ? syncState.selectedModelKeys
+        : quickRecKeys;
+    if (keys.length === 0) {
+      handleSelectTab('models');
+      return;
+    }
+    const targetPluginId = pluginId;
+    const allowPerSource = summary?.modelSync?.supportsPerSource !== false;
+    const allowAnthropic = summary?.modelSync?.supportsAnthropic !== false;
+    const nextMode: PluginModelSyncMode =
+      allowPerSource && (syncState?.mode ?? summary?.modelSync?.mode) === 'per-source'
+        ? 'per-source'
+        : 'unified';
+    const nextProtocol: PluginModelSyncProtocol =
+      allowAnthropic && (syncState?.protocol ?? summary?.modelSync?.protocol) === 'anthropic'
+        ? 'anthropic'
+        : 'openai-compatible';
+    const nextName =
+      (
+        syncState?.providerName ||
+        summary?.modelSync?.providerName ||
+        summary?.title ||
+        targetPluginId
+      ).trim();
+    const nextSources =
+      syncState?.selectedSources && syncState.selectedSources.length > 0
+        ? syncState.selectedSources
+        : [...new Set(keys.map((k) => k.split('/')[0]).filter(Boolean))];
+    const nextAgents = Array.isArray(syncState?.agents) ? syncState.agents : [];
+
+    setQuickSyncing(true);
+    setSyncError(null);
+    try {
+      const res = await syncPluginPanelModels({
+        pluginId: targetPluginId,
+        mode: nextMode,
+        protocol: nextProtocol,
+        providerName: nextName,
+        selectedSources: nextSources,
+        selectedModelKeys: [...keys],
+        agents: [...nextAgents],
+      });
+      if (!mountedRef.current || pluginIdRef.current !== targetPluginId) return;
+      setSummary(res.summary);
+      setSyncState(res.syncState);
+      setCapacity(res.capacity);
+      userDirtyRef.current = false;
+      pluginPanelStore.upsertSummary(res.summary);
+      const affected = nextAgents.length > 0 ? nextAgents : getInstalledAgentIds();
+      notifyModelLayerRefresh(clientRef.current, affected);
+      dispatchPluginAccountsDirty(targetPluginId);
+      toastRef.current?.(copyRef.current.toastSynced(res.providerCount, res.profileCount), true);
+    } catch (err) {
+      if (!mountedRef.current || pluginIdRef.current !== targetPluginId) return;
+      const msg = err instanceof Error ? err.message : copyRef.current.toastSyncFailed;
+      setSyncError(msg);
+      toastRef.current?.(msg, false);
+    } finally {
+      if (mountedRef.current) {
+        setQuickSyncing(false);
+      }
+    }
+  }, [
+    pluginId,
+    quickSyncing,
+    syncing,
+    syncState,
+    quickRecKeys,
+    summary?.modelSync?.supportsPerSource,
+    summary?.modelSync?.supportsAnthropic,
+    summary?.modelSync?.mode,
+    summary?.modelSync?.protocol,
+    summary?.modelSync?.providerName,
+    summary?.title,
+    handleSelectTab,
+    getInstalledAgentIds,
   ]);
 
   const handleDisconnect = useCallback(async () => {
     if (!pluginId || disconnecting) return;
+    const targetPluginId = pluginId;
     setDisconnecting(true);
     setSyncError(null);
     try {
-      const res = await disconnectPluginPanelModels(pluginId);
+      const res = await disconnectPluginPanelModels(targetPluginId);
+      if (!mountedRef.current || pluginIdRef.current !== targetPluginId) return;
       setSummary(res.summary);
       setSyncState(res.syncState);
       setCapacity(res.capacity);
@@ -1703,19 +2757,30 @@ function PluginPackPanelModal({
       setTestResult(null);
       userDirtyRef.current = false;
       pluginPanelStore.upsertSummary(res.summary);
-      notifyModelLayerRefresh(client);
-      toast?.(t.toastDisconnected(res.removedProviders, res.removedProfiles), true);
+      const affected = [
+        ...new Set([...getInstalledAgentIds(), ...(syncState?.agents ?? [])]),
+      ];
+      notifyModelLayerRefresh(clientRef.current, affected);
+      dispatchPluginAccountsDirty(targetPluginId);
+      toastRef.current?.(
+        copyRef.current.toastDisconnected(res.removedProviders, res.removedProfiles),
+        true,
+      );
     } catch (err) {
-      const msg = err instanceof Error ? err.message : t.toastDisconnectFailed;
+      if (!mountedRef.current || pluginIdRef.current !== targetPluginId) return;
+      const msg = err instanceof Error ? err.message : copyRef.current.toastDisconnectFailed;
       setSyncError(msg);
-      toast?.(msg, false);
+      toastRef.current?.(msg, false);
     } finally {
-      setDisconnecting(false);
+      if (mountedRef.current) {
+        setDisconnecting(false);
+      }
     }
-  }, [pluginId, disconnecting, client, toast, t]);
+  }, [pluginId, disconnecting, syncState?.agents, getInstalledAgentIds]);
 
   const handleTestConnectivity = useCallback(async () => {
     if (!pluginId || testing) return;
+    const targetPluginId = pluginId;
     setTesting(true);
     setTestResult(null);
     try {
@@ -1731,33 +2796,133 @@ function PluginPackPanelModal({
         }
       }
       const res = await testPluginPanelModel({
-        pluginId,
+        pluginId: targetPluginId,
         providerId: syncState?.managedProviderIds?.[0],
         modelId: candidateItem?.id,
         prefixedModelId: candidateItem?.prefixedId ?? candidateKey,
       });
+      if (!mountedRef.current || pluginIdRef.current !== targetPluginId) return;
       setTestResult(res);
+      toastRef.current?.(
+        res.ok
+          ? copyRef.current.testSuccess(res.latencyMs)
+          : res.error || copyRef.current.testFailed(res.latencyMs),
+        res.ok,
+      );
     } catch (err) {
+      if (!mountedRef.current || pluginIdRef.current !== targetPluginId) return;
+      const msg = err instanceof Error ? err.message : String(err);
       setTestResult({
         ok: false,
         latencyMs: 0,
-        error: err instanceof Error ? err.message : String(err),
+        error: msg,
       });
+      toastRef.current?.(msg, false);
     } finally {
-      setTesting(false);
+      if (mountedRef.current) {
+        setTesting(false);
+      }
     }
   }, [pluginId, testing, selectedModelKeys, syncState, sources]);
+
+  const handleCopyGatewayUrl = useCallback(async (url: string) => {
+    const ok = await copyTextToClipboard(url);
+    if (!ok || !mountedRef.current) return;
+    setCopiedUrl(true);
+    if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => {
+      copyTimerRef.current = null;
+      if (mountedRef.current) setCopiedUrl(false);
+    }, 1800);
+  }, []);
+
+  const catalogTotalAccounts =
+    catalog?.accountSummary?.total ?? sources.reduce((acc, s) => acc + s.accountCount, 0);
+  const displayAccounts = liveCounts?.totalAccounts ?? summary?.totalAccounts ?? catalogTotalAccounts;
+  const displayModels = liveCounts?.totalModels ?? summary?.totalModels ?? totalCatalogModels;
+
+  // Re-show the top strip when models newly transition from 0 -> >0 (e.g. user dismissed 0-model hint then signed in)
+  useEffect(() => {
+    const prev = prevDisplayModelsRef.current;
+    prevDisplayModelsRef.current = displayModels;
+    if (prev === 0 && displayModels > 0) {
+      setStripDismissed(false);
+    }
+  }, [displayModels]);
+
+  const supportsPerSourceFlag = summary?.modelSync?.supportsPerSource !== false;
+  const supportsAnthropicFlag = summary?.modelSync?.supportsAnthropic !== false;
+
+  const hasUnsavedChanges = useMemo(() => {
+    if (!syncState || !syncState.connected) return false;
+    const savedMode: PluginModelSyncMode =
+      supportsPerSourceFlag && syncState.mode === 'per-source' ? 'per-source' : 'unified';
+    const currentMode: PluginModelSyncMode = supportsPerSourceFlag ? mode : 'unified';
+    if (savedMode !== currentMode) return true;
+
+    const savedProtocol: PluginModelSyncProtocol =
+      supportsAnthropicFlag && syncState.protocol === 'anthropic' ? 'anthropic' : 'openai-compatible';
+    const currentProtocol: PluginModelSyncProtocol = supportsAnthropicFlag
+      ? protocol
+      : 'openai-compatible';
+    if (savedProtocol !== currentProtocol) return true;
+
+    const savedName = (
+      syncState.providerName ||
+      summary?.modelSync?.providerName ||
+      summary?.title ||
+      pluginId ||
+      ''
+    ).trim();
+    const currentName = (
+      providerName.trim() ||
+      summary?.modelSync?.providerName ||
+      summary?.title ||
+      pluginId ||
+      ''
+    ).trim();
+    if (savedName !== currentName) return true;
+
+    if (!areStringSetsEqual(selectedAgents, Array.isArray(syncState.agents) ? syncState.agents : [])) {
+      return true;
+    }
+
+    const savedKeys = Array.isArray(syncState.selectedModelKeys) ? syncState.selectedModelKeys : [];
+    const validCatalogKeys =
+      totalCatalogModels > 0
+        ? new Set(sources.flatMap((s) => s.models.map((m) => m.prefixedId)))
+        : null;
+    const comparableSavedKeys = validCatalogKeys
+      ? savedKeys.filter((k) => validCatalogKeys.has(k))
+      : savedKeys;
+    if (!areStringSetsEqual(selectedModelKeys, comparableSavedKeys)) {
+      return true;
+    }
+    return false;
+  }, [
+    syncState,
+    supportsPerSourceFlag,
+    supportsAnthropicFlag,
+    mode,
+    protocol,
+    providerName,
+    summary?.modelSync?.providerName,
+    summary?.title,
+    pluginId,
+    selectedAgents,
+    selectedModelKeys,
+    sources,
+    totalCatalogModels,
+  ]);
 
   if (!open || !pluginId || typeof document === 'undefined') {
     return null;
   }
 
-  const iframeSrc =
-    kitsuneBaseUrl && panelPath
-      ? `${kitsuneBaseUrl}${panelPath}?embed=kitsune&base=${encodeURIComponent(iframeInitAppearance.base)}&lang=${encodeURIComponent(iframeInitAppearance.lang)}`
-      : null;
-
   const modelSyncSupported = summary ? summary.modelSync.supported : true;
+  const supportsPerSource = supportsPerSourceFlag;
+  const supportsAnthropic = supportsAnthropicFlag;
+  const autoSyncEnabled = Boolean(summary?.modelSync?.autoSyncEnabled);
   const isConnected = Boolean(syncState?.connected ?? summary?.modelSync.connected);
   const isDrifted = Boolean(syncState?.endpointDrifted ?? summary?.modelSync.endpointDrifted);
   const syncedProviderCount =
@@ -1775,14 +2940,49 @@ function PluginPackPanelModal({
           ? t.statusError
           : t.statusStopped;
 
-  const displayAccounts = summary?.totalAccounts ?? sources.reduce((acc, s) => acc + s.accountCount, 0);
-  const displayModels = summary?.totalModels ?? totalCatalogModels;
+  const activeAccounts: number | null =
+    liveCounts?.activeAccounts ??
+    (typeof summary?.activeAccounts === 'number' ? summary.activeAccounts : null) ??
+    (typeof catalog?.accountSummary?.active === 'number' ? catalog.accountSummary.active : null);
+  const expiredAccounts: number =
+    liveCounts?.expiredAccounts ??
+    (typeof summary?.expiredAccounts === 'number' ? summary.expiredAccounts : null) ??
+    (typeof catalog?.accountSummary?.expired === 'number' ? catalog.accountSummary.expired : 0);
+
+  const isAllExpired = activeAccounts !== null && expiredAccounts > 0 && activeAccounts === 0;
+  const headerCountsText = isAllExpired
+    ? t.countsAllExpired(expiredAccounts, displayModels)
+    : activeAccounts !== null && expiredAccounts > 0
+      ? t.countsMixed(activeAccounts, expiredAccounts, displayModels)
+      : t.countsBadge(displayAccounts, displayModels);
+
+  const accountSummarySources: PluginPanelAccountSourceSummary[] = (
+    catalog?.accountSummary?.bySource ?? []
+  )
+    .filter((s) => s.total > 0)
+    .sort((a, b) => Number(b.expired > 0) - Number(a.expired > 0) || b.total - a.total);
+
+  const headerCountsTooltip =
+    accountSummarySources.length > 0
+      ? accountSummarySources
+          .map((s) =>
+            s.expired > 0
+              ? `${s.label}: ${s.active}/${s.total} (${s.expired} expired)`
+              : `${s.label}: ${s.active}/${s.total}`,
+          )
+          .join(' · ')
+      : headerCountsText;
+
+  const defaultProviderLabel =
+    providerName.trim() || summary?.modelSync?.providerName || summary?.title || pluginId;
 
   const activeGatewayUrl =
     protocol === 'anthropic'
       ? catalog?.anthropicBaseUrl || catalog?.baseUrl || ''
       : catalog?.baseUrl || '';
 
+  const activeGatewayHost = activeGatewayUrl ? formatCompactHost(activeGatewayUrl) : '';
+  const otherProfilesUsed = Math.max(0, capacity.totalProfilesNow - capacity.managedProfilesNow);
   const overCapBy = Math.max(0, selectedModelKeys.length - capacity.remainingForPlugin);
   const capPct =
     capacity.remainingForPlugin > 0
@@ -1790,13 +2990,20 @@ function PluginPackPanelModal({
       : selectedModelKeys.length > 0
         ? 100
         : 0;
-  const capTone = overCapBy > 0 ? 'is-err' : capPct >= 85 ? 'is-warn' : 'is-ok';
+  const capTone = overCapBy > 0 || capPct > 90 ? 'is-err' : capPct >= 70 ? 'is-warn' : 'is-ok';
 
-  const sortedAgents = [...agents].sort((a, b) => Number(b.installed) - Number(a.installed));
+  const installedAgents = agents.filter((a) => a.installed);
+  const uninstalledAgents = agents.filter((a) => !a.installed);
+  const selectedUninstalledAgents = uninstalledAgents.filter((a) => selectedAgents.includes(a.id));
+  const hiddenUninstalledAgents = uninstalledAgents.filter((a) => !selectedAgents.includes(a.id));
+  const visibleAgents = showUninstalledAgents
+    ? [...installedAgents, ...uninstalledAgents]
+    : [...installedAgents, ...selectedUninstalledAgents];
   const lastSyncClock = formatSyncTime(syncState?.lastSyncedAt ?? summary?.modelSync.lastSyncedAt);
 
   const canSync =
     !syncing &&
+    !quickSyncing &&
     !disconnecting &&
     !opening &&
     Boolean(catalog) &&
@@ -1809,25 +3016,51 @@ function PluginPackPanelModal({
     daemonStatus === 'running' &&
     (isConnected || totalCatalogModels > 0 || selectedModelKeys.length > 0);
 
+  const handleTabListKeyDown = (ev: React.KeyboardEvent<HTMLDivElement>) => {
+    if (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight') {
+      ev.preventDefault();
+      handleSelectTab(activeTab === 'panel' ? 'models' : 'panel');
+    } else if (ev.key === 'Home') {
+      ev.preventDefault();
+      handleSelectTab('panel');
+    } else if (ev.key === 'End') {
+      ev.preventDefault();
+      handleSelectTab('models');
+    }
+  };
+
+  const showCtaStrip =
+    modelSyncSupported && !opening && !openError && (isDrifted || (!isConnected && !stripDismissed));
+  const hintStripText =
+    expiredAccounts > 0 && (activeAccounts === 0 || activeAccounts === null)
+      ? autoSyncEnabled
+        ? t.stripHintExpiredAuto(expiredAccounts)
+        : t.stripHintExpiredManual(expiredAccounts)
+      : autoSyncEnabled
+        ? t.stripHintEmptyAuto
+        : t.stripHintEmptyManual;
+
   const modalNode = (
     <div
       className="kx-pp-overlay"
       data-plugin-panel-modal={pluginId}
       onMouseDown={(ev) => {
-        if (ev.target === ev.currentTarget) onClose();
+        if (ev.target === ev.currentTarget) onCloseRef.current();
       }}
     >
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         className="kx-pp-modal"
         role="dialog"
         aria-modal="true"
         aria-label={summary?.title || pluginId}
       >
         {/* Header Bar */}
-        <header className="kx-pp-hd">
+        <header className={`kx-pp-hd ${modelSyncSupported ? '' : 'is-no-tabs'}`}>
           <div className="kx-pp-hd-left">
             <span className="kx-pp-hd-emblem" aria-hidden="true">
-              <PanelIcon size={15} />
+              <PanelIcon size={14} />
             </span>
             <div className="kx-pp-hd-ident">
               <div className="kx-pp-hd-title-row">
@@ -1838,7 +3071,12 @@ function PluginPackPanelModal({
                 </span>
               </div>
               <div className="kx-pp-hd-meta">
-                <span>{t.countsBadge(displayAccounts, displayModels)}</span>
+                <span
+                  className={`kx-pp-hd-counts ${isAllExpired ? 'is-warn' : ''}`}
+                  title={headerCountsTooltip}
+                >
+                  {headerCountsText}
+                </span>
                 {summary?.version && <span className="kx-mono">v{summary.version}</span>}
               </div>
             </div>
@@ -1846,25 +3084,36 @@ function PluginPackPanelModal({
 
           {/* 2 Segmented Tabs */}
           {modelSyncSupported && (
-            <div className="kx-pp-tabs" role="tablist" aria-label={summary?.title || pluginId}>
+            <div
+              className="kx-pp-tabs"
+              role="tablist"
+              aria-label={summary?.title || pluginId}
+              onKeyDown={handleTabListKeyDown}
+            >
               <button
+                id="kx-pp-tab-panel"
                 type="button"
                 role="tab"
                 aria-selected={activeTab === 'panel'}
+                aria-controls="kx-pp-tabpanel-panel"
+                tabIndex={activeTab === 'panel' ? 0 : -1}
                 className={`kx-pp-tab ${activeTab === 'panel' ? 'is-active' : ''}`}
                 data-pp-tab="panel"
-                onClick={() => setActiveTab('panel')}
+                onClick={() => handleSelectTab('panel')}
               >
                 <PanelIcon size={13} />
                 <span>{t.tabPanel}</span>
               </button>
               <button
+                id="kx-pp-tab-models"
                 type="button"
                 role="tab"
                 aria-selected={activeTab === 'models'}
+                aria-controls="kx-pp-tabpanel-models"
+                tabIndex={activeTab === 'models' ? 0 : -1}
                 className={`kx-pp-tab ${activeTab === 'models' ? 'is-active' : ''}`}
                 data-pp-tab="models"
-                onClick={() => setActiveTab('models')}
+                onClick={() => handleSelectTab('models')}
               >
                 <PlugSyncIcon size={13} />
                 <span>{t.tabModels}</span>
@@ -1875,12 +3124,11 @@ function PluginPackPanelModal({
                     <span className="kx-pp-dot-xs" aria-hidden="true" />
                     <span>{t.tabDriftedBadge}</span>
                   </span>
-                ) : (
+                ) : displayModels > 0 ? (
                   <span className="kx-pp-tab-badge is-idle">
-                    <span className="kx-pp-dot-xs" aria-hidden="true" />
                     <span>{t.tabNotConnectedBadge}</span>
                   </span>
-                )}
+                ) : null}
               </button>
             </div>
           )}
@@ -1890,10 +3138,10 @@ function PluginPackPanelModal({
             <button
               type="button"
               className="kx-pp-tool-btn"
-              title={t.actRefresh}
+              title={t.actRefreshHint}
               aria-label={t.actRefresh}
               disabled={refreshing || opening || restarting}
-              onClick={() => void handleHeaderRefresh()}
+              onClick={(ev) => void handleHeaderRefresh(ev)}
             >
               <RefreshIcon spinning={refreshing} size={13} />
               <span className="kx-pp-tool-lbl">{t.actRefresh}</span>
@@ -1901,7 +3149,7 @@ function PluginPackPanelModal({
             <button
               type="button"
               className="kx-pp-tool-btn"
-              title={t.actRestart}
+              title={restarting ? t.actRestarting : t.actRestart}
               aria-label={t.actRestart}
               disabled={restarting || opening}
               onClick={() => void handleRestartDaemon()}
@@ -1925,7 +3173,7 @@ function PluginPackPanelModal({
               className="kx-pp-close-btn"
               title={t.actClose}
               aria-label={t.actClose}
-              onClick={onClose}
+              onClick={() => onCloseRef.current()}
             >
               <CloseIcon size={14} />
             </button>
@@ -1936,72 +3184,188 @@ function PluginPackPanelModal({
         <div className="kx-pp-body">
           {/* TAB 1: Embedded Web Panel Iframe — stays mounted while modal is open */}
           <div
+            id="kx-pp-tabpanel-panel"
             className={`kx-pp-panel-pane ${activeTab !== 'panel' ? 'is-hidden' : ''}`}
             role="tabpanel"
+            aria-labelledby="kx-pp-tab-panel"
             aria-hidden={activeTab !== 'panel'}
           >
-            {modelSyncSupported && !opening && !openError && (!isConnected || isDrifted) && (
-              <div className={`kx-pp-cta-strip ${isDrifted ? 'is-warn' : 'is-info'}`}>
-                <div className="kx-pp-cta-copy">
-                  <span className="kx-pp-dot" aria-hidden="true" />
-                  <span>
-                    {isDrifted
-                      ? t.stripDrifted(summary?.port ?? catalog?.port ?? null)
-                      : t.stripNotConnected(displayModels)}
-                  </span>
+            {showCtaStrip &&
+              (isDrifted ? (
+                <div className="kx-pp-cta-strip is-warn">
+                  <div className="kx-pp-cta-copy">
+                    <span className="kx-pp-dot" aria-hidden="true" />
+                    <span>{t.stripDrifted(summary?.port ?? catalog?.port ?? null)}</span>
+                  </div>
+                  <div className="kx-pp-cta-acts">
+                    <button
+                      type="button"
+                      className="kx-pp-cta-link"
+                      onClick={() => handleSelectTab('models')}
+                    >
+                      {t.stripConnectCustom}
+                    </button>
+                    <button
+                      type="button"
+                      className="kx-pp-cta-btn"
+                      disabled={quickSyncing || syncing}
+                      onClick={() => void handleQuickUpdateDrifted()}
+                    >
+                      {quickSyncing && <span className="kx-spinner kx-spinner-xs" aria-hidden="true" />}
+                      <span>{quickSyncing ? t.btnSyncing : t.stripUpdateNow}</span>
+                    </button>
+                  </div>
                 </div>
-                <button
-                  type="button"
-                  className="kx-pp-cta-btn"
-                  onClick={() => setActiveTab('models')}
-                >
-                  {isDrifted ? t.stripDriftedCta : t.stripNotConnectedCta}
-                </button>
-              </div>
-            )}
+              ) : displayModels === 0 ? (
+                <div className="kx-pp-cta-strip is-hint">
+                  <div className="kx-pp-cta-copy">
+                    <span className="kx-pp-dot" aria-hidden="true" />
+                    <span>{hintStripText}</span>
+                  </div>
+                  <button
+                    type="button"
+                    className="kx-pp-cta-dismiss"
+                    title={t.stripDismissAria}
+                    aria-label={t.stripDismissAria}
+                    onClick={() => setStripDismissed(true)}
+                  >
+                    <CloseIcon size={12} />
+                  </button>
+                </div>
+              ) : (
+                <div className="kx-pp-cta-strip is-action">
+                  <div className="kx-pp-cta-copy">
+                    <span className="kx-pp-dot" aria-hidden="true" />
+                    <span>
+                      {capacity.remainingForPlugin <= 0
+                        ? t.stripCapFull
+                        : t.stripNotConnected(displayModels)}
+                    </span>
+                  </div>
+                  <div className="kx-pp-cta-acts">
+                    <button
+                      type="button"
+                      className="kx-pp-cta-link"
+                      onClick={() => handleSelectTab('models')}
+                    >
+                      {t.stripConnectCustom}
+                    </button>
+                    {quickRecKeys.length > 0 && (
+                      <button
+                        type="button"
+                        className="kx-pp-cta-btn"
+                        disabled={quickSyncing || syncing}
+                        onClick={() => void handleQuickConnect()}
+                      >
+                        {quickSyncing && <span className="kx-spinner kx-spinner-xs" aria-hidden="true" />}
+                        <span>{quickSyncing ? t.btnSyncing : t.stripConnectNow(quickRecKeys.length)}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="kx-pp-cta-dismiss"
+                      title={t.stripDismissAria}
+                      aria-label={t.stripDismissAria}
+                      onClick={() => setStripDismissed(true)}
+                    >
+                      <CloseIcon size={12} />
+                    </button>
+                  </div>
+                </div>
+              ))}
 
-            {opening && !iframeSrc ? (
+            {openError ? (
+              <div className="kx-pp-center-state">
+                <div className="kx-pp-center-err">{openError}</div>
+                <div className="kx-pp-center-acts">
+                  <button
+                    type="button"
+                    className="kx-btn kx-btn-sm kx-btn-primary"
+                    onClick={() => void performOpen(pluginId, true)}
+                  >
+                    {t.iframeRetry}
+                  </button>
+                  {directPanelUrl && (
+                    <button
+                      type="button"
+                      className="kx-btn kx-btn-sm kx-btn-secondary"
+                      onClick={() => openExternalUrl(directPanelUrl)}
+                    >
+                      {t.actOpenExternal}
+                    </button>
+                  )}
+                </div>
+              </div>
+            ) : opening && !iframeSrc ? (
               <div className="kx-pp-center-state">
                 <span className="kx-spinner kx-spinner-md" aria-hidden="true" />
                 <div className="kx-pp-center-title">{t.iframeLoading}</div>
                 <div className="kx-pp-center-sub">{t.iframeStartingHint}</div>
               </div>
-            ) : openError && !iframeSrc ? (
-              <div className="kx-pp-center-state">
-                <div className="kx-pp-center-err">{openError}</div>
-                <button
-                  type="button"
-                  className="kx-btn kx-btn-sm kx-btn-primary"
-                  onClick={() => void performOpen(pluginId, true)}
-                >
-                  {t.iframeRetry}
-                </button>
-              </div>
             ) : iframeSrc ? (
-              <iframe
-                key={`${pluginId}:${iframeReloadKey}`}
-                ref={iframeRef}
-                className="kx-pp-iframe"
-                src={iframeSrc}
-                title={summary?.title || pluginId}
-                sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads"
-                allow="clipboard-read; clipboard-write"
-                referrerPolicy="no-referrer"
-                onLoad={pushAppearanceToIframe}
-              />
+              <div className="kx-pp-iframe-wrap">
+                <iframe
+                  key={`${pluginId}:${iframeReloadKey}`}
+                  ref={iframeRef}
+                  className="kx-pp-iframe"
+                  src={iframeSrc}
+                  title={summary?.title || pluginId}
+                  sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads"
+                  allow="clipboard-read; clipboard-write"
+                  referrerPolicy="no-referrer"
+                  onLoad={handleIframeLoad}
+                  onError={handleIframeError}
+                />
+                {iframeLoadError || iframeTimedOut ? (
+                  <div className="kx-pp-iframe-overlay" role="alert">
+                    <div className="kx-pp-center-title">
+                      {iframeLoadError ? t.iframeLoadErrTitle : t.iframeTimeoutTitle}
+                    </div>
+                    <div className="kx-pp-center-sub">{t.iframeTimeoutHint}</div>
+                    <div className="kx-pp-center-acts">
+                      <button
+                        type="button"
+                        className="kx-btn kx-btn-sm kx-btn-primary"
+                        onClick={() => void performOpen(pluginId, true)}
+                      >
+                        {t.iframeRetry}
+                      </button>
+                      {directPanelUrl && (
+                        <button
+                          type="button"
+                          className="kx-btn kx-btn-sm kx-btn-secondary"
+                          onClick={() => openExternalUrl(directPanelUrl)}
+                        >
+                          {t.actOpenExternal}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ) : iframeLoading ? (
+                  <div className="kx-pp-iframe-overlay" aria-busy="true" aria-live="polite">
+                    <div className="kx-pp-skel" aria-hidden="true">
+                      <div className="kx-pp-skel-bar is-tabs" />
+                      <div className="kx-pp-skel-bar is-card" />
+                      <div className="kx-pp-skel-bar is-short" />
+                    </div>
+                    <span className="kx-spinner kx-spinner-sm" aria-hidden="true" />
+                    <div className="kx-pp-center-sub">{t.iframeLoading}</div>
+                  </div>
+                ) : null}
+              </div>
             ) : null}
           </div>
 
           {/* TAB 2: Native One-Click Model Sync */}
           {modelSyncSupported && activeTab === 'models' && (
-            <div className="kx-pp-models-pane" role="tabpanel">
+            <div
+              id="kx-pp-tabpanel-models"
+              className="kx-pp-models-pane"
+              role="tabpanel"
+              aria-labelledby="kx-pp-tab-models"
+            >
               <div className="kx-pp-models-scroll">
-                {opening && !catalog ? (
-                  <div className="kx-pp-center-state">
-                    <span className="kx-spinner kx-spinner-md" aria-hidden="true" />
-                    <div className="kx-pp-center-title">{t.iframeLoading}</div>
-                  </div>
-                ) : openError && !catalog ? (
+                {openError ? (
                   <div className="kx-pp-center-state">
                     <div className="kx-pp-center-err">{openError}</div>
                     <button
@@ -2012,387 +3376,545 @@ function PluginPackPanelModal({
                       {t.iframeRetry}
                     </button>
                   </div>
+                ) : opening && !catalog ? (
+                  <div className="kx-pp-center-state">
+                    <span className="kx-spinner kx-spinner-md" aria-hidden="true" />
+                    <div className="kx-pp-center-title">{t.iframeLoading}</div>
+                  </div>
                 ) : (
                   <>
-                    {/* 1. Status & Capacity Banner */}
+                    {/* 1. Top Hero Summary Strip */}
                     <section
-                      className={`kx-pp-banner ${
+                      className={`kx-pp-hero ${
                         isDrifted ? 'is-warn' : isConnected ? 'is-ok' : 'is-idle'
                       }`}
                     >
-                      <div className="kx-pp-banner-top">
-                        <div className="kx-pp-banner-status">
+                      <div className="kx-pp-hero-left">
+                        <div className="kx-pp-hero-title-row">
                           <span className="kx-pp-dot" aria-hidden="true" />
-                          <span className="kx-pp-banner-title">
+                          <span className="kx-pp-hero-title">
                             {isDrifted
-                              ? t.bannerDrifted
+                              ? t.heroTitleDrifted
                               : isConnected
-                                ? t.bannerConnected(syncedProviderCount, syncedModelCount)
-                                : t.bannerDisconnected}
+                                ? t.heroTitleConnected
+                                : t.heroTitleDisconnected}
                           </span>
                         </div>
-                        <div className="kx-pp-banner-creds">
-                          {activeGatewayUrl && (
-                            <span className="kx-pp-cred-pill" title={activeGatewayUrl}>
-                              <span className="kx-pp-cred-k">{t.gatewayUrlLabel}</span>
-                              <span className="kx-mono kx-pp-cred-v">{activeGatewayUrl}</span>
-                            </span>
-                          )}
-                          {catalog?.apiKeyPreview && (
-                            <span className="kx-pp-cred-pill">
-                              <span className="kx-pp-cred-k">{t.apiKeyLabel}</span>
-                              <span className="kx-mono kx-pp-cred-v">{catalog.apiKeyPreview}</span>
-                            </span>
-                          )}
+                        <div className="kx-pp-hero-sub">
+                          {isDrifted
+                            ? t.heroSubDrifted
+                            : isConnected
+                              ? t.heroSubConnected(syncedProviderCount, syncedModelCount, autoSyncEnabled)
+                              : t.heroSubDisconnected}
                         </div>
                       </div>
 
-                      <div className="kx-pp-cap">
+                      <div
+                        className="kx-pp-hero-gauge"
+                        title={t.quotaGaugeTooltip(
+                          selectedModelKeys.length,
+                          otherProfilesUsed,
+                          capacity.maxProfiles,
+                        )}
+                      >
                         <div className="kx-pp-cap-row">
                           <span className={`kx-pp-cap-txt ${capTone}`}>
-                            {t.capacityLabel(
-                              selectedModelKeys.length,
-                              capacity.remainingForPlugin,
-                              capacity.maxProfiles,
-                            )}
+                            {t.quotaGaugeLabel(selectedModelKeys.length, capacity.remainingForPlugin)}
                           </span>
-                          <span className="kx-pp-cap-pct kx-mono">{capPct}%</span>
+                          <span className={`kx-pp-cap-pct kx-mono ${capTone}`}>{capPct}%</span>
                         </div>
                         <div className="kx-pp-cap-track" aria-hidden="true">
                           <div className={`kx-pp-cap-fill ${capTone}`} style={{ width: `${capPct}%` }} />
                         </div>
-                        {overCapBy > 0 && (
-                          <div className="kx-pp-cap-warn" role="alert">
-                            {t.capacityExceeded(overCapBy, capacity.remainingForPlugin)}
-                          </div>
-                        )}
                       </div>
-                    </section>
 
-                    {/* 2. Sync Options */}
-                    <section className="kx-pp-card">
-                      <div className="kx-pp-opt-grid">
-                        {/* Provider Mode */}
-                        <div className="kx-pp-field">
-                          <label className="kx-pp-label">{t.modeLabel}</label>
-                          <div className="kx-pp-seg-group" role="radiogroup" aria-label={t.modeLabel}>
+                      {(activeGatewayUrl || catalog?.apiKeyPreview) && (
+                        <div className="kx-pp-hero-creds">
+                          {activeGatewayUrl && (
                             <button
                               type="button"
-                              role="radio"
-                              aria-checked={mode === 'unified'}
-                              className={`kx-pp-seg-btn ${mode === 'unified' ? 'is-active' : ''}`}
-                              onClick={() => {
-                                userDirtyRef.current = true;
-                                setMode('unified');
-                              }}
+                              className={`kx-pp-cred-pill is-copyable ${copiedUrl ? 'is-copied' : ''}`}
+                              title={`${activeGatewayUrl} — ${copiedUrl ? t.copiedUrlAria : t.copyUrlAria}`}
+                              aria-label={`${copiedUrl ? t.copiedUrlAria : t.copyUrlAria}: ${activeGatewayUrl}`}
+                              onClick={() => void handleCopyGatewayUrl(activeGatewayUrl)}
                             >
-                              {t.modeUnified}
+                              <span className="kx-mono kx-pp-cred-v">{activeGatewayHost}</span>
+                              <span className="kx-pp-cred-ico" aria-hidden="true">
+                                {copiedUrl ? <CheckIcon size={10} /> : <CopyIcon size={11} />}
+                              </span>
                             </button>
-                            <button
-                              type="button"
-                              role="radio"
-                              aria-checked={mode === 'per-source'}
-                              className={`kx-pp-seg-btn ${mode === 'per-source' ? 'is-active' : ''}`}
-                              onClick={() => {
-                                userDirtyRef.current = true;
-                                setMode('per-source');
-                              }}
+                          )}
+                          {catalog?.apiKeyPreview && (
+                            <span
+                              className="kx-pp-cred-pill"
+                              title={`${t.apiKeyLabel}: ${catalog.apiKeyPreview}`}
                             >
-                              {t.modePerSource}
-                            </button>
-                          </div>
-                          <div className="kx-pp-hint">
-                            {mode === 'unified' ? t.modeUnifiedHint : t.modePerSourceHint}
-                          </div>
-                        </div>
-
-                        {/* Protocol */}
-                        <div className="kx-pp-field">
-                          <label className="kx-pp-label">{t.protocolLabel}</label>
-                          <div className="kx-pp-seg-group" role="radiogroup" aria-label={t.protocolLabel}>
-                            <button
-                              type="button"
-                              role="radio"
-                              aria-checked={protocol === 'openai-compatible'}
-                              className={`kx-pp-seg-btn ${protocol === 'openai-compatible' ? 'is-active' : ''}`}
-                              onClick={() => {
-                                userDirtyRef.current = true;
-                                setProtocol('openai-compatible');
-                              }}
-                            >
-                              {t.protocolOpenai}
-                            </button>
-                            <button
-                              type="button"
-                              role="radio"
-                              aria-checked={protocol === 'anthropic'}
-                              className={`kx-pp-seg-btn ${protocol === 'anthropic' ? 'is-active' : ''}`}
-                              onClick={() => {
-                                userDirtyRef.current = true;
-                                setProtocol('anthropic');
-                              }}
-                            >
-                              {t.protocolAnthropic}
-                            </button>
-                          </div>
-                        </div>
-
-                        {/* Provider Display Name */}
-                        <div className="kx-pp-field">
-                          <label className="kx-pp-label" htmlFor="kx-pp-provider-name">
-                            {t.providerNameLabel}
-                          </label>
-                          <input
-                            id="kx-pp-provider-name"
-                            type="text"
-                            className="kx-input kx-pp-text-input"
-                            value={providerName}
-                            placeholder={t.providerNamePlaceholder}
-                            maxLength={48}
-                            onChange={(ev) => {
-                              userDirtyRef.current = true;
-                              setProviderName(ev.target.value);
-                            }}
-                          />
-                          {mode === 'per-source' && (
-                            <div className="kx-pp-hint">{t.providerNamePerSourceHint}</div>
+                              <span className="kx-mono kx-pp-cred-v">{catalog.apiKeyPreview}</span>
+                            </span>
                           )}
                         </div>
+                      )}
 
-                        {/* Target Agents */}
-                        {sortedAgents.length > 0 && (
-                          <div className="kx-pp-field">
-                            <label className="kx-pp-label">{t.agentsLabel}</label>
-                            <div className="kx-pp-chips">
-                              <button
-                                type="button"
-                                className={`kx-pp-chip ${selectedAgents.length === 0 ? 'is-active' : ''}`}
-                                onClick={() => {
-                                  userDirtyRef.current = true;
-                                  setSelectedAgents([]);
-                                }}
-                              >
-                                {t.agentsAll}
-                              </button>
-                              {sortedAgents.map((ag) => {
-                                const active = selectedAgents.includes(ag.id);
-                                return (
+                      {overCapBy > 0 && (
+                        <div className="kx-pp-cap-warn kx-pp-hero-warn" role="alert">
+                          {t.capacityExceeded(overCapBy, capacity.remainingForPlugin)}
+                        </div>
+                      )}
+                    </section>
+
+                    {/* 2. Collapsible Advanced Config Bar (hidden when 0 models so empty state stays clean) */}
+                    {totalCatalogModels > 0 && (
+                      <section className={`kx-pp-adv-card ${advancedOpen ? 'is-open' : ''}`}>
+                        <button
+                          type="button"
+                          className="kx-pp-adv-bar"
+                          aria-expanded={advancedOpen}
+                          aria-controls="kx-pp-adv-body"
+                          onClick={() => setAdvancedOpen((prev) => !prev)}
+                        >
+                          <span className="kx-pp-adv-summary">
+                            <span className="kx-pp-adv-chip is-name" title={defaultProviderLabel}>
+                              {defaultProviderLabel}
+                            </span>
+                            <span className="kx-pp-adv-sep" aria-hidden="true">
+                              ·
+                            </span>
+                            <span className="kx-pp-adv-chip">
+                              {mode === 'per-source' && supportsPerSource
+                                ? t.modePerSourceShort
+                                : t.modeUnifiedShort}
+                            </span>
+                            <span className="kx-pp-adv-sep" aria-hidden="true">
+                              ·
+                            </span>
+                            <span className="kx-pp-adv-chip">
+                              {protocol === 'anthropic' && supportsAnthropic
+                                ? t.protocolAnthropicShort
+                                : t.protocolOpenaiShort}
+                            </span>
+                            {agents.length > 0 && (
+                              <>
+                                <span className="kx-pp-adv-sep" aria-hidden="true">
+                                  ·
+                                </span>
+                                <span className="kx-pp-adv-chip">
+                                  {selectedAgents.length === 0
+                                    ? t.advAgentsAllInstalled(installedAgents.length)
+                                    : t.advAgentsSelected(selectedAgents.length)}
+                                </span>
+                              </>
+                            )}
+                          </span>
+                          <span className="kx-pp-adv-toggle">
+                            <span>{advancedOpen ? t.advCollapse : t.advExpand}</span>
+                            <ChevronDownIcon size={12} rotated={advancedOpen} />
+                          </span>
+                        </button>
+
+                        {advancedOpen && (
+                          <div id="kx-pp-adv-body" className="kx-pp-adv-body">
+                            <div className="kx-pp-opt-grid">
+                              {/* Provider Mode */}
+                              <div className="kx-pp-field">
+                                <span id="kx-pp-mode-label" className="kx-pp-label">
+                                  {t.modeLabel}
+                                </span>
+                                <div
+                                  className="kx-pp-seg-group"
+                                  role="radiogroup"
+                                  aria-labelledby="kx-pp-mode-label"
+                                  onKeyDown={(ev) => {
+                                    if (!supportsPerSource) return;
+                                    if (
+                                      ev.key === 'ArrowLeft' ||
+                                      ev.key === 'ArrowRight' ||
+                                      ev.key === 'ArrowUp' ||
+                                      ev.key === 'ArrowDown'
+                                    ) {
+                                      ev.preventDefault();
+                                      userDirtyRef.current = true;
+                                      setMode((prev) => (prev === 'unified' ? 'per-source' : 'unified'));
+                                    }
+                                  }}
+                                >
                                   <button
-                                    key={ag.id}
                                     type="button"
-                                    className={`kx-pp-chip ${active ? 'is-active' : ''} ${
-                                      !ag.installed ? 'is-muted' : ''
-                                    }`}
-                                    onClick={() => toggleAgent(ag.id)}
+                                    role="radio"
+                                    aria-checked={mode === 'unified'}
+                                    tabIndex={mode === 'unified' ? 0 : -1}
+                                    className={`kx-pp-seg-btn ${mode === 'unified' ? 'is-active' : ''}`}
+                                    onClick={() => {
+                                      userDirtyRef.current = true;
+                                      setMode('unified');
+                                    }}
                                   >
-                                    <span>{ag.label}</span>
-                                    {!ag.installed && (
-                                      <span className="kx-pp-chip-tag">{t.agentsNotInstalled}</span>
-                                    )}
+                                    {t.modeUnified}
                                   </button>
-                                );
-                              })}
+                                  {supportsPerSource && (
+                                    <button
+                                      type="button"
+                                      role="radio"
+                                      aria-checked={mode === 'per-source'}
+                                      tabIndex={mode === 'per-source' ? 0 : -1}
+                                      className={`kx-pp-seg-btn ${mode === 'per-source' ? 'is-active' : ''}`}
+                                      onClick={() => {
+                                        userDirtyRef.current = true;
+                                        setMode('per-source');
+                                      }}
+                                    >
+                                      {t.modePerSource}
+                                    </button>
+                                  )}
+                                </div>
+                                <div className="kx-pp-hint">
+                                  {mode === 'unified' ? t.modeUnifiedHint : t.modePerSourceHint}
+                                </div>
+                              </div>
+
+                              {/* Protocol */}
+                              <div className="kx-pp-field">
+                                <span id="kx-pp-protocol-label" className="kx-pp-label">
+                                  {t.protocolLabel}
+                                </span>
+                                <div
+                                  className="kx-pp-seg-group"
+                                  role="radiogroup"
+                                  aria-labelledby="kx-pp-protocol-label"
+                                  onKeyDown={(ev) => {
+                                    if (!supportsAnthropic) return;
+                                    if (
+                                      ev.key === 'ArrowLeft' ||
+                                      ev.key === 'ArrowRight' ||
+                                      ev.key === 'ArrowUp' ||
+                                      ev.key === 'ArrowDown'
+                                    ) {
+                                      ev.preventDefault();
+                                      userDirtyRef.current = true;
+                                      setProtocol((prev) =>
+                                        prev === 'openai-compatible' ? 'anthropic' : 'openai-compatible',
+                                      );
+                                    }
+                                  }}
+                                >
+                                  <button
+                                    type="button"
+                                    role="radio"
+                                    aria-checked={protocol === 'openai-compatible'}
+                                    tabIndex={protocol === 'openai-compatible' ? 0 : -1}
+                                    className={`kx-pp-seg-btn ${protocol === 'openai-compatible' ? 'is-active' : ''}`}
+                                    onClick={() => {
+                                      userDirtyRef.current = true;
+                                      setProtocol('openai-compatible');
+                                    }}
+                                  >
+                                    {t.protocolOpenai}
+                                  </button>
+                                  {supportsAnthropic && (
+                                    <button
+                                      type="button"
+                                      role="radio"
+                                      aria-checked={protocol === 'anthropic'}
+                                      tabIndex={protocol === 'anthropic' ? 0 : -1}
+                                      className={`kx-pp-seg-btn ${protocol === 'anthropic' ? 'is-active' : ''}`}
+                                      onClick={() => {
+                                        userDirtyRef.current = true;
+                                        setProtocol('anthropic');
+                                      }}
+                                    >
+                                      {t.protocolAnthropic}
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+
+                              {/* Provider Display Name */}
+                              <div className="kx-pp-field">
+                                <label className="kx-pp-label" htmlFor="kx-pp-provider-name">
+                                  {t.providerNameLabel}
+                                </label>
+                                <input
+                                  id="kx-pp-provider-name"
+                                  type="text"
+                                  className="kx-input kx-pp-input kx-pp-text-input"
+                                  value={providerName}
+                                  placeholder={defaultProviderLabel || t.providerNamePlaceholder}
+                                  maxLength={48}
+                                  onChange={(ev) => {
+                                    userDirtyRef.current = true;
+                                    setProviderName(ev.target.value);
+                                  }}
+                                />
+                                {mode === 'per-source' && supportsPerSource && (
+                                  <div className="kx-pp-hint">
+                                    {t.providerNamePerSourceHint(defaultProviderLabel)}
+                                  </div>
+                                )}
+                              </div>
+
+                              {/* Target Agents */}
+                              {agents.length > 0 && (
+                                <div className="kx-pp-field">
+                                  <span id="kx-pp-agents-label" className="kx-pp-label">
+                                    {t.agentsLabel}
+                                  </span>
+                                  <div
+                                    className="kx-pp-chips"
+                                    role="group"
+                                    aria-labelledby="kx-pp-agents-label"
+                                  >
+                                    <button
+                                      type="button"
+                                      aria-pressed={selectedAgents.length === 0}
+                                      className={`kx-pp-chip ${selectedAgents.length === 0 ? 'is-active' : ''}`}
+                                      onClick={() => {
+                                        userDirtyRef.current = true;
+                                        setSelectedAgents([]);
+                                      }}
+                                    >
+                                      {t.agentsAll}
+                                    </button>
+                                    {visibleAgents.map((ag) => {
+                                      const active = selectedAgents.includes(ag.id);
+                                      return (
+                                        <button
+                                          key={ag.id}
+                                          type="button"
+                                          aria-pressed={active}
+                                          className={`kx-pp-chip ${active ? 'is-active' : ''} ${
+                                            !ag.installed ? 'is-muted' : ''
+                                          }`}
+                                          onClick={() => toggleAgent(ag.id)}
+                                        >
+                                          <span>{ag.label}</span>
+                                          {!ag.installed && (
+                                            <span className="kx-pp-chip-tag">{t.agentsNotInstalled}</span>
+                                          )}
+                                        </button>
+                                      );
+                                    })}
+                                    {hiddenUninstalledAgents.length > 0 && (
+                                      <button
+                                        type="button"
+                                        className="kx-pp-chip-more"
+                                        aria-expanded={showUninstalledAgents}
+                                        onClick={() => setShowUninstalledAgents((prev) => !prev)}
+                                      >
+                                        {showUninstalledAgents
+                                          ? t.agentsHideUninstalled
+                                          : t.agentsShowUninstalled(hiddenUninstalledAgents.length)}
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                              )}
                             </div>
                           </div>
                         )}
-                      </div>
-                    </section>
+                      </section>
+                    )}
 
-                    {/* 3. Source Filter & Scrollable Model Picker */}
-                    <section className="kx-pp-card kx-pp-picker-card">
-                      {sources.length > 0 && (
-                        <div className="kx-pp-sources-wrap">
-                          <div className="kx-pp-label">{t.sourcesLabel}</div>
-                          <div className="kx-pp-source-pills">
-                            {sources.map((src) => {
-                              const checked = selectedSourceSet.has(src.id);
-                              const empty = src.models.length === 0;
-                              return (
-                                <button
-                                  key={src.id}
-                                  type="button"
-                                  role="checkbox"
-                                  aria-checked={checked}
-                                  className={`kx-pp-src-pill ${checked ? 'is-checked' : ''} ${
-                                    empty ? 'is-empty' : ''
-                                  }`}
-                                  onClick={() => toggleSource(src)}
-                                >
-                                  <span
-                                    className={`kx-pp-check ${checked ? 'is-checked' : ''}`}
-                                    aria-hidden="true"
-                                  >
-                                    {checked && <CheckIcon size={9} />}
-                                  </span>
-                                  <span className="kx-pp-src-name">{src.label}</span>
-                                  <span className="kx-pp-src-meta kx-mono">
-                                    ({t.sourceMeta(src.accountCount, src.models.length)})
-                                  </span>
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      )}
-
-                      {/* Search & Quick Buttons Toolbar */}
-                      <div className="kx-pp-toolbar">
-                        <div className="kx-pp-search-wrap">
-                          <span className="kx-pp-search-ico" aria-hidden="true">
-                            <SearchIcon size={13} />
-                          </span>
-                          <input
-                            type="text"
-                            className="kx-input kx-pp-search-input"
-                            value={modelSearch}
-                            placeholder={t.searchPlaceholder}
-                            aria-label={t.searchPlaceholder}
-                            spellCheck={false}
-                            autoComplete="off"
-                            onChange={(ev) => setModelSearch(ev.target.value)}
-                          />
-                          {modelSearch && (
-                            <button
-                              type="button"
-                              className="kx-pp-search-clear"
-                              aria-label={t.searchClearAria}
-                              onClick={() => setModelSearch('')}
-                            >
-                              <CloseIcon size={12} />
-                            </button>
-                          )}
-                        </div>
-                        <div className="kx-pp-quick-acts">
+                    {/* 3. Segmented Source Filter + Search Toolbar (1 compact row) */}
+                    {totalCatalogModels > 0 && (
+                      <div className="kx-pp-filter-row">
+                        <div
+                          className="kx-pp-seg-filter"
+                          role="group"
+                          aria-label={t.sourcesLabel}
+                        >
                           <button
                             type="button"
-                            className="kx-pp-mini-btn is-accent"
-                            disabled={totalCatalogModels === 0}
-                            onClick={handlePickRecommended}
+                            aria-pressed={effectiveSourceFilter === 'all'}
+                            className={`kx-pp-seg-pill ${effectiveSourceFilter === 'all' ? 'is-active' : ''}`}
+                            onClick={() => setActiveSourceFilter('all')}
                           >
-                            {t.btnRecommended}
+                            <span>{t.sourcesAll}</span>
+                            <span className="kx-pp-seg-cnt kx-mono">{totalCatalogModels}</span>
                           </button>
-                          <button
-                            type="button"
-                            className="kx-pp-mini-btn"
-                            disabled={allVisibleKeys.length === 0}
-                            onClick={handleSelectAllVisible}
-                          >
-                            {t.btnSelectAllVisible}
-                          </button>
-                          <button
-                            type="button"
-                            className="kx-pp-mini-btn"
-                            disabled={selectedModelKeys.length === 0}
-                            onClick={handleClearModels}
-                          >
-                            {t.btnClearAll}
-                          </button>
-                        </div>
-                      </div>
-
-                      {/* Grouped Scrollable Model List */}
-                      {totalCatalogModels === 0 ? (
-                        <div className="kx-pp-empty-box">
-                          <div className="kx-pp-empty-title">{t.emptyCatalogTitle}</div>
-                          <div className="kx-pp-empty-desc">{t.emptyCatalogDesc}</div>
-                          <button
-                            type="button"
-                            className="kx-btn kx-btn-sm kx-btn-primary"
-                            onClick={() => setActiveTab('panel')}
-                          >
-                            {t.emptyCatalogCta}
-                          </button>
-                        </div>
-                      ) : filteredGroups.length === 0 ? (
-                        <div className="kx-pp-inline-empty">{t.emptySearch}</div>
-                      ) : (
-                        <div className="kx-pp-model-list">
-                          {filteredGroups.map(({ source, models }) => {
-                            const selectedInGroup = models.filter((m) =>
-                              selectedModelSet.has(m.prefixedId),
-                            ).length;
-                            const allInGroup = selectedInGroup === models.length && models.length > 0;
+                          {sources.map((src) => {
+                            const active = effectiveSourceFilter === src.id;
+                            const activeInSource = src.activeAccountCount ?? src.accountCount;
+                            const empty = src.models.length === 0;
                             return (
-                              <div key={source.id} className="kx-pp-group">
-                                <div className="kx-pp-group-hd">
-                                  <div className="kx-pp-group-l">
-                                    <span className="kx-pp-group-title">{source.label}</span>
-                                    <span className="kx-pp-group-count kx-mono">
-                                      {selectedInGroup} / {models.length}
-                                    </span>
-                                    <span className="kx-pp-group-acct">
-                                      {t.groupAccounts(source.activeAccountCount || source.accountCount)}
-                                    </span>
-                                  </div>
-                                  <button
-                                    type="button"
-                                    className="kx-pp-group-btn"
-                                    onClick={() => toggleGroupModels(source, models)}
-                                  >
-                                    {allInGroup ? t.groupClear : t.groupSelectAll}
-                                  </button>
-                                </div>
-                                <div className="kx-pp-group-rows">
-                                  {models.map((item) => {
-                                    const checked = selectedModelSet.has(item.prefixedId);
-                                    const shownId = mode === 'unified' ? item.prefixedId : item.id;
-                                    const ctxTxt = formatContextWindow(item.contextWindow);
-                                    const maxTxt = formatContextWindow(item.maxTokens);
-                                    const hasThinking =
-                                      Array.isArray(item.thinkingLevels) && item.thinkingLevels.length > 0;
-                                    return (
-                                      <button
-                                        key={item.prefixedId}
-                                        type="button"
-                                        role="checkbox"
-                                        aria-checked={checked}
-                                        className={`kx-pp-model-row ${checked ? 'is-selected' : ''}`}
-                                        onClick={() => toggleModelKey(item)}
-                                      >
-                                        <span
-                                          className={`kx-pp-check ${checked ? 'is-checked' : ''}`}
-                                          aria-hidden="true"
-                                        >
-                                          {checked && <CheckIcon size={9} />}
-                                        </span>
-                                        <span className="kx-pp-model-copy">
-                                          <span className="kx-pp-model-name" title={item.name}>
-                                            {item.name}
-                                          </span>
-                                          <span className="kx-pp-model-id kx-mono" title={shownId}>
-                                            {shownId}
-                                          </span>
-                                        </span>
-                                        <span className="kx-pp-model-badges">
-                                          {ctxTxt && (
-                                            <span className="kx-pp-meta-pill is-ctx kx-mono">{ctxTxt}</span>
-                                          )}
-                                          {maxTxt && (
-                                            <span className="kx-pp-meta-pill kx-mono">
-                                              {t.badgeMaxTokens(maxTxt)}
-                                            </span>
-                                          )}
-                                          {item.supportsImages && (
-                                            <span className="kx-pp-meta-pill is-cap">{t.badgeVision}</span>
-                                          )}
-                                          {hasThinking && (
-                                            <span className="kx-pp-meta-pill is-think">{t.badgeThinking}</span>
-                                          )}
-                                        </span>
-                                      </button>
-                                    );
-                                  })}
-                                </div>
-                              </div>
+                              <button
+                                key={src.id}
+                                type="button"
+                                aria-pressed={active}
+                                title={t.sourceFilterTooltip(
+                                  activeInSource,
+                                  src.accountCount,
+                                  src.models.length,
+                                )}
+                                className={`kx-pp-seg-pill ${active ? 'is-active' : ''} ${
+                                  empty ? 'is-empty' : ''
+                                }`}
+                                onClick={() => setActiveSourceFilter(src.id)}
+                              >
+                                <span>{src.label}</span>
+                                <span className="kx-pp-seg-cnt kx-mono">{src.models.length}</span>
+                              </button>
                             );
                           })}
                         </div>
-                      )}
-                    </section>
+
+                        <div className="kx-pp-filter-tools">
+                          <div className="kx-pp-search-wrap">
+                            <span className="kx-pp-search-ico" aria-hidden="true">
+                              <SearchIcon size={13} />
+                            </span>
+                            <input
+                              type="text"
+                              className="kx-input kx-pp-search-input"
+                              value={modelSearch}
+                              placeholder={t.searchPlaceholder}
+                              aria-label={t.searchPlaceholder}
+                              spellCheck={false}
+                              autoComplete="off"
+                              onChange={(ev) => setModelSearch(ev.target.value)}
+                            />
+                            {modelSearch && (
+                              <button
+                                type="button"
+                                className="kx-pp-search-clear"
+                                aria-label={t.searchClearAria}
+                                onClick={() => setModelSearch('')}
+                              >
+                                <CloseIcon size={12} />
+                              </button>
+                            )}
+                          </div>
+                          <div className="kx-pp-quick-acts">
+                            <button
+                              type="button"
+                              className="kx-pp-mini-btn is-accent"
+                              title={t.btnRecommendedHint}
+                              disabled={totalCatalogModels === 0}
+                              onClick={handlePickRecommended}
+                            >
+                              {t.btnRecommended}
+                            </button>
+                            <button
+                              type="button"
+                              className="kx-pp-mini-btn"
+                              title={t.btnSelectAllVisibleHint}
+                              disabled={allVisibleKeys.length === 0}
+                              onClick={handleSelectAllVisible}
+                            >
+                              {t.btnSelectAllVisible}
+                            </button>
+                            <button
+                              type="button"
+                              className="kx-pp-mini-btn"
+                              disabled={selectedModelKeys.length === 0}
+                              onClick={handleClearModels}
+                            >
+                              {t.btnClearAll}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* 4. Model Card Grid / Empty State */}
+                    {totalCatalogModels === 0 ? (
+                      <div className="kx-pp-empty-box">
+                        <div className="kx-pp-empty-title">{t.emptyCatalogTitle}</div>
+                        <div className="kx-pp-empty-desc">{t.emptyCatalogDesc}</div>
+                        {accountSummarySources.length > 0 && (
+                          <div className="kx-pp-expired-list">
+                            {accountSummarySources.map((src) => (
+                              <div
+                                key={src.id}
+                                className={`kx-pp-expired-item ${src.expired > 0 ? '' : 'is-neutral'}`}
+                              >
+                                <span>
+                                  {src.expired > 0
+                                    ? t.emptySourceExpired(src.label, src.expired)
+                                    : t.emptySourceInactive(src.label, src.total)}
+                                  {src.lastError ? ` (${src.lastError})` : ''}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                        <button
+                          type="button"
+                          className="kx-btn kx-btn-sm kx-btn-primary"
+                          onClick={() => handleSelectTab('panel')}
+                        >
+                          {t.emptyCatalogCta}
+                        </button>
+                      </div>
+                    ) : visibleModelEntries.length === 0 ? (
+                      <div className="kx-pp-inline-empty">{t.emptySearch}</div>
+                    ) : (
+                      <div className="kx-pp-model-grid">
+                        {visibleModelEntries.map(({ source, item }) => {
+                          const checked = selectedModelSet.has(item.prefixedId);
+                          const shownId = mode === 'unified' ? item.prefixedId : item.id;
+                          const ctxTxt = formatContextWindow(item.contextWindow);
+                          const maxTxt = formatContextWindow(item.maxTokens);
+                          const hasThinking =
+                            Array.isArray(item.thinkingLevels) && item.thinkingLevels.length > 0;
+                          return (
+                            <div
+                              key={item.prefixedId}
+                              role="checkbox"
+                              aria-checked={checked}
+                              tabIndex={0}
+                              className={`kx-pp-model-card ${checked ? 'is-selected' : ''}`}
+                              onClick={() => toggleModelKey(item)}
+                              onKeyDown={(ev) => {
+                                if (ev.key === ' ' || ev.key === 'Enter') {
+                                  ev.preventDefault();
+                                  toggleModelKey(item);
+                                }
+                              }}
+                            >
+                              <div className="kx-pp-model-card-top">
+                                <span className="kx-pp-model-name" title={item.name}>
+                                  {item.name}
+                                </span>
+                                <span
+                                  className={`kx-pp-circle-check ${checked ? 'is-checked' : ''}`}
+                                  aria-hidden="true"
+                                >
+                                  {checked && <CheckIcon size={10} />}
+                                </span>
+                              </div>
+                              <div className="kx-pp-model-id kx-mono" title={shownId}>
+                                {shownId}
+                              </div>
+                              <div className="kx-pp-model-card-foot">
+                                {ctxTxt && (
+                                  <span className="kx-pp-meta-pill is-ctx kx-mono">{ctxTxt}</span>
+                                )}
+                                {maxTxt && (
+                                  <span className="kx-pp-meta-pill kx-mono">
+                                    {t.badgeMaxTokens(maxTxt)}
+                                  </span>
+                                )}
+                                {item.supportsImages && (
+                                  <span className="kx-pp-meta-pill is-cap">{t.badgeVision}</span>
+                                )}
+                                {hasThinking && (
+                                  <span className="kx-pp-meta-pill is-think">{t.badgeThinking}</span>
+                                )}
+                                {effectiveSourceFilter === 'all' && (
+                                  <span className="kx-pp-meta-pill is-source" title={source.label}>
+                                    {source.label}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
 
                     {/* Inline Test Result or Sync Error */}
                     {testResult && (
                       <div
+                        ref={testResultRef}
                         className={`kx-pp-test-res ${testResult.ok ? 'is-ok' : 'is-err'}`}
                         role="status"
                       >
@@ -2421,7 +3943,7 @@ function PluginPackPanelModal({
                     )}
 
                     {syncError && (
-                      <div className="kx-inline-err" role="alert">
+                      <div ref={syncErrorRef} className="kx-inline-err" role="alert">
                         {syncError}
                       </div>
                     )}
@@ -2464,9 +3986,14 @@ function PluginPackPanelModal({
                         {t.btnDisconnect}
                       </button>
                     ))}
-                  {!confirmDisconnect && lastSyncClock && (
-                    <span className="kx-pp-ft-meta">{t.lastSyncedAt(lastSyncClock)}</span>
-                  )}
+                  {!confirmDisconnect &&
+                    (hasUnsavedChanges && isConnected ? (
+                      <span className="kx-pp-unsaved-pill" role="status">
+                        {t.unsavedChangesPill(selectedModelKeys.length)}
+                      </span>
+                    ) : isConnected && lastSyncClock ? (
+                      <span className="kx-pp-ft-meta">{t.lastSyncedAt(lastSyncClock)}</span>
+                    ) : null)}
                 </div>
 
                 <div className="kx-pp-ft-acts">
@@ -2561,12 +4088,12 @@ export function PluginPackCardAction({
   }, [client, toast, locale]);
 
   useEffect(() => {
-    if (snap.loadedAt === 0 && !snap.loading) {
+    if (snap.loadedAt === 0 && !snap.loading && !snap.error) {
       void pluginPanelStore.load(false).catch(() => {
-        // fail-soft while local backend starts
+        // fail-soft with backoff inside pluginPanelStore while local backend starts
       });
     }
-  }, [snap.loadedAt, snap.loading]);
+  }, [snap.loadedAt, snap.loading, snap.error]);
 
   useEffect(() => {
     if (prevEnabledRef.current !== enabled) {
@@ -2584,16 +4111,14 @@ export function PluginPackCardAction({
     [snap.panels, pluginId],
   );
 
-  if (!panel) {
+  if (!panel || !enabled) {
     return null;
-  }
-
-  if (!enabled) {
-    return <PluginPackPanelModalHost locale={locale} client={client} toast={toast} />;
   }
 
   const sync = panel.modelSync;
   const statusTone = panel.daemonStatus;
+  const isStartAndConnect =
+    panel.daemonStatus === 'stopped' && !sync.connected && Boolean(sync.autoSyncEnabled);
 
   return (
     <>
@@ -2643,7 +4168,7 @@ export function PluginPackCardAction({
             openPluginPanelModal(pluginId, 'panel', { locale, client, toast });
           }}
         >
-          <span>{t.cardOpenPanel}</span>
+          <span>{isStartAndConnect ? t.cardStartAndConnect : t.cardOpenPanel}</span>
           <span className="kx-pp-chev" aria-hidden="true">
             ›
           </span>
@@ -2658,6 +4183,8 @@ export function PluginPackCardAction({
 // 9. Mount Point 2 — Plugin Pack Detail Drawer Section (`PluginPackDrawerSection`)
 // ---------------------------------------------------------------------------
 
+const DRAWER_ENABLE_BACKOFF_MS = [350, 900, 1800, 3200] as const;
+
 export function PluginPackDrawerSection({
   pluginId,
   installed = true,
@@ -2670,6 +4197,8 @@ export function PluginPackDrawerSection({
   const loc = normalizeLocale(locale);
   const t = COPY[loc];
   const snap = usePluginPanelsStore();
+  const prevEnabledRef = useRef<boolean>(enabled);
+  const [activating, setActivating] = useState(false);
 
   useEffect(() => {
     registerAmbientContext(client, toast, locale);
@@ -2679,6 +4208,56 @@ export function PluginPackDrawerSection({
     void pluginPanelStore.load(true).catch(() => {
       // fail-soft
     });
+  }, [pluginId]);
+
+  useEffect(() => {
+    const prev = prevEnabledRef.current;
+    prevEnabledRef.current = enabled;
+    if (!enabled) {
+      setActivating(false);
+      if (prev) {
+        void pluginPanelStore.load(true).catch(() => {});
+      }
+      return;
+    }
+    if (!prev && enabled) {
+      let cancelled = false;
+      let attempt = 0;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      setActivating(true);
+
+      const poll = () => {
+        if (cancelled || attempt >= DRAWER_ENABLE_BACKOFF_MS.length) {
+          if (!cancelled) setActivating(false);
+          return;
+        }
+        const delay = DRAWER_ENABLE_BACKOFF_MS[attempt++];
+        timer = setTimeout(() => {
+          if (cancelled) return;
+          void pluginPanelStore
+            .load(true)
+            .then((panels) => {
+              if (cancelled) return;
+              const match = panels.find((p) => p.pluginId === pluginId);
+              if (match && match.enabled && match.daemonStatus !== 'starting') {
+                setActivating(false);
+                return;
+              }
+              poll();
+            })
+            .catch(() => {
+              if (!cancelled) poll();
+            });
+        }, delay);
+      };
+
+      poll();
+      return () => {
+        cancelled = true;
+        if (timer !== null) clearTimeout(timer);
+      };
+    }
+    return undefined;
   }, [pluginId, enabled]);
 
   const panel = useMemo(
@@ -2690,22 +4269,29 @@ export function PluginPackDrawerSection({
     return null;
   }
 
-  const isEnabled = enabled && panel.enabled;
+  const isEnabled = enabled && (panel.enabled || activating);
+  const isActivating = activating && (!panel.enabled || panel.daemonStatus === 'starting');
   const sync = panel.modelSync;
+  const isStartAndConnect =
+    panel.daemonStatus === 'stopped' && !sync.connected && Boolean(sync.autoSyncEnabled);
 
-  const daemonPillClass = !isEnabled
+  const daemonPillClass = !enabled
     ? 'is-stopped'
-    : `is-${panel.daemonStatus}`;
+    : isActivating
+      ? 'is-starting'
+      : `is-${panel.daemonStatus}`;
 
-  const daemonPillText = !isEnabled
+  const daemonPillText = !enabled
     ? t.drawerEnablePrompt
-    : panel.daemonStatus === 'running'
-      ? t.drawerDaemonRunning(panel.port, panel.totalAccounts, panel.totalModels)
-      : panel.daemonStatus === 'starting'
-        ? t.drawerDaemonStarting
-        : panel.daemonStatus === 'error'
-          ? t.drawerDaemonError
-          : t.drawerDaemonStopped;
+    : isActivating
+      ? t.drawerDaemonStarting
+      : panel.daemonStatus === 'running'
+        ? t.drawerDaemonRunning(panel.port, panel.totalAccounts, panel.totalModels)
+        : panel.daemonStatus === 'starting'
+          ? t.drawerDaemonStarting
+          : panel.daemonStatus === 'error'
+            ? t.drawerDaemonError
+            : t.drawerDaemonStopped;
 
   return (
     <>
@@ -2717,7 +4303,7 @@ export function PluginPackDrawerSection({
             </span>
             <span className="kx-pp-drawer-title">{t.drawerTitle}</span>
           </div>
-          {!isEnabled && onEnable && (
+          {!enabled && onEnable && (
             <button type="button" className="kx-pp-mini-btn is-accent" onClick={onEnable}>
               {t.drawerEnableBtn}
             </button>
@@ -2761,10 +4347,20 @@ export function PluginPackDrawerSection({
             disabled={!isEnabled}
             onClick={() => openPluginPanelModal(pluginId, 'panel', { locale, client, toast })}
           >
-            <PanelIcon size={13} />
-            <span>{t.drawerOpenPanelBtn}</span>
+            {isActivating ? (
+              <span className="kx-spinner kx-spinner-xs" aria-hidden="true" />
+            ) : (
+              <PanelIcon size={13} />
+            )}
+            <span>
+              {isActivating
+                ? t.drawerActivatingBtn
+                : isStartAndConnect
+                  ? t.drawerStartAndConnectBtn
+                  : t.drawerOpenPanelBtn}
+            </span>
           </button>
-          {sync.supported && (
+          {sync.supported && !(isStartAndConnect && isEnabled) && (
             <button
               type="button"
               className="kx-btn kx-btn-sm kx-btn-secondary kx-pp-drawer-btn"
@@ -2870,7 +4466,7 @@ export function PluginPackModelsSection({
               } else if (panel.daemonStatus === 'running') {
                 statusClass = isConnected ? 'is-ok' : 'is-info';
                 statusText = isConnected
-                  ? t.modelsSecStatusRunningSynced(panel.totalAccounts, sync.syncedModelCount)
+                  ? t.modelsSecStatusRunningSynced(sync.syncedModelCount)
                   : t.modelsSecStatusRunningIdle(panel.totalAccounts);
               } else if (panel.daemonStatus === 'starting') {
                 statusClass = 'is-warn';
@@ -2906,24 +4502,32 @@ export function PluginPackModelsSection({
                   <div className="ms-sec-row-ctrl kx-pp-sec-acts">
                     <button
                       type="button"
-                      className="ms-sec-cfg-btn is-edit"
+                      className={`ms-sec-cfg-btn ${
+                        panel.daemonStatus === 'stopped' && !isConnected && sync.autoSyncEnabled
+                          ? 'is-primary'
+                          : 'is-edit'
+                      }`}
                       onClick={() =>
                         openPluginPanelModal(panel.pluginId, 'panel', { locale, client, toast })
                       }
                     >
-                      {t.modelsSecOpenPanel}
+                      {panel.daemonStatus === 'stopped' && !isConnected && sync.autoSyncEnabled
+                        ? t.modelsSecStartAndConnect
+                        : t.modelsSecOpenPanel}
                     </button>
-                    <button
-                      type="button"
-                      className={`ms-sec-cfg-btn ${
-                        isDrifted || !isConnected ? 'is-primary' : 'is-edit'
-                      }`}
-                      onClick={() =>
-                        openPluginPanelModal(panel.pluginId, 'models', { locale, client, toast })
-                      }
-                    >
-                      {isDrifted ? t.modelsSecUpdateSync : t.modelsSecSyncModels}
-                    </button>
+                    {!(panel.daemonStatus === 'stopped' && !isConnected && sync.autoSyncEnabled) && (
+                      <button
+                        type="button"
+                        className={`ms-sec-cfg-btn ${
+                          isDrifted || !isConnected ? 'is-primary' : 'is-edit'
+                        }`}
+                        onClick={() =>
+                          openPluginPanelModal(panel.pluginId, 'models', { locale, client, toast })
+                        }
+                      >
+                        {isDrifted ? t.modelsSecUpdateSync : t.modelsSecSyncModels}
+                      </button>
+                    )}
                   </div>
                 </div>
               );

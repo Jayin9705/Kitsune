@@ -50,12 +50,19 @@ import {
   type PluginPackPanelModalHostProps,
   type PluginPanelModalTab,
 } from './PluginPackPanel';
+import {
+  PluginPackComposerQuotaPill as PluginPackComposerQuotaPillInner,
+  PluginPackPickerQuotaBadge as PluginPackPickerQuotaBadgeInner,
+  type PluginPackComposerQuotaPillProps,
+  type PluginPackPickerQuotaBadgeProps,
+} from './PluginPackQuotaHud';
 import { RailUpdateBadge as RailUpdateBadgeInner, type RailUpdateBadgeProps } from './RailUpdateBadge';
 import { SystemExtras as SystemExtrasInner, type SystemExtrasProps } from './SystemExtras';
 
 interface BoundaryProps {
   silent?: boolean;
-  fallback?: React.ReactNode;
+  fallback?: React.ReactNode | ((error: Error, reset: () => void) => React.ReactNode);
+  onError?: (error: Error, info: React.ErrorInfo) => void;
   children: React.ReactNode;
 }
 
@@ -73,8 +80,24 @@ class ExtrasErrorBoundary extends React.Component<BoundaryProps, BoundaryState> 
     return { error };
   }
 
+  componentDidCatch(error: Error, info: React.ErrorInfo): void {
+    if (this.props.onError) {
+      try {
+        this.props.onError(error, info);
+      } catch {
+        // ignore callback error
+      }
+    } else if (!this.props.silent) {
+      console.error('[kitsune-extras] render error:', error, info.componentStack);
+    }
+  }
+
   render(): React.ReactNode {
     if (this.state.error) {
+      const reset = () => this.setState({ error: null });
+      if (typeof this.props.fallback === 'function') {
+        return this.props.fallback(this.state.error, reset);
+      }
       if (this.props.fallback !== undefined) return this.props.fallback;
       if (this.props.silent) return null;
       return (
@@ -211,9 +234,74 @@ export function PluginPackModelsSection(props: PluginPackModelsSectionProps): Re
   );
 }
 
-export function PluginPackPanelModalHost(props: PluginPackPanelModalHostProps): React.ReactElement {
+export function PluginPackComposerQuotaPill(
+  props: PluginPackComposerQuotaPillProps,
+): React.ReactElement {
   return (
     <ExtrasErrorBoundary silent>
+      <PluginPackComposerQuotaPillInner {...props} />
+    </ExtrasErrorBoundary>
+  );
+}
+
+export function PluginPackPickerQuotaBadge(
+  props: PluginPackPickerQuotaBadgeProps,
+): React.ReactElement {
+  return (
+    <ExtrasErrorBoundary silent>
+      <PluginPackPickerQuotaBadgeInner {...props} />
+    </ExtrasErrorBoundary>
+  );
+}
+
+export function PluginPackPanelModalHost(props: PluginPackPanelModalHostProps): React.ReactElement {
+  return (
+    <ExtrasErrorBoundary
+      onError={(error, info) => {
+        console.error('[kitsune-extras] PluginPackPanelModalHost crashed:', error, info.componentStack);
+        props.toast?.(`Plugin panel error: ${error.message}`, false);
+      }}
+      fallback={(error, reset) => (
+        <div
+          className="kx-pp-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Plugin panel error"
+          onMouseDown={(ev) => {
+            if (ev.target === ev.currentTarget) {
+              closePluginPanelModal();
+              reset();
+            }
+          }}
+        >
+          <div className="kx-pp-modal kx-pp-modal-crash">
+            <div className="kx-pp-center-state">
+              <div className="kx-pp-center-title">Plugin Panel Render Error</div>
+              <div className="kx-pp-center-err">{error.message}</div>
+              <div className="kx-pp-ft-acts">
+                <button
+                  type="button"
+                  className="kx-btn kx-btn-sm kx-btn-secondary"
+                  onClick={reset}
+                >
+                  Retry
+                </button>
+                <button
+                  type="button"
+                  className="kx-btn kx-btn-sm kx-btn-primary"
+                  onClick={() => {
+                    closePluginPanelModal();
+                    reset();
+                  }}
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    >
       <PluginPackPanelModalHostInner {...props} />
     </ExtrasErrorBoundary>
   );
@@ -235,9 +323,11 @@ export type {
   NativeBrandIconProps,
   NativeMarkdownProps,
   PluginPackCardActionProps,
+  PluginPackComposerQuotaPillProps,
   PluginPackDrawerSectionProps,
   PluginPackModelsSectionProps,
   PluginPackPanelModalHostProps,
+  PluginPackPickerQuotaBadgeProps,
   PluginPanelModalTab,
   RailUpdateBadgeProps,
   SystemExtrasProps,

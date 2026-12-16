@@ -842,6 +842,25 @@ editRendererFile('assets/triage-pending-lCQ0IVcJ.js', (s, f) => {
     replace: 'pe=!1,/*kitsune-html-preview-ln-v1*/',
     already: '/*kitsune-html-preview-ln-v1*/',
   });
+  s = patchOnce(s, f, {
+    label: 'guard non-array relay.ownAuthRefused / credentiallessAgents in setup dialog (iet)',
+    find: 'const T=(n?.credentiallessAgents??[]).join(",");p.useEffect(()=>{M()},[T,M]);const C=(n?.ownAuthRefused??[]).join(","),',
+    replace:
+      'const T=(Array.isArray(n?.credentiallessAgents)?n.credentiallessAgents:[]).join(",");p.useEffect(()=>{M()},[T,M]);const C=(Array.isArray(n?.ownAuthRefused)?n.ownAuthRefused:[]).join(","),',
+    already: 'const C=(Array.isArray(n?.ownAuthRefused)?n.ownAuthRefused:[]).join(","),',
+  });
+  s = patchOnce(s, f, {
+    label: 'guard non-array relay.ownAuthRefused in Set construction',
+    find: 'l=new Set(n?.ownAuthRefused??[]);',
+    replace: 'l=new Set(Array.isArray(n?.ownAuthRefused)?n.ownAuthRefused:[]);',
+    already: 'l=new Set(Array.isArray(n?.ownAuthRefused)?n.ownAuthRefused:[]);',
+  });
+  s = patchOnce(s, f, {
+    label: 'guard non-array relay.ownAuthRefused in includes check',
+    find: '!!R?.ownAuthRefused?.includes(u.agent)',
+    replace: 'Array.isArray(R?.ownAuthRefused)&&R.ownAuthRefused.includes(u.agent)',
+    already: 'Array.isArray(R?.ownAuthRefused)&&R.ownAuthRefused.includes(u.agent)',
+  });
   return s;
 });
 
@@ -1904,6 +1923,34 @@ editRendererFile('assets/back-link-CjrrYOzb.js', (s, f) => {
     replace:
       't.jsxs("div",{className:"min-h-0 flex-1 overflow-y-auto px-6 pt-1.5",children:[/*kitsune-plugin-panel-nc-body-v1*/!u&&t.jsx(d.Suspense,{fallback:null,children:t.jsx(kitsunePluginPackDrawerLazy,{pluginId:e.id,installed:e.installed,enabled:!!(e.installed&&e.enabled),locale:s,client:kxClient,toast:kxToast,onEnable:!k&&e.installed&&!e.enabled?()=>c.onSetEnabled(!0):void 0})}),t.jsx(_x,{title:C(s,"包含","Contains","含まれる内容"),',
     already: '/*kitsune-plugin-panel-nc-body-v1*/',
+  });
+
+  // 3k. Live Plugin Account & Quota HUD (Composer toolbar pill + Model picker group badge):
+  //     1) Declare lazy `PluginPackComposerQuotaPill` (with hook-safe `ir()` client wrapper)
+  //        and `PluginPackPickerQuotaBadge` right before `Dde`.
+  //     2) Mount composer pill right AFTER `/*kitsune-dispatch-toolbar-v1*/` without altering
+  //        the preceding `Une` + `AgentDispatchToolbarControl` marker substring.
+  //     3) Mount picker group badge inside `Eb`'s `data-key-group` header `jo` children.
+  s = patchOnce(s, f, {
+    label: 'declare lazy PluginPackQuotaHud components before Dde',
+    find: 'kitsuneDispatchLiveLazy=d.lazy(()=>import("./kitsune-extras-ui.js").then(m=>({default:m.AgentDispatchLiveBanner})));function Dde({rows:e,sourceRow:n,cascadePos:s,leaving:a=!1,t:r}){',
+    replace:
+      'kitsuneDispatchLiveLazy=d.lazy(()=>import("./kitsune-extras-ui.js").then(m=>({default:m.AgentDispatchLiveBanner})));/*kitsune-plugin-quota-lazy-v1*/const kitsunePluginQuotaPillLazy=d.lazy(()=>import("./kitsune-extras-ui.js").then(m=>({default:m.PluginPackComposerQuotaPill}))),kitsunePluginPickerQuotaLazy=d.lazy(()=>import("./kitsune-extras-ui.js").then(m=>({default:m.PluginPackPickerQuotaBadge})));function kitsunePluginQuotaPillWrap(e){const n=ir()?.client??null;return t.jsx(d.Suspense,{fallback:null,children:t.jsx(kitsunePluginQuotaPillLazy,{...e,client:n})})}function Dde({rows:e,sourceRow:n,cascadePos:s,leaving:a=!1,t:r}){',
+    already: '/*kitsune-plugin-quota-lazy-v1*/',
+  });
+  s = patchOnce(s, f, {
+    label: 'mount PluginPackComposerQuotaPill right after AgentDispatchToolbarControl in Composer toolbar',
+    find: '/*kitsune-dispatch-toolbar-v1*/I&&$&&t.jsx(uS,',
+    replace:
+      '/*kitsune-dispatch-toolbar-v1*/t.jsx(kitsunePluginQuotaPillWrap,{agentId:p??null,modelId:x??null,models:m,routeLabel:Ta??null,busy:!!o,locale:li,toast:vn}),/*kitsune-plugin-quota-toolbar-v1*/I&&$&&t.jsx(uS,',
+    already: '/*kitsune-plugin-quota-toolbar-v1*/',
+  });
+  s = patchOnce(s, f, {
+    label: 'mount PluginPackPickerQuotaBadge inside Eb data-key-group header',
+    find: 'Ij(K.origin,x)&&t.jsx("span",{className:"ml-1.5 font-normal normal-case text-fg-5",children:Ij(K.origin,x)}),z&&t.jsx("span",{className:"ml-1.5 font-normal normal-case text-[var(--th-warn)]",children:x("hub.keyOffline")})]}),t.jsx("div",{className:z?"opacity-55":void 0,children:R6(K.models)',
+    replace:
+      'Ij(K.origin,x)&&t.jsx("span",{className:"ml-1.5 font-normal normal-case text-fg-5",children:Ij(K.origin,x)}),z&&t.jsx("span",{className:"ml-1.5 font-normal normal-case text-[var(--th-warn)]",children:x("hub.keyOffline")}),/*kitsune-plugin-quota-picker-v1*/t.jsx(d.Suspense,{fallback:null,children:t.jsx(kitsunePluginPickerQuotaLazy,{providerId:K.id,providerName:K.name,locale:oe.getState().locale,onClosePicker:()=>n("closed")})})]}),t.jsx("div",{className:z?"opacity-55":void 0,children:R6(K.models)',
+    already: '/*kitsune-plugin-quota-picker-v1*/',
   });
 
   return s;

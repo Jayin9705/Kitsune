@@ -8,7 +8,20 @@ import fallbackAgentsCatalog from '../shared/agents.json';
 import type {
   PluginModelSyncMode,
   PluginModelSyncProtocol,
+  PluginPanelAccountActionRequest,
+  PluginPanelAccountActionResponse,
+  PluginPanelAccountCheckin,
+  PluginPanelAccountCreditPackage,
+  PluginPanelAccountCredits,
+  PluginPanelAccountEntry,
+  PluginPanelAccountSourceBucket,
+  PluginPanelAccountSourceSummary,
+  PluginPanelAccountSummary,
+  PluginPanelAccountsResponse,
+  PluginPanelAccountsSnapshot,
   PluginPanelAgentOption,
+  PluginPanelAutoSyncSkipReason,
+  PluginPanelAutoSyncSpec,
   PluginPanelDaemonSpec,
   PluginPanelDaemonState,
   PluginPanelDataDirSpec,
@@ -111,8 +124,12 @@ export interface PluginPanelServiceOptions {
   startupPollIntervalMs?: number;
   /** Override shutdown poll timeout (ms, default 2000). */
   shutdownTimeoutMs?: number;
-  /** Override lockfile stale age threshold (ms, default 20000). */
+  /** Override lockfile stale age threshold (ms, default 20000; clamped <= startupTimeoutMs). */
   lockStaleMs?: number;
+  /** Override grace period after a daemon exits with code 0 before failing startup (ms, default 500). */
+  codeZeroGraceMs?: number;
+  /** Test-only override: allow proxy requests when socket `remoteAddress` is absent (default false, fail-closed). */
+  allowMissingRemoteAddress?: boolean;
 }
 
 export interface PluginPanelMountContext extends PluginPanelServiceOptions {
@@ -140,6 +157,7 @@ interface DiscoveredPluginPanel {
   manifestPath: string;
   manifest: PluginPanelManifest;
   dataDir: string;
+  dataDirEnvVar?: string;
   runtimeFile: string;
   lockFile: string;
   expandedArgs: string[];
@@ -151,6 +169,7 @@ interface DaemonRuntimeFile {
   baseUrl?: string;
   panelUrl?: string;
   internalToken?: string;
+  startedAt?: string;
   version?: string;
   [key: string]: unknown;
 }
@@ -198,6 +217,7 @@ interface PersistedPluginSyncRecord {
   lastBaseUrl: string | null;
   lastApiKeyHash: string | null;
   lastSyncedAt: string | null;
+  userDisconnected?: boolean;
 }
 
 interface PluginPanelSyncStoreFile {
@@ -249,10 +269,17 @@ const DEFAULT_STARTUP_TIMEOUT_MS = 15_000;
 const DEFAULT_STARTUP_POLL_MS = 150;
 const DEFAULT_SHUTDOWN_TIMEOUT_MS = 2000;
 const DEFAULT_LOCK_STALE_MS = 20_000;
+const DEFAULT_CODE_ZERO_GRACE_MS = 500;
+const DAEMON_BOOT_LOG_TAIL_CHARS = 800;
 const WATCHER_DEBOUNCE_MS = 400;
 const MAX_PROXY_REQUEST_BYTES = 4 * 1024 * 1024;
 const MAX_PROXY_RESPONSE_BYTES = 16 * 1024 * 1024;
 const PROXY_UPSTREAM_TIMEOUT_MS = 30_000;
+const PROXY_INVOKE_TIMEOUT_MS = 120_000;
+const ACCOUNTS_CACHE_TTL_MS = 10_000;
+const ACCOUNTS_FETCH_TIMEOUT_MS = 3500;
+const ACCOUNT_ACTION_TIMEOUT_MS = 15_000;
+const DEFAULT_INTERNAL_TOKEN_HEADER = 'X-Kitsune-Internal-Token';
 const STATE_CHANGING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 const ALLOWED_PROXY_METHODS = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE']);
 const SAFE_FORWARDED_REQ_HEADERS = [
@@ -263,6 +290,32 @@ const SAFE_FORWARDED_REQ_HEADERS = [
   'if-none-match',
   'if-modified-since',
 ] as const;
+const SAFE_FORWARDED_RES_HEADERS = [
+  'content-encoding',
+  'content-disposition',
+  'last-modified',
+  'vary',
+  'retry-after',
+  'x-content-type-options',
+] as const;
+const DANGEROUS_NODE_LONG_FLAGS = new Set([
+  '--eval',
+  '--print',
+  '--require',
+  '--import',
+  '--loader',
+  '--experimental-loader',
+  '--inspect',
+  '--inspect-brk',
+  '--inspect-port',
+  '--inspect-wait',
+  '--input-type',
+  '--env-file',
+  '--env-file-if-exists',
+  '--conditions',
+  '--preload',
+]);
+const DANGEROUS_NODE_SHORT_FLAGS = new Set(['e', 'p', 'r', 'C']);
 
 // ============================================================================
 // Pure Utility & Security Helpers (Exported for Unit Testing)
@@ -287,6 +340,54 @@ function isPathInside(rootDir: string, candidatePath: string): boolean {
   }
   const rel = path.relative(resolvedRoot, resolvedCandidate);
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+function isPathInsideReal(rootDir: string, candidatePath: string): boolean {
+  if (!isPathInside(rootDir, candidatePath)) return false;
+  try {
+    const resolvedRoot = fs.existsSync(rootDir) ? fs.realpathSync(rootDir) : path.resolve(rootDir);
+    if (fs.existsSync(candidatePath)) {
+      return isPathInside(resolvedRoot, fs.realpathSync(candidatePath));
+    }
+    // Walk up to the nearest existing ancestor so symlinked parent directories cannot escape rootDir.
+    let probe = path.resolve(candidatePath);
+    for (let i = 0; i < 64; i += 1) {
+      const parent = path.dirname(probe);
+      if (parent === probe) break;
+      probe = parent;
+      if (fs.existsSync(probe)) {
+        return isPathInside(resolvedRoot, fs.realpathSync(probe));
+      }
+    }
+  } catch {
+    return false;
+  }
+  return true;
+}
+
+function isPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException)?.code === 'EPERM';
+  }
+}
+
+function toOptionalCount(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.floor(value)) : null;
+}
+
+function normalizeAutoSyncSpec(
+  spec: boolean | PluginPanelAutoSyncSpec | undefined,
+): PluginPanelAutoSyncSpec & { enabled: boolean } {
+  if (spec === true) return { enabled: true };
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return { enabled: false };
+  return {
+    ...spec,
+    enabled: Boolean(spec.enabled),
+  };
 }
 
 function safeReadJson<T>(filePath: string): T | null {
@@ -339,12 +440,41 @@ function isSafeRelativeFilename(name: unknown): name is string {
   return true;
 }
 
+function decodePathIteratively(p: string, maxRounds = 5): string | null {
+  let current = p;
+  for (let i = 0; i < maxRounds; i += 1) {
+    let next: string;
+    try {
+      next = decodeURIComponent(current);
+    } catch {
+      return null;
+    }
+    if (next === current) break;
+    current = next;
+  }
+  return current;
+}
+
 function isSafePathRoute(p: unknown): p is string {
   if (typeof p !== 'string') return false;
   if (!p.startsWith('/') || p.startsWith('//')) return false;
-  if (/[\0\r\n]/.test(p)) return false;
-  const segments = p.split('/');
-  if (segments.some((s) => s === '..')) return false;
+  if (/[\0\r\n\\]/.test(p)) return false;
+  let current = p;
+  for (let round = 0; round <= 5; round += 1) {
+    if (!current.startsWith('/') || current.startsWith('//')) return false;
+    if (/[\0\r\n\\]/.test(current)) return false;
+    const segments = current.split('/');
+    if (segments.some((s) => s === '..')) return false;
+    if (round === 5) break;
+    let next: string;
+    try {
+      next = decodeURIComponent(current);
+    } catch {
+      return false;
+    }
+    if (next === current) break;
+    current = next;
+  }
   return true;
 }
 
@@ -387,19 +517,32 @@ export function stripFrameAncestorsCsp(csp: string): string {
   return directives.join('; ');
 }
 
-function isLoopbackRemoteAddress(addr: string | undefined): boolean {
-  if (!addr) return true; // In-memory/test context without socket info
+function isLoopbackRemoteAddress(addr: string | undefined, allowMissing = false): boolean {
+  if (!addr) return allowMissing;
   const trimmed = addr.trim().toLowerCase();
-  if (!trimmed) return true;
+  if (!trimmed) return allowMissing;
   if (trimmed === '::1' || trimmed === '127.0.0.1') return true;
   if (/^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(trimmed)) return true;
   if (/^::ffff:127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(trimmed)) return true;
   return false;
 }
 
+export function extractPortFromHostHeader(hostHeader: string | undefined): string {
+  if (!hostHeader) return '';
+  const trimmed = hostHeader.trim();
+  if (!trimmed || /[\0\r\n/\\@\s]/.test(trimmed)) return '';
+  try {
+    const parsed = new URL(`http://${trimmed}`);
+    return parsed.port;
+  } catch {
+    return '';
+  }
+}
+
 /**
  * Validates that a client `Origin` header on a state-changing proxy request belongs to
- * Kitsune's own loopback HTTP server (`http://127.0.0.1:<port>` or `http://localhost:<port>`).
+ * Kitsune's own loopback HTTP server (`http://127.0.0.1:<port>`, `http://localhost:<port>`,
+ * or `http://[::1]:<port>`).
  */
 export function isAllowedProxyOrigin(originHeader: string | undefined, expectedPort?: string): boolean {
   if (originHeader === undefined || originHeader === '') return true;
@@ -410,10 +553,45 @@ export function isAllowedProxyOrigin(originHeader: string | undefined, expectedP
     return false;
   }
   if (parsed.protocol !== 'http:') return false;
-  const host = parsed.hostname.toLowerCase();
-  if (host !== '127.0.0.1' && host !== 'localhost') return false;
-  if (expectedPort && parsed.port !== expectedPort) return false;
+  const rawHost = parsed.hostname.toLowerCase();
+  const host = rawHost.startsWith('[') && rawHost.endsWith(']') ? rawHost.slice(1, -1) : rawHost;
+  if (host !== '127.0.0.1' && host !== 'localhost' && host !== '::1') return false;
+  if (expectedPort) {
+    const originPort = parsed.port || '80';
+    if (originPort !== expectedPort) return false;
+  }
   return true;
+}
+
+export function sanitizeDaemonLoopbackUrl(
+  raw: unknown,
+  expectedPort: number,
+  fallback: string,
+  onReject?: (reason: string) => void,
+): string {
+  if (typeof raw !== 'string' || !raw.trim()) return fallback;
+  let parsed: URL;
+  try {
+    parsed = new URL(raw.trim());
+  } catch {
+    onReject?.(`invalid URL "${raw.trim()}"`);
+    return fallback;
+  }
+  if (parsed.protocol !== 'http:' || parsed.username !== '' || parsed.password !== '') {
+    onReject?.(`non-http or credentialed daemon URL "${parsed.origin}"`);
+    return fallback;
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (host !== '127.0.0.1' && host !== 'localhost') {
+    onReject?.(`non-loopback daemon URL host "${parsed.hostname}"`);
+    return fallback;
+  }
+  const effectivePort = parsed.port ? Number(parsed.port) : 80;
+  if (effectivePort !== expectedPort) {
+    onReject?.(`daemon URL port ${effectivePort} does not match runtime port ${expectedPort}`);
+    return fallback;
+  }
+  return parsed.toString().replace(/\/+$/, '') || parsed.origin;
 }
 
 export function isAllowedProxySecFetchSite(secFetchSite: string | undefined): boolean {
@@ -505,6 +683,43 @@ export function resolvePluginDataDir(
 }
 
 /**
+ * Strips Kitsune-internal secret & runtime environment variables (`JAY_*`, `AGY_*`,
+ * `COMPUTER_USE_*`, and Kitsune-injected `NODE_PATH`) before spawning a plugin daemon,
+ * while preserving safe system env vars and any explicitly declared plugin env keys.
+ */
+export function scrubDaemonEnv(
+  baseEnv: NodeJS.ProcessEnv = process.env,
+  opts: { preserveKeys?: string[]; isElectron?: boolean } = {},
+): NodeJS.ProcessEnv {
+  const preserveUpper = new Set(
+    (opts.preserveKeys ?? []).map((k) => k.trim().toUpperCase()).filter(Boolean),
+  );
+  const out: NodeJS.ProcessEnv = {};
+  for (const [k, v] of Object.entries(baseEnv)) {
+    if (v === undefined) continue;
+    const upper = k.toUpperCase();
+    if (preserveUpper.has(upper)) {
+      out[k] = v;
+      continue;
+    }
+    if (
+      upper.startsWith('JAY_') ||
+      upper.startsWith('AGY_') ||
+      upper.startsWith('COMPUTER_USE_') ||
+      upper === 'NODE_PATH' ||
+      upper === 'ELECTRON_RUN_AS_NODE'
+    ) {
+      continue;
+    }
+    out[k] = v;
+  }
+  if (opts.isElectron) {
+    out.ELECTRON_RUN_AS_NODE = '1';
+  }
+  return out;
+}
+
+/**
  * Security allowlist for plugin daemon commands.
  * Only permits `'node'` and resolves it cleanly for both Electron portable (`ELECTRON_RUN_AS_NODE=1`
  * with `process.execPath`, working on machines without system Node.js) and standard Node.js runtimes.
@@ -516,18 +731,21 @@ export function resolveDaemonCommand(
     execPath: process.execPath,
     isElectron: Boolean((process.versions as Record<string, string | undefined>)?.electron),
   },
+  preserveEnvKeys?: string[],
 ): { command: string; env: NodeJS.ProcessEnv } {
   const normalized = String(command ?? '').trim().toLowerCase();
   if (normalized !== 'node') {
     throw new PluginPanelHttpError(400, `Unsupported daemon command "${command}": only "node" is permitted`);
   }
-  if (runtime.isElectron && runtime.execPath) {
+  const useElectron = Boolean(runtime.isElectron && runtime.execPath);
+  const cleanEnv = scrubDaemonEnv(baseEnv, {
+    preserveKeys: preserveEnvKeys,
+    isElectron: useElectron,
+  });
+  if (useElectron && runtime.execPath) {
     return {
       command: runtime.execPath,
-      env: {
-        ...baseEnv,
-        ELECTRON_RUN_AS_NODE: '1',
-      },
+      env: cleanEnv,
     };
   }
   if (runtime.execPath) {
@@ -535,14 +753,69 @@ export function resolveDaemonCommand(
     if (base === 'node' || base === 'node.exe') {
       return {
         command: runtime.execPath,
-        env: { ...baseEnv },
+        env: cleanEnv,
       };
     }
   }
   return {
     command: 'node',
-    env: { ...baseEnv },
+    env: cleanEnv,
   };
+}
+
+function isDangerousNodeFlag(arg: string): boolean {
+  if (!arg.startsWith('-') || arg === '-' || arg === '--') return false;
+  if (arg.startsWith('--')) {
+    const eqIdx = arg.indexOf('=');
+    const name = (eqIdx >= 0 ? arg.slice(0, eqIdx) : arg).toLowerCase();
+    return DANGEROUS_NODE_LONG_FLAGS.has(name);
+  }
+  const body = arg.slice(1);
+  const eqIdx = body.indexOf('=');
+  const flagsPart = eqIdx >= 0 ? body.slice(0, eqIdx) : body;
+  for (const ch of flagsPart) {
+    if (DANGEROUS_NODE_SHORT_FLAGS.has(ch)) return true;
+  }
+  return false;
+}
+
+export function rewriteProxyLocation(
+  rawLocation: string,
+  proxyPrefix: string,
+  upstreamPort: number,
+  currentUpstreamPath: string,
+): string | null {
+  const loc = rawLocation.trim();
+  if (!loc || /[\0\r\n]/.test(loc)) return null;
+  if (loc.startsWith('//') || loc.startsWith('/\\') || loc.startsWith('\\')) return null;
+  if (loc.startsWith('/')) {
+    return `${proxyPrefix}${loc}`;
+  }
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(loc)) {
+    let parsed: URL;
+    try {
+      parsed = new URL(loc);
+    } catch {
+      return null;
+    }
+    if (parsed.protocol !== 'http:' || parsed.username !== '' || parsed.password !== '') {
+      return null;
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (host !== '127.0.0.1' && host !== 'localhost') return null;
+    const effectivePort = parsed.port ? Number(parsed.port) : 80;
+    if (effectivePort !== upstreamPort) return null;
+    return `${proxyPrefix}${parsed.pathname}${parsed.search}${parsed.hash}`;
+  }
+  // Relative redirect (e.g. `./panel` or `../status`): resolve against upstream path
+  try {
+    const base = new URL(`http://127.0.0.1:${upstreamPort}${currentUpstreamPath.startsWith('/') ? currentUpstreamPath : '/'}`);
+    const resolved = new URL(loc, base);
+    if (resolved.origin !== base.origin) return null;
+    return `${proxyPrefix}${resolved.pathname}${resolved.search}${resolved.hash}`;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -573,14 +846,49 @@ export function parseAndValidatePanelManifest(
   if (!Array.isArray(d.args) || d.args.length === 0) return null;
   const args: string[] = [];
   const expandedArgs: string[] = [];
+  let foundScript = false;
+  let endOfNodeFlags = false;
   for (const rawArg of d.args) {
     if (typeof rawArg !== 'string' || !rawArg.trim() || /[\0\r\n]/.test(rawArg)) return null;
     args.push(rawArg);
     const usesRoot = rawArg.includes('${CLAUDE_PLUGIN_ROOT}');
     const expanded = rawArg.replace(/\$\{CLAUDE_PLUGIN_ROOT\}/g, installPath);
+
+    if (!foundScript) {
+      if (!endOfNodeFlags && expanded === '--') {
+        endOfNodeFlags = true;
+        expandedArgs.push(expanded);
+        continue;
+      }
+      if (!endOfNodeFlags && expanded.startsWith('-')) {
+        if (isDangerousNodeFlag(expanded)) {
+          return null;
+        }
+        if (usesRoot) {
+          const eqIdx = expanded.indexOf('=');
+          if (eqIdx > 0) {
+            const valPart = expanded.slice(eqIdx + 1);
+            if (!isPathInsideReal(installPath, path.resolve(installPath, valPart))) {
+              return null;
+            }
+          }
+        }
+        expandedArgs.push(expanded);
+        continue;
+      }
+      // First positional argument is the script entrypoint executed by Node: MUST resolve inside installPath.
+      const resolvedScript = path.resolve(installPath, expanded);
+      if (!isPathInsideReal(installPath, resolvedScript)) {
+        return null;
+      }
+      foundScript = true;
+      expandedArgs.push(resolvedScript);
+      continue;
+    }
+
     if (usesRoot) {
-      const resolvedArg = path.resolve(expanded);
-      if (!isPathInside(installPath, resolvedArg)) {
+      const resolvedArg = path.resolve(installPath, expanded);
+      if (!isPathInsideReal(installPath, resolvedArg)) {
         return null;
       }
       expandedArgs.push(resolvedArg);
@@ -588,6 +896,7 @@ export function parseAndValidatePanelManifest(
       expandedArgs.push(expanded);
     }
   }
+  if (!foundScript) return null;
 
   const rawDiscovery = d.discovery;
   if (!rawDiscovery || typeof rawDiscovery !== 'object' || Array.isArray(rawDiscovery)) return null;
@@ -630,7 +939,9 @@ export function parseAndValidatePanelManifest(
     if (!isSafePathRoute(shutdownPath)) return null;
     const method = typeof s.method === 'string' && s.method.trim() ? s.method.trim().toUpperCase() : 'POST';
     const tokenHeader =
-      typeof s.tokenHeader === 'string' && s.tokenHeader.trim() ? s.tokenHeader.trim() : 'X-WTQ-Internal-Token';
+      typeof s.tokenHeader === 'string' && s.tokenHeader.trim()
+        ? s.tokenHeader.trim()
+        : DEFAULT_INTERNAL_TOKEN_HEADER;
     const tokenField =
       typeof s.tokenField === 'string' && s.tokenField.trim() ? s.tokenField.trim() : 'internalToken';
     shutdownSpec = { method, path: shutdownPath, tokenHeader, tokenField };
@@ -653,10 +964,69 @@ export function parseAndValidatePanelManifest(
         ? ms.catalogEndpoint.trim()
         : undefined;
     if (catalogEndpoint && !isSafePathRoute(catalogEndpoint)) return null;
+    const accountsEndpoint =
+      typeof ms.accountsEndpoint === 'string' && ms.accountsEndpoint.trim()
+        ? ms.accountsEndpoint.trim()
+        : undefined;
+    if (accountsEndpoint && !isSafePathRoute(accountsEndpoint)) return null;
+    const accountActionEndpoint =
+      typeof ms.accountActionEndpoint === 'string' && ms.accountActionEndpoint.trim()
+        ? ms.accountActionEndpoint.trim()
+        : undefined;
+    if (accountActionEndpoint && !isSafePathRoute(accountActionEndpoint)) return null;
     const gatewayInfoInvokeChannel =
       typeof ms.gatewayInfoInvokeChannel === 'string' && ms.gatewayInfoInvokeChannel.trim()
         ? ms.gatewayInfoInvokeChannel.trim()
         : undefined;
+    let wireApi: string | undefined;
+    if (ms.wireApi !== undefined) {
+      if (typeof ms.wireApi !== 'string' || !ms.wireApi.trim() || /[\0\r\n]/.test(ms.wireApi)) {
+        return null;
+      }
+      wireApi = ms.wireApi.trim();
+    }
+    let autoSync: PluginPanelAutoSyncSpec | undefined;
+    if (ms.autoSync !== undefined) {
+      if (typeof ms.autoSync === 'boolean') {
+        autoSync = { enabled: ms.autoSync };
+      } else if (ms.autoSync && typeof ms.autoSync === 'object' && !Array.isArray(ms.autoSync)) {
+        const asObj = ms.autoSync as Record<string, unknown>;
+        const asEnabled = asObj.enabled === undefined ? true : Boolean(asObj.enabled);
+        let asMode: PluginModelSyncMode | undefined;
+        if (asObj.mode !== undefined) {
+          if (asObj.mode !== 'unified' && asObj.mode !== 'per-source') return null;
+          asMode = asObj.mode;
+        }
+        let asProtocol: PluginModelSyncProtocol | undefined;
+        if (asObj.protocol !== undefined) {
+          if (asObj.protocol !== 'openai-compatible' && asObj.protocol !== 'anthropic') return null;
+          asProtocol = asObj.protocol;
+        }
+        let asMax: number | undefined;
+        if (asObj.maxInitialModels !== undefined) {
+          if (typeof asObj.maxInitialModels !== 'number' || !Number.isFinite(asObj.maxInitialModels)) {
+            return null;
+          }
+          asMax = Math.max(1, Math.min(MAX_KITSUNE_PROFILES, Math.floor(asObj.maxInitialModels)));
+        }
+        let asAgents: string[] | undefined;
+        if (asObj.agents !== undefined) {
+          if (!Array.isArray(asObj.agents)) return null;
+          asAgents = Array.from(
+            new Set(asObj.agents.filter((a): a is string => typeof a === 'string').map((a) => a.trim()).filter(Boolean)),
+          );
+        }
+        autoSync = {
+          enabled: asEnabled,
+          ...(asMode ? { mode: asMode } : {}),
+          ...(asProtocol ? { protocol: asProtocol } : {}),
+          ...(asMax !== undefined ? { maxInitialModels: asMax } : {}),
+          ...(asAgents ? { agents: asAgents } : {}),
+        };
+      } else {
+        return null;
+      }
+    }
     modelSync = {
       enabled,
       defaultProviderName:
@@ -665,11 +1035,18 @@ export function parseAndValidatePanelManifest(
           : title,
       defaultProtocol,
       ...(catalogEndpoint ? { catalogEndpoint } : {}),
+      ...(accountsEndpoint ? { accountsEndpoint } : {}),
+      ...(accountActionEndpoint ? { accountActionEndpoint } : {}),
       ...(gatewayInfoInvokeChannel ? { gatewayInfoInvokeChannel } : {}),
       supportsPerSource: ms.supportsPerSource !== false,
       supportsAnthropic: ms.supportsAnthropic !== false,
+      ...(autoSync !== undefined ? { autoSync } : {}),
+      ...(wireApi ? { wireApi } : {}),
     };
   }
+
+  const stopOnDisable = d.stopOnDisable !== false;
+  const stopOnExit = d.stopOnExit !== undefined ? Boolean(d.stopOnExit) : stopOnDisable;
 
   const manifest: PluginPanelManifest = {
     schemaVersion: 1,
@@ -680,7 +1057,8 @@ export function parseAndValidatePanelManifest(
       command: 'node',
       args,
       autoStart: Boolean(d.autoStart),
-      stopOnDisable: d.stopOnDisable !== false,
+      stopOnDisable,
+      stopOnExit,
       startupTimeoutMs,
       discovery: {
         type: 'runtime-file',
@@ -772,6 +1150,166 @@ function loopbackHttpRequest(opts: {
   });
 }
 
+interface LoopbackStreamResult {
+  status: number;
+  headers: http.IncomingHttpHeaders;
+  isSse: boolean;
+  stream: ReadableStream<Uint8Array>;
+}
+
+function openLoopbackProxyRequest(opts: {
+  port: number;
+  method: string;
+  path: string;
+  headers?: Record<string, string>;
+  body?: Buffer | null;
+  timeoutMs: number;
+  signal?: AbortSignal;
+}): Promise<LoopbackStreamResult | RawHttpResult> {
+  return new Promise((resolve, reject) => {
+    if (opts.signal?.aborted) {
+      reject(new Error('Client aborted request'));
+      return;
+    }
+    const bodyBuf = opts.body ?? null;
+    const reqHeaders: Record<string, string> = {
+      host: `127.0.0.1:${opts.port}`,
+      ...(opts.headers ?? {}),
+    };
+    if (bodyBuf !== null && !Object.keys(reqHeaders).some((k) => k.toLowerCase() === 'content-length')) {
+      reqHeaders['content-length'] = String(bodyBuf.byteLength);
+    }
+
+    let settled = false;
+    const req = http.request(
+      {
+        hostname: '127.0.0.1',
+        port: opts.port,
+        method: opts.method,
+        path: opts.path,
+        headers: reqHeaders,
+        timeout: opts.timeoutMs,
+      },
+      (res) => {
+        const ct = typeof res.headers['content-type'] === 'string' ? res.headers['content-type'].toLowerCase() : '';
+        if (ct.includes('text/event-stream')) {
+          // Exempt SSE streaming responses from the fixed request timeout.
+          req.setTimeout(0);
+          res.setTimeout?.(0);
+          let streamClosed = false;
+          const cleanupAbort = () => {
+            if (opts.signal) opts.signal.removeEventListener('abort', onClientAbort);
+          };
+          const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+              res.on('data', (chunk: Buffer) => {
+                if (streamClosed) return;
+                try {
+                  controller.enqueue(new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength));
+                } catch {
+                  streamClosed = true;
+                  cleanupAbort();
+                  req.destroy();
+                }
+              });
+              res.on('end', () => {
+                if (streamClosed) return;
+                streamClosed = true;
+                cleanupAbort();
+                try {
+                  controller.close();
+                } catch {
+                  // already closed
+                }
+              });
+              res.on('error', (err) => {
+                if (streamClosed) return;
+                streamClosed = true;
+                cleanupAbort();
+                try {
+                  controller.error(err);
+                } catch {
+                  // already closed
+                }
+              });
+              res.on('close', () => {
+                if (streamClosed) return;
+                streamClosed = true;
+                cleanupAbort();
+                try {
+                  controller.close();
+                } catch {
+                  // already closed
+                }
+              });
+            },
+            cancel() {
+              streamClosed = true;
+              cleanupAbort();
+              req.destroy();
+            },
+          });
+          settled = true;
+          resolve({
+            status: res.statusCode ?? 200,
+            headers: res.headers,
+            isSse: true,
+            stream,
+          });
+          return;
+        }
+
+        const chunks: Buffer[] = [];
+        let totalBytes = 0;
+        res.on('data', (chunk: Buffer) => {
+          totalBytes += chunk.byteLength;
+          if (totalBytes > MAX_PROXY_RESPONSE_BYTES) {
+            req.destroy(new Error(`Upstream response exceeded ${MAX_PROXY_RESPONSE_BYTES} bytes`));
+            return;
+          }
+          chunks.push(chunk);
+        });
+        res.on('end', () => {
+          if (opts.signal) opts.signal.removeEventListener('abort', onClientAbort);
+          if (settled) return;
+          settled = true;
+          resolve({
+            status: res.statusCode ?? 502,
+            headers: res.headers,
+            body: Buffer.concat(chunks),
+          });
+        });
+        res.on('error', (err) => {
+          if (opts.signal) opts.signal.removeEventListener('abort', onClientAbort);
+          if (settled) return;
+          settled = true;
+          reject(err);
+        });
+      },
+    );
+
+    const onClientAbort = () => {
+      req.destroy(new Error('Client aborted request'));
+    };
+    opts.signal?.addEventListener('abort', onClientAbort, { once: true });
+
+    req.on('timeout', () => {
+      req.destroy(new Error(`Loopback request timed out after ${opts.timeoutMs}ms`));
+    });
+    req.on('error', (err) => {
+      if (opts.signal) opts.signal.removeEventListener('abort', onClientAbort);
+      if (settled) return;
+      settled = true;
+      reject(err);
+    });
+
+    if (bodyBuf !== null) {
+      req.write(bodyBuf);
+    }
+    req.end();
+  });
+}
+
 // ============================================================================
 // Plugin Panel Service
 // ============================================================================
@@ -790,6 +1328,8 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
   const startupPollIntervalMs = options.startupPollIntervalMs ?? DEFAULT_STARTUP_POLL_MS;
   const shutdownTimeoutMs = options.shutdownTimeoutMs ?? DEFAULT_SHUTDOWN_TIMEOUT_MS;
   const lockStaleMs = options.lockStaleMs ?? DEFAULT_LOCK_STALE_MS;
+  const codeZeroGraceMs = options.codeZeroGraceMs ?? DEFAULT_CODE_ZERO_GRACE_MS;
+  const allowMissingRemoteAddress = Boolean(options.allowMissingRemoteAddress);
 
   const panelSessionToken = crypto.randomBytes(32).toString('hex');
 
@@ -811,9 +1351,22 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
   const startingPromises = new Map<string, Promise<RunningDaemonInfo>>();
   const reconcilePromises = new Map<string, Promise<void>>();
   const startedByKitsune = new Set<string>();
+  const stopRequested = new Set<string>();
   const lastErrors = new Map<string, string | null>();
+  const accountsCache = new Map<string, { snapshot: PluginPanelAccountsSnapshot; fetchedAt: number }>();
+  const accountsInflight = new Map<string, Promise<PluginPanelAccountsSnapshot | null>>();
   let atomQueue: Promise<unknown> = Promise.resolve();
   const pluginLocks = new Map<string, Promise<unknown>>();
+
+  function invalidateAccountsCache(pluginId?: string): void {
+    if (pluginId) {
+      accountsCache.delete(pluginId);
+      accountsInflight.delete(pluginId);
+    } else {
+      accountsCache.clear();
+      accountsInflight.clear();
+    }
+  }
 
   function withAtomLock<T>(fn: () => Promise<T>): Promise<T> {
     const next = atomQueue.then(fn, fn);
@@ -841,14 +1394,36 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
 
   // ---- Discovery ----
 
-  function readInstalledPlugins(): InstalledPluginRow[] {
-    const parsed = safeReadJson<unknown>(installedFile);
-    if (!parsed) return [];
+  function readInstalledPlugins(): { rows: InstalledPluginRow[]; readable: boolean } {
+    let raw: string;
+    try {
+      raw = fs.readFileSync(installedFile, 'utf8');
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code === 'ENOENT') return { rows: [], readable: true };
+      log(`installed.json temporarily unreadable (${code ?? 'IO'}): ${err instanceof Error ? err.message : String(err)}`);
+      return { rows: [], readable: false };
+    }
+    if (!raw.trim()) {
+      log('installed.json is temporarily empty; skipping discovery snapshot');
+      return { rows: [], readable: false };
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (err) {
+      log(`installed.json JSON parse error (transient write?): ${err instanceof Error ? err.message : String(err)}`);
+      return { rows: [], readable: false };
+    }
+    if (!parsed || typeof parsed !== 'object') {
+      return { rows: [], readable: false };
+    }
     const list = Array.isArray(parsed)
       ? parsed
       : Array.isArray((parsed as { plugins?: unknown[] }).plugins)
         ? (parsed as { plugins: unknown[] }).plugins
-        : [];
+        : null;
+    if (!list) return { rows: [], readable: false };
 
     const rows: InstalledPluginRow[] = [];
     for (const item of list) {
@@ -865,11 +1440,12 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
         enabled: Boolean(rec.enabled),
       });
     }
-    return rows;
+    return { rows, readable: true };
   }
 
-  function discoverPlugins(): DiscoveredPluginPanel[] {
-    const rows = readInstalledPlugins();
+  function discoverPluginsInternal(): { plugins: DiscoveredPluginPanel[]; readable: boolean } {
+    const { rows, readable } = readInstalledPlugins();
+    if (!readable) return { plugins: [], readable: false };
     const out: DiscoveredPluginPanel[] = [];
     for (const row of rows) {
       const primaryManifest = path.join(row.path, '.claude-plugin', 'kitsune-panel.json');
@@ -910,6 +1486,9 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
         manifestPath,
         manifest: validated.manifest,
         dataDir,
+        ...(validated.manifest.daemon.discovery.dataDir.env
+          ? { dataDirEnvVar: validated.manifest.daemon.discovery.dataDir.env }
+          : {}),
         runtimeFile: path.join(dataDir, validated.manifest.daemon.discovery.runtimeFile),
         lockFile: path.join(dataDir, validated.manifest.daemon.discovery.lockFile || 'daemon-start.lock'),
         expandedArgs: validated.expandedArgs,
@@ -917,7 +1496,11 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
       out.push(discovered);
       knownPlugins.set(discovered.id, discovered);
     }
-    return out;
+    return { plugins: out, readable: true };
+  }
+
+  function discoverPlugins(): DiscoveredPluginPanel[] {
+    return discoverPluginsInternal().plugins;
   }
 
   function getDiscoveredPlugin(pluginId: string): DiscoveredPluginPanel | null {
@@ -980,43 +1563,79 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
   ): Promise<{ runtime: DaemonRuntimeFile; health: Record<string, unknown>; port: number } | null> {
     const runtime = readRuntimeFile(plugin);
     if (!runtime) return null;
+    if (typeof runtime.pid === 'number' && !isPidAlive(runtime.pid)) {
+      return null;
+    }
     const health = await probeHealth(runtime.port, plugin.manifest.daemon.health);
     if (!health) return null;
+    if (
+      typeof health.pid === 'number' &&
+      Number.isInteger(health.pid) &&
+      typeof runtime.pid === 'number' &&
+      health.pid !== runtime.pid
+    ) {
+      return null;
+    }
     return { runtime, health, port: runtime.port };
   }
 
-  async function acquireFileLock(lockFilePath: string, deadlineMs: number): Promise<() => void> {
+  async function acquireFileLock(
+    lockFilePath: string,
+    deadlineMs: number,
+    effectiveStaleMs = lockStaleMs,
+  ): Promise<() => void> {
     fs.mkdirSync(path.dirname(lockFilePath), { recursive: true });
+    const lockId = crypto.randomBytes(12).toString('hex');
     for (;;) {
       try {
         const fd = fs.openSync(lockFilePath, 'wx', 0o600);
         try {
-          fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, at: Date.now(), owner: 'kitsune' }));
+          fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, at: Date.now(), owner: 'kitsune', lockId }));
         } finally {
           fs.closeSync(fd);
         }
         return () => {
           try {
-            fs.unlinkSync(lockFilePath);
+            const current = safeReadJson<{ lockId?: unknown }>(lockFilePath);
+            if (current && current.lockId === lockId) {
+              fs.unlinkSync(lockFilePath);
+            }
           } catch {
-            // already removed
+            // already removed or owned by another holder
           }
         };
       } catch (err) {
         const code = (err as NodeJS.ErrnoException)?.code;
         if (code !== 'EEXIST') throw err;
+        let isStale = false;
+        let disappeared = false;
         try {
           const stat = fs.statSync(lockFilePath);
-          if (Date.now() - stat.mtimeMs > lockStaleMs) {
-            try {
-              fs.unlinkSync(lockFilePath);
-            } catch {
-              // race with another process
-            }
-            continue;
+          const existing = safeReadJson<{ pid?: unknown }>(lockFilePath);
+          const ownerPid =
+            typeof existing?.pid === 'number' && Number.isInteger(existing.pid) && existing.pid > 0
+              ? existing.pid
+              : null;
+          if (ownerPid !== null && ownerPid !== process.pid && !isPidAlive(ownerPid)) {
+            isStale = true;
+          } else if (Date.now() - stat.mtimeMs > effectiveStaleMs) {
+            isStale = true;
           }
-        } catch {
+        } catch (statErr) {
+          if ((statErr as NodeJS.ErrnoException)?.code === 'ENOENT') {
+            disappeared = true;
+          }
+        }
+        if (disappeared) {
           continue;
+        }
+        if (isStale) {
+          try {
+            fs.unlinkSync(lockFilePath);
+            continue;
+          } catch {
+            // Windows EPERM/EBUSY or concurrent removal — sleep before retrying (no busy spin).
+          }
         }
         if (Date.now() >= deadlineMs) {
           throw new PluginPanelHttpError(504, `Timed out waiting for daemon startup lock (${path.basename(lockFilePath)})`);
@@ -1137,6 +1756,18 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
     return { providers, profiles, providerById, profileById };
   }
 
+  async function fetchModelLayerStrict(): Promise<LiveModelLayerSnapshot> {
+    if (typeof atomRunner?.call !== 'function') {
+      throw new PluginPanelHttpError(503, 'Kitsune atomRunner is unavailable');
+    }
+    const frames = await callAtom('getModelLayer', {}, 10_000);
+    const parsed = parseModelLayerFromFrames(frames);
+    if (!parsed) {
+      throw new PluginPanelHttpError(502, 'Kitsune runtime returned no modelLayer frame');
+    }
+    return parsed;
+  }
+
   async function fetchModelLayerSafe(): Promise<LiveModelLayerSnapshot> {
     if (typeof atomRunner?.call !== 'function') {
       return {
@@ -1147,15 +1778,7 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
       };
     }
     try {
-      const frames = await callAtom('getModelLayer', {}, 10_000);
-      return (
-        parseModelLayerFromFrames(frames) ?? {
-          providers: [],
-          profiles: [],
-          providerById: new Map(),
-          profileById: new Map(),
-        }
-      );
+      return await fetchModelLayerStrict();
     } catch (err) {
       log(`getModelLayer failed: ${err instanceof Error ? err.message : String(err)}`);
       return {
@@ -1176,13 +1799,14 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
   ): PluginPanelModelItem | null {
     const id = typeof raw.id === 'string' ? raw.id.trim() : '';
     if (!id) return null;
+    const prefix = `${sourceId}/`;
+    const nativeId = id.startsWith(prefix) ? id.slice(prefix.length) : id;
     const prefixedId =
       typeof raw.prefixedId === 'string' && raw.prefixedId.trim()
         ? raw.prefixedId.trim()
-        : id.includes('/')
+        : id.startsWith(prefix)
           ? id
-          : `${sourceId}/${id}`;
-    const nativeId = id.startsWith(`${sourceId}/`) ? id.slice(sourceId.length + 1) : id;
+          : `${prefix}${id}`;
     const name =
       (typeof raw.name === 'string' && raw.name.trim()) ||
       (typeof raw.displayName === 'string' && raw.displayName.trim()) ||
@@ -1191,6 +1815,9 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
     const maxRaw = raw.maxTokens ?? raw.max_tokens ?? raw.maxOutputTokens;
     const imgRaw = raw.supportsImages ?? raw.supports_images;
     const thinkRaw = raw.thinkingLevels ?? raw.thinking_levels;
+    const defaultThinkRaw = raw.defaultThinkingLevel ?? raw.default_thinking_level;
+    const defaultThinkingLevel =
+      typeof defaultThinkRaw === 'string' && defaultThinkRaw.trim() ? defaultThinkRaw.trim() : null;
     return {
       id: nativeId,
       prefixedId,
@@ -1203,21 +1830,70 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
       thinkingLevels: Array.isArray(thinkRaw)
         ? thinkRaw.map((t) => String(t ?? '').trim()).filter(Boolean)
         : [],
+      ...(defaultThinkingLevel !== null ? { defaultThinkingLevel } : {}),
+    };
+  }
+
+  function normalizeAccountSummary(raw: unknown): PluginPanelAccountSummary | null {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const obj = raw as Record<string, unknown>;
+    const total = toOptionalCount(obj.total);
+    const active = toOptionalCount(obj.active);
+    const expired = toOptionalCount(obj.expired);
+    const cooling = toOptionalCount(obj.cooling);
+    if (total === null && active === null && expired === null && cooling === null) return null;
+    const bySource: PluginPanelAccountSourceSummary[] = [];
+    if (Array.isArray(obj.bySource)) {
+      for (const entry of obj.bySource) {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+        const rec = entry as Record<string, unknown>;
+        const id = typeof rec.id === 'string' ? rec.id.trim() : '';
+        if (!id) continue;
+        const label = (typeof rec.label === 'string' && rec.label.trim()) || id;
+        const lastError =
+          typeof rec.lastError === 'string' && rec.lastError.trim() ? rec.lastError.trim() : null;
+        bySource.push({
+          id,
+          label,
+          enabled: rec.enabled !== false,
+          total: toOptionalCount(rec.total) ?? 0,
+          active: toOptionalCount(rec.active) ?? 0,
+          expired: toOptionalCount(rec.expired) ?? 0,
+          cooling: toOptionalCount(rec.cooling) ?? 0,
+          ...(lastError !== null ? { lastError } : {}),
+        });
+      }
+    }
+    return {
+      total: total ?? bySource.reduce((sum, s) => sum + s.total, 0),
+      active: active ?? bySource.reduce((sum, s) => sum + s.active, 0),
+      expired: expired ?? bySource.reduce((sum, s) => sum + s.expired, 0),
+      cooling: cooling ?? bySource.reduce((sum, s) => sum + s.cooling, 0),
+      bySource,
     };
   }
 
   function normalizeInternalCatalog(
     raw: Record<string, unknown>,
     port: number,
+    fallbackEntry = '/panel',
   ): InternalModelCatalog {
     const apiKey = typeof raw.apiKey === 'string' ? raw.apiKey.trim() : '';
-    const baseUrl =
-      (typeof raw.baseUrl === 'string' && raw.baseUrl.trim()) || `http://127.0.0.1:${port}/v1`;
-    const anthropicBaseUrl =
-      (typeof raw.anthropicBaseUrl === 'string' && raw.anthropicBaseUrl.trim()) ||
-      `http://127.0.0.1:${port}`;
-    const panelUrl =
-      (typeof raw.panelUrl === 'string' && raw.panelUrl.trim()) || `http://127.0.0.1:${port}/panel`;
+    const onRejectUrl = (reason: string) => log(`rejected unsafe daemon catalog URL: ${reason}`);
+    const baseUrl = sanitizeDaemonLoopbackUrl(raw.baseUrl, port, `http://127.0.0.1:${port}/v1`, onRejectUrl);
+    const anthropicBaseUrl = sanitizeDaemonLoopbackUrl(
+      raw.anthropicBaseUrl,
+      port,
+      `http://127.0.0.1:${port}`,
+      onRejectUrl,
+    );
+    const panelUrl = sanitizeDaemonLoopbackUrl(
+      raw.panelUrl,
+      port,
+      `http://127.0.0.1:${port}${fallbackEntry}`,
+      onRejectUrl,
+    );
+    const accountSummary = normalizeAccountSummary(raw.accountSummary);
 
     const rawSources = Array.isArray(raw.sources) ? raw.sources : [];
     const sources: PluginPanelModelSource[] = [];
@@ -1231,11 +1907,18 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
         '';
       if (!id) continue;
       const label = (typeof rec.label === 'string' && rec.label.trim()) || id;
-      const srcBaseUrl =
-        (typeof rec.baseUrl === 'string' && rec.baseUrl.trim()) || `http://127.0.0.1:${port}/${id}/v1`;
-      const srcAnthropicUrl =
-        (typeof rec.anthropicBaseUrl === 'string' && rec.anthropicBaseUrl.trim()) ||
-        `http://127.0.0.1:${port}/${id}`;
+      const srcBaseUrl = sanitizeDaemonLoopbackUrl(
+        rec.baseUrl,
+        port,
+        `http://127.0.0.1:${port}/${id}/v1`,
+        onRejectUrl,
+      );
+      const srcAnthropicUrl = sanitizeDaemonLoopbackUrl(
+        rec.anthropicBaseUrl,
+        port,
+        `http://127.0.0.1:${port}/${id}`,
+        onRejectUrl,
+      );
       const rawModels = Array.isArray(rec.models) ? rec.models : [];
       const models: PluginPanelModelItem[] = [];
       for (const m of rawModels) {
@@ -1274,6 +1957,7 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
         panelUrl,
         apiKeyPreview: maskApiKey(apiKey),
         sources,
+        ...(accountSummary ? { accountSummary } : {}),
       },
       apiKey,
       apiKeyHash: apiKey ? sha256Hex(apiKey) : '',
@@ -1286,7 +1970,7 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
   ): Promise<InternalModelCatalog | null> {
     if (!plugin.manifest.modelSync?.enabled) return null;
     const catalogEndpoint = plugin.manifest.modelSync.catalogEndpoint || '/internal/model-catalog';
-    const tokenHeader = plugin.manifest.daemon.shutdown?.tokenHeader || 'X-WTQ-Internal-Token';
+    const tokenHeader = plugin.manifest.daemon.shutdown?.tokenHeader || DEFAULT_INTERNAL_TOKEN_HEADER;
     const tokenField = plugin.manifest.daemon.shutdown?.tokenField || 'internalToken';
     const internalToken =
       typeof runtime[tokenField] === 'string'
@@ -1296,6 +1980,7 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
           : '';
 
     // 1. Primary: GET /internal/model-catalog with internal token
+    let allowInvokeFallback = false;
     try {
       const headers: Record<string, string> = { accept: 'application/json' };
       if (internalToken) {
@@ -1312,12 +1997,22 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
       if (res.status === 200) {
         const parsed = JSON.parse(res.body.toString('utf8')) as Record<string, unknown>;
         if (parsed && typeof parsed === 'object') {
-          return normalizeInternalCatalog(parsed, runtime.port);
+          return normalizeInternalCatalog(parsed, runtime.port, plugin.manifest.entry);
         }
+        return null;
       }
-    } catch {
-      // fall through to /invoke fallback
+      if (res.status === 404 || res.status === 405 || res.status === 501) {
+        allowInvokeFallback = true;
+      } else {
+        log(`catalog endpoint ${catalogEndpoint} for ${plugin.id} returned HTTP ${res.status}`);
+        return null;
+      }
+    } catch (err) {
+      log(`catalog endpoint ${catalogEndpoint} for ${plugin.id} failed: ${err instanceof Error ? err.message : String(err)}`);
+      return null;
     }
+
+    if (!allowInvokeFallback) return null;
 
     // 2. Fallback: POST /invoke { channel: gatewayInfoInvokeChannel || 'kitsune.gatewayInfo' }
     const invokeChannel = plugin.manifest.modelSync.gatewayInfoInvokeChannel || 'kitsune.gatewayInfo';
@@ -1342,7 +2037,7 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
         parsed.result && typeof parsed.result === 'object'
           ? (parsed.result as Record<string, unknown>)
           : parsed;
-      const normalized = normalizeInternalCatalog(info, runtime.port);
+      const normalized = normalizeInternalCatalog(info, runtime.port, plugin.manifest.entry);
 
       // If fallback payload omitted per-source model lists, hydrate from GET /v1/models
       const hasAnyModels = normalized.publicCatalog.sources.some((s) => s.models.length > 0);
@@ -1482,10 +2177,10 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
       const catalog = await fetchInternalCatalog(plugin, runtime);
       if (!catalog || !catalog.apiKey) return;
 
-      const layer = await fetchModelLayerSafe();
+      const layer = await fetchModelLayerStrict();
       if (!detectEndpointDrifted(record, layer, catalog)) return;
 
-      let updatedAny = false;
+      const updatedProviderIds: string[] = [];
       const expectedTail = catalog.apiKey.slice(-4);
 
       for (const providerId of record.managedProviderIds) {
@@ -1515,11 +2210,11 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
             10_000,
           );
           if (binding) binding.baseURL = expectedUrl;
-          updatedAny = true;
+          updatedProviderIds.push(providerId);
         }
       }
 
-      if (updatedAny) {
+      if (updatedProviderIds.length > 0) {
         record.lastBaseUrl =
           record.protocol === 'anthropic'
             ? catalog.publicCatalog.anthropicBaseUrl
@@ -1527,6 +2222,13 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
         record.lastApiKeyHash = catalog.apiKeyHash;
         store.plugins[plugin.id] = record;
         saveSyncStore(store);
+        for (const pid of updatedProviderIds) {
+          try {
+            await callAtom('validateProvider', { id: pid }, 6000);
+          } catch (err) {
+            log(`validateProvider(${pid}) post-reconcile warning: ${err instanceof Error ? err.message : String(err)}`);
+          }
+        }
         broadcastCatalogs();
         log(`auto-reconciled drifted synced provider endpoint(s) for ${plugin.id} -> port ${runtime.port}`);
       }
@@ -1546,6 +2248,18 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
 
   // ---- Daemon Lifecycle ----
 
+  function readBootLogTail(bootLogPath: string): string {
+    try {
+      if (!fs.existsSync(bootLogPath)) return '';
+      const raw = fs.readFileSync(bootLogPath, 'utf8').trim();
+      if (!raw) return '';
+      if (raw.length <= DAEMON_BOOT_LOG_TAIL_CHARS) return raw;
+      return `…${raw.slice(-DAEMON_BOOT_LOG_TAIL_CHARS)}`;
+    } catch {
+      return '';
+    }
+  }
+
   async function ensureRunning(
     pluginId: string,
     opts: { skipReconcile?: boolean } = {},
@@ -1562,155 +2276,273 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
     const existing = await getAliveDaemon(plugin);
     if (existing) {
       lastErrors.delete(plugin.id);
-      if (!opts.skipReconcile) {
+      if (!opts.skipReconcile && !stopRequested.has(plugin.id)) {
         await reconcileDriftedProviders(plugin, existing.runtime);
       }
       return { ...existing, startedByUs: false };
     }
 
-    // 2. Coalesce concurrent starts in-memory
-    const inflight = startingPromises.get(plugin.id);
-    if (inflight) return inflight;
-
-    const startTask = (async (): Promise<RunningDaemonInfo> => {
-      const timeoutMs = plugin.manifest.daemon.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS;
-      const deadline = Date.now() + timeoutMs;
-      const releaseLock = await acquireFileLock(plugin.lockFile, deadline);
-      try {
-        // Re-check inside lock (sibling MCP server may have just started it)
-        const afterLock = await getAliveDaemon(plugin);
-        if (afterLock) {
-          lastErrors.delete(plugin.id);
-          if (!opts.skipReconcile) {
-            await reconcileDriftedProviders(plugin, afterLock.runtime);
-          }
-          return { ...afterLock, startedByUs: false };
-        }
-
-        const resolvedCmd = resolveDaemonCommand(plugin.manifest.daemon.command, env);
-        const childState: {
-          spawnErr: Error | null;
-          exitedEarly: { code: number | null; signal: NodeJS.Signals | null } | null;
-        } = {
-          spawnErr: null,
-          exitedEarly: null,
-        };
-
-        const child = spawn(resolvedCmd.command, plugin.expandedArgs, {
-          cwd: plugin.installPath,
-          env: resolvedCmd.env,
-          detached: true,
-          stdio: 'ignore',
-          windowsHide: true,
-        });
-        child.once('error', (err) => {
-          childState.spawnErr = err;
-        });
-        child.once('exit', (code, signal) => {
-          childState.exitedEarly = { code, signal };
-        });
-        child.unref();
-
-        while (Date.now() < deadline) {
-          if (childState.spawnErr) {
-            throw new PluginPanelHttpError(
-              500,
-              `Failed to spawn daemon for ${plugin.id}: ${childState.spawnErr.message}`,
-            );
-          }
-          const alive = await getAliveDaemon(plugin);
-          if (alive) {
-            startedByKitsune.add(plugin.id);
+    // 2. Coalesce concurrent starts in-memory (keep startTask free of withPluginLock to avoid stopDaemon deadlock)
+    let startTask = startingPromises.get(plugin.id);
+    if (!startTask) {
+      const createdTask = (async (): Promise<RunningDaemonInfo> => {
+        const timeoutMs = plugin.manifest.daemon.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS;
+        const effectiveLockStaleMs = Math.min(lockStaleMs, timeoutMs);
+        const deadline = Date.now() + timeoutMs;
+        const releaseLock = await acquireFileLock(plugin.lockFile, deadline, effectiveLockStaleMs);
+        const bootLogFile = path.join(plugin.dataDir, 'daemon-boot.log');
+        try {
+          // Re-check inside lock (sibling MCP server may have just started it)
+          const afterLock = await getAliveDaemon(plugin);
+          if (afterLock) {
             lastErrors.delete(plugin.id);
-            if (!opts.skipReconcile) {
-              await reconcileDriftedProviders(plugin, alive.runtime);
+            return { ...afterLock, startedByUs: false };
+          }
+
+          // Clean up stale/dead runtime.json under lock before spawning so we never adopt an old file
+          const prevRuntime = readRuntimeFile(plugin);
+          const prevStartedAt = prevRuntime?.startedAt;
+          const prevDeadPid = prevRuntime?.pid;
+          const prevPort = prevRuntime?.port;
+          let staleFileRemained = false;
+          if (fs.existsSync(plugin.runtimeFile)) {
+            try {
+              fs.rmSync(plugin.runtimeFile, { force: true });
+            } catch {
+              staleFileRemained = true;
             }
-            return { ...alive, startedByUs: true };
           }
-          if (childState.exitedEarly && childState.exitedEarly.code !== 0) {
-            throw new PluginPanelHttpError(
-              500,
-              `Daemon for ${plugin.id} exited prematurely (code=${childState.exitedEarly.code}, signal=${childState.exitedEarly.signal})`,
-            );
+
+          const resolvedCmd = resolveDaemonCommand(
+            plugin.manifest.daemon.command,
+            env,
+            undefined,
+            plugin.dataDirEnvVar ? [plugin.dataDirEnvVar] : undefined,
+          );
+          const childState: {
+            spawnErr: Error | null;
+            exitedEarly: { code: number | null; signal: NodeJS.Signals | null } | null;
+          } = {
+            spawnErr: null,
+            exitedEarly: null,
+          };
+
+          let bootLogFd: number | null = null;
+          try {
+            fs.mkdirSync(plugin.dataDir, { recursive: true });
+            bootLogFd = fs.openSync(bootLogFile, 'w', 0o600);
+          } catch {
+            bootLogFd = null;
           }
-          await sleep(startupPollIntervalMs);
+
+          let child: ReturnType<typeof spawn>;
+          try {
+            child = spawn(resolvedCmd.command, plugin.expandedArgs, {
+              cwd: plugin.installPath,
+              env: resolvedCmd.env,
+              detached: true,
+              stdio: bootLogFd !== null ? ['ignore', bootLogFd, bootLogFd] : 'ignore',
+              windowsHide: true,
+            });
+          } finally {
+            if (bootLogFd !== null) {
+              try {
+                fs.closeSync(bootLogFd);
+              } catch {
+                // ignore
+              }
+            }
+          }
+
+          child.once('error', (err) => {
+            childState.spawnErr = err;
+          });
+          child.once('exit', (code, signal) => {
+            childState.exitedEarly = { code, signal };
+          });
+          child.unref();
+
+          let codeZeroSeenAt: number | null = null;
+          const formatFailure = (baseMsg: string): string => {
+            const tail = readBootLogTail(bootLogFile);
+            return tail ? `${baseMsg} — stderr: ${tail}` : baseMsg;
+          };
+
+          while (Date.now() < deadline) {
+            if (childState.spawnErr) {
+              throw new PluginPanelHttpError(
+                500,
+                formatFailure(`Failed to spawn daemon for ${plugin.id}: ${childState.spawnErr.message}`),
+              );
+            }
+            const alive = await getAliveDaemon(plugin);
+            if (alive) {
+              const identityMatches =
+                (child.pid !== undefined && alive.runtime.pid === child.pid) ||
+                (!staleFileRemained &&
+                  (alive.runtime.pid === undefined ||
+                    prevDeadPid === undefined ||
+                    alive.runtime.pid !== prevDeadPid ||
+                    (alive.runtime.startedAt !== undefined && alive.runtime.startedAt !== prevStartedAt))) ||
+                (staleFileRemained &&
+                  ((alive.runtime.startedAt !== undefined && alive.runtime.startedAt !== prevStartedAt) ||
+                    (prevPort !== undefined && alive.port !== prevPort)));
+              if (identityMatches) {
+                startedByKitsune.add(plugin.id);
+                lastErrors.delete(plugin.id);
+                return { ...alive, startedByUs: true };
+              }
+            }
+            if (childState.exitedEarly) {
+              if (childState.exitedEarly.code !== 0) {
+                throw new PluginPanelHttpError(
+                  500,
+                  formatFailure(
+                    `Daemon for ${plugin.id} exited prematurely (code=${childState.exitedEarly.code}, signal=${childState.exitedEarly.signal})`,
+                  ),
+                );
+              }
+              if (codeZeroSeenAt === null) {
+                codeZeroSeenAt = Date.now();
+              } else if (Date.now() - codeZeroSeenAt >= codeZeroGraceMs) {
+                throw new PluginPanelHttpError(
+                  500,
+                  formatFailure(
+                    `Daemon for ${plugin.id} exited prematurely (code=0, signal=${childState.exitedEarly.signal}) without becoming healthy`,
+                  ),
+                );
+              }
+            }
+            await sleep(startupPollIntervalMs);
+          }
+
+          throw new PluginPanelHttpError(
+            504,
+            formatFailure(`Daemon for ${plugin.id} did not become healthy within ${timeoutMs}ms`),
+          );
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          lastErrors.set(plugin.id, msg);
+          throw err;
+        } finally {
+          releaseLock();
         }
+      })();
 
-        throw new PluginPanelHttpError(
-          504,
-          `Daemon for ${plugin.id} did not become healthy within ${timeoutMs}ms`,
-        );
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        lastErrors.set(plugin.id, msg);
-        throw err;
-      } finally {
-        releaseLock();
-      }
-    })();
-
-    startingPromises.set(plugin.id, startTask);
-    try {
-      return await startTask;
-    } finally {
-      if (startingPromises.get(plugin.id) === startTask) {
-        startingPromises.delete(plugin.id);
-      }
+      startingPromises.set(plugin.id, createdTask);
+      const cleanupStart = () => {
+        if (startingPromises.get(plugin.id) === createdTask) {
+          startingPromises.delete(plugin.id);
+        }
+      };
+      void createdTask.then(cleanupStart, cleanupStart);
+      startTask = createdTask;
     }
+
+    const result = await startTask;
+    if (!opts.skipReconcile && !stopRequested.has(plugin.id)) {
+      await reconcileDriftedProviders(plugin, result.runtime);
+    }
+    return result;
   }
 
-  async function stopDaemon(pluginId: string): Promise<{ stopped: boolean; wasRunning: boolean }> {
-    const plugin = getDiscoveredPlugin(pluginId) ?? knownPlugins.get(pluginId);
-    if (!plugin) {
-      return { stopped: true, wasRunning: false };
-    }
-
-    const alive = await getAliveDaemon(plugin);
-    if (!alive) {
-      startedByKitsune.delete(plugin.id);
-      return { stopped: true, wasRunning: false };
-    }
-
-    const shutdown = plugin.manifest.daemon.shutdown;
-    if (shutdown) {
-      const headers: Record<string, string> = {
-        'content-type': 'application/json',
-        accept: 'application/json',
-      };
-      if (shutdown.tokenHeader && shutdown.tokenField) {
-        const tokenVal = alive.runtime[shutdown.tokenField];
-        if (typeof tokenVal === 'string' && tokenVal) {
-          headers[shutdown.tokenHeader] = tokenVal;
+  async function stopDaemon(
+    pluginId: string,
+    fallbackPlugin?: DiscoveredPluginPanel,
+  ): Promise<{ stopped: boolean; wasRunning: boolean }> {
+    stopRequested.add(pluginId);
+    invalidateAccountsCache(pluginId);
+    try {
+      return await withPluginLock(pluginId, async () => {
+        const inflight = startingPromises.get(pluginId);
+        if (inflight) {
+          await inflight.catch(() => undefined);
         }
-      }
-      try {
-        await loopbackHttpRequest({
-          port: alive.port,
-          method: (shutdown.method || 'POST').toUpperCase(),
-          path: shutdown.path,
-          headers,
-          body: '{}',
-          timeoutMs: shutdownTimeoutMs,
-          maxResponseBytes: 64 * 1024,
-        });
-      } catch {
-        // Daemon may close connection immediately while shutting down
-      }
 
-      const deadline = Date.now() + shutdownTimeoutMs;
-      while (Date.now() < deadline) {
-        await sleep(100);
-        const still = await probeHealth(alive.port, plugin.manifest.daemon.health);
-        if (!still) {
+        const plugin = getDiscoveredPlugin(pluginId) ?? knownPlugins.get(pluginId) ?? fallbackPlugin;
+        if (!plugin) {
+          return { stopped: true, wasRunning: false };
+        }
+
+        const alive = await getAliveDaemon(plugin);
+        if (!alive) {
           startedByKitsune.delete(plugin.id);
-          return { stopped: true, wasRunning: true };
+          return { stopped: true, wasRunning: false };
         }
-      }
-    }
 
-    startedByKitsune.delete(plugin.id);
-    const stillAlive = await probeHealth(alive.port, plugin.manifest.daemon.health);
-    return { stopped: !stillAlive, wasRunning: true };
+        const shutdown = plugin.manifest.daemon.shutdown;
+        if (shutdown) {
+          const headers: Record<string, string> = {
+            'content-type': 'application/json',
+            accept: 'application/json',
+          };
+          if (shutdown.tokenHeader && shutdown.tokenField) {
+            const tokenVal = alive.runtime[shutdown.tokenField];
+            if (typeof tokenVal === 'string' && tokenVal) {
+              headers[shutdown.tokenHeader] = tokenVal;
+            }
+          }
+          try {
+            await loopbackHttpRequest({
+              port: alive.port,
+              method: (shutdown.method || 'POST').toUpperCase(),
+              path: shutdown.path,
+              headers,
+              body: '{}',
+              timeoutMs: shutdownTimeoutMs,
+              maxResponseBytes: 64 * 1024,
+            });
+          } catch {
+            // Daemon may close connection immediately while shutting down
+          }
+
+          const deadline = Date.now() + shutdownTimeoutMs;
+          while (Date.now() < deadline) {
+            await sleep(100);
+            const still = await probeHealth(alive.port, plugin.manifest.daemon.health);
+            if (!still) {
+              startedByKitsune.delete(plugin.id);
+              return { stopped: true, wasRunning: true };
+            }
+          }
+        }
+
+        // Escalate to SIGTERM on timeout when we have a verified external daemon PID (never kill ourselves)
+        const targetPid = alive.runtime.pid;
+        if (
+          typeof targetPid === 'number' &&
+          Number.isInteger(targetPid) &&
+          targetPid > 0 &&
+          targetPid !== process.pid &&
+          isPidAlive(targetPid)
+        ) {
+          try {
+            process.kill(targetPid, 'SIGTERM');
+          } catch {
+            // ignore
+          }
+          const killDeadline = Date.now() + Math.min(1000, shutdownTimeoutMs);
+          while (Date.now() < killDeadline) {
+            await sleep(100);
+            if (!isPidAlive(targetPid)) {
+              try {
+                fs.rmSync(plugin.runtimeFile, { force: true });
+              } catch {
+                // ignore
+              }
+              startedByKitsune.delete(plugin.id);
+              return { stopped: true, wasRunning: true };
+            }
+          }
+        }
+
+        startedByKitsune.delete(plugin.id);
+        const stillAlive = await probeHealth(alive.port, plugin.manifest.daemon.health);
+        return { stopped: !stillAlive, wasRunning: true };
+      });
+    } finally {
+      stopRequested.delete(pluginId);
+    }
   }
 
   // ---- Auto-Start, Reconciliation & Watcher ----
@@ -1719,7 +2551,11 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
     if (disposed) return;
     ensureWatcherAttached();
 
-    const currentList = discoverPlugins();
+    const { plugins: currentList, readable } = discoverPluginsInternal();
+    if (!readable) {
+      // Never stop running daemons when installed.json is transiently unreadable/empty mid-write.
+      return;
+    }
     const currentById = new Map(currentList.map((p) => [p.id, p]));
 
     // 1. Stop daemons for plugins that were enabled and are now disabled or uninstalled
@@ -1729,10 +2565,23 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
       if (wasEnabled && !nowEnabled) {
         const prevPlugin = cur ?? knownPlugins.get(prevId);
         if (prevPlugin && prevPlugin.manifest.daemon.stopOnDisable !== false) {
-          stopDaemon(prevId).catch((err) => {
+          stopDaemon(prevId, prevPlugin).catch((err) => {
             log(`stopOnDisable(${prevId}) failed: ${err instanceof Error ? err.message : String(err)}`);
           });
         }
+      }
+    }
+
+    // 1b. Prune uninstalled plugins from knownPlugins & lastErrors
+    for (const cachedId of [...knownPlugins.keys()]) {
+      if (!currentById.has(cachedId)) {
+        knownPlugins.delete(cachedId);
+        invalidateAccountsCache(cachedId);
+      }
+    }
+    for (const errId of [...lastErrors.keys()]) {
+      if (!currentById.has(errId)) {
+        lastErrors.delete(errId);
       }
     }
 
@@ -1742,9 +2591,20 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
         if (!plugin.enabled || !plugin.manifest.daemon.autoStart) continue;
         const wasEnabled = lastKnownEnabled.get(plugin.id) === true;
         if (opts.initialBoot || !wasEnabled) {
-          ensureRunning(plugin.id).catch((err) => {
-            log(`autoStart(${plugin.id}) failed: ${err instanceof Error ? err.message : String(err)}`);
-          });
+          ensureRunning(plugin.id)
+            .then(async (running) => {
+              if (disposed) return;
+              const autoSpec = normalizeAutoSyncSpec(plugin.manifest.modelSync?.autoSync);
+              if (plugin.manifest.modelSync?.enabled && autoSpec.enabled) {
+                const catalog = await fetchInternalCatalog(plugin, running.runtime);
+                if (catalog) {
+                  await maybeAutoSync(plugin, running, catalog);
+                }
+              }
+            })
+            .catch((err) => {
+              log(`autoStart(${plugin.id}) failed: ${err instanceof Error ? err.message : String(err)}`);
+            });
         }
       }
     }
@@ -1856,14 +2716,24 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
     return list;
   }
 
+  interface AutoSyncOutcome {
+    autoSynced: boolean;
+    autoSyncSkippedReason: PluginPanelAutoSyncSkipReason | null;
+  }
+
   function computeSyncStateAndCapacity(
     plugin: DiscoveredPluginPanel,
     layer: LiveModelLayerSnapshot,
     catalog: InternalModelCatalog | null,
     store: PluginPanelSyncStoreFile = loadSyncStore(),
+    autoSyncOutcome?: AutoSyncOutcome,
   ): { syncState: PluginPanelSyncState; capacity: PluginPanelProfileCapacity; syncSummary: PluginPanelSyncSummary } {
     const record = store.plugins[plugin.id];
     const supported = Boolean(plugin.manifest.modelSync?.enabled);
+    const supportsPerSource = plugin.manifest.modelSync?.supportsPerSource !== false;
+    const supportsAnthropic = plugin.manifest.modelSync?.supportsAnthropic !== false;
+    const autoSyncEnabled = supported && normalizeAutoSyncSpec(plugin.manifest.modelSync?.autoSync).enabled;
+    const userDisconnected = Boolean(record?.userDisconnected);
     const defaultProviderName =
       plugin.manifest.modelSync?.defaultProviderName || plugin.manifest.title;
     const defaultProtocol: PluginModelSyncProtocol =
@@ -1901,6 +2771,7 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
       endpointDrifted,
       lastBaseUrl: record?.lastBaseUrl ?? null,
       lastSyncedAt: connected ? (record?.lastSyncedAt ?? null) : null,
+      userDisconnected,
     };
 
     const capacity: PluginPanelProfileCapacity = {
@@ -1909,6 +2780,13 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
       managedProfilesNow,
       remainingForPlugin,
     };
+
+    const skippedReason: PluginPanelAutoSyncSkipReason | null =
+      autoSyncOutcome !== undefined
+        ? autoSyncOutcome.autoSyncSkippedReason
+        : autoSyncEnabled && !connected && userDisconnected
+          ? 'user_disconnected'
+          : null;
 
     const syncSummary: PluginPanelSyncSummary = {
       supported,
@@ -1920,6 +2798,15 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
       syncedModelCount: liveManagedProfileIds.length,
       endpointDrifted,
       lastSyncedAt: syncState.lastSyncedAt,
+      supportsPerSource,
+      supportsAnthropic,
+      autoSyncEnabled,
+      userDisconnected,
+      autoSynced: autoSyncOutcome?.autoSynced ?? false,
+      autoSyncSkippedReason: skippedReason,
+      managedProviderIds: [...liveManagedProviderIds],
+      managedProfileIds: [...liveManagedProfileIds],
+      selectedModelKeys: [...syncState.selectedModelKeys],
     };
 
     return { syncState, capacity, syncSummary };
@@ -1932,6 +2819,7 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
       alive?: { runtime: DaemonRuntimeFile; health: Record<string, unknown>; port: number } | null;
       catalog?: InternalModelCatalog | null;
       store?: PluginPanelSyncStoreFile;
+      autoSyncOutcome?: AutoSyncOutcome;
     } = {},
   ): Promise<{
     summary: PluginPanelSummary;
@@ -1956,6 +2844,7 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
       layer,
       catalog,
       store,
+      opts.autoSyncOutcome,
     );
 
     const lastError = lastErrors.get(plugin.id) ?? null;
@@ -1973,24 +2862,45 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
     const health = alive?.health ?? {};
     const port = alive?.port ?? null;
     const ready = alive ? health.ready !== false : false;
-    const totalAccounts =
-      typeof health.totalAccounts === 'number' && Number.isFinite(health.totalAccounts)
-        ? Math.max(0, Math.floor(health.totalAccounts))
+
+    const acctSummary = catalog?.publicCatalog.accountSummary ?? null;
+    const healthTotalAccounts = toOptionalCount(health.totalAccounts);
+    const healthActiveAccounts = toOptionalCount(health.activeAccounts);
+    const healthExpiredAccounts = toOptionalCount(health.expiredAccounts);
+    const healthCoolingAccounts = toOptionalCount(health.coolingAccounts);
+
+    const totalAccounts = acctSummary
+      ? acctSummary.total
+      : healthTotalAccounts !== null
+        ? healthTotalAccounts
         : catalog
           ? catalog.publicCatalog.sources.reduce((sum, s) => sum + s.accountCount, 0)
           : 0;
-    const totalModels =
-      typeof health.totalModels === 'number' && Number.isFinite(health.totalModels)
-        ? Math.max(0, Math.floor(health.totalModels))
-        : catalog
-          ? catalog.publicCatalog.sources.reduce((sum, s) => sum + s.models.length, 0)
-          : 0;
+    const activeAccounts = acctSummary ? acctSummary.active : healthActiveAccounts;
+    const expiredAccounts = acctSummary ? acctSummary.expired : healthExpiredAccounts;
+    const coolingAccounts = acctSummary ? acctSummary.cooling : healthCoolingAccounts;
 
-    const directPanelUrl = alive
-      ? (typeof health.panelUrl === 'string' && health.panelUrl.trim()) ||
-        (typeof alive.runtime.panelUrl === 'string' && alive.runtime.panelUrl.trim()) ||
-        `http://127.0.0.1:${alive.port}${plugin.manifest.entry}`
+    const catalogModelCount = catalog
+      ? catalog.publicCatalog.sources.reduce((sum, s) => sum + s.models.length, 0)
       : null;
+    const healthTotalModels = toOptionalCount(health.totalModels);
+    const totalModels =
+      catalogModelCount !== null && catalog?.publicCatalog.ready !== false
+        ? catalogModelCount
+        : healthTotalModels !== null
+          ? healthTotalModels
+          : (catalogModelCount ?? 0);
+
+    const fallbackPanelUrl = alive ? `http://127.0.0.1:${alive.port}${plugin.manifest.entry}` : null;
+    const directPanelUrl =
+      alive && fallbackPanelUrl
+        ? sanitizeDaemonLoopbackUrl(
+            health.panelUrl ?? alive.runtime.panelUrl,
+            alive.port,
+            fallbackPanelUrl,
+            (reason) => log(`rejected unsafe panelUrl for ${plugin.id}: ${reason}`),
+          )
+        : null;
 
     const summary: PluginPanelSummary = {
       pluginId: plugin.id,
@@ -2004,6 +2914,9 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
       port,
       ready,
       totalAccounts,
+      activeAccounts,
+      expiredAccounts,
+      coolingAccounts,
       totalModels,
       directPanelUrl,
       lastError,
@@ -2024,12 +2937,8 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
     const plugins = discoverPlugins();
     const layer = await fetchModelLayerSafe();
     const store = loadSyncStore();
-    const panels: PluginPanelSummary[] = [];
-    for (const plugin of plugins) {
-      const built = await buildSummary(plugin, layer, { store });
-      panels.push(built.summary);
-    }
-    return { ok: true, panels };
+    const builtList = await Promise.all(plugins.map((plugin) => buildSummary(plugin, layer, { store })));
+    return { ok: true, panels: builtList.map((b) => b.summary) };
   }
 
   async function openPanel(body: unknown): Promise<PluginPanelOpenResponse> {
@@ -2060,8 +2969,18 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
       alive && plugin.manifest.modelSync?.enabled
         ? await fetchInternalCatalog(plugin, alive.runtime)
         : null;
+
+    let autoSyncOutcome: AutoSyncOutcome = { autoSynced: false, autoSyncSkippedReason: null };
+    if (alive && internalCatalog && plugin.enabled) {
+      autoSyncOutcome = await maybeAutoSync(plugin, { ...alive, startedByUs: false }, internalCatalog);
+    }
+
     const [layer, agents] = await Promise.all([fetchModelLayerSafe(), listAgents()]);
-    const built = await buildSummary(plugin, layer, { alive, catalog: internalCatalog });
+    const built = await buildSummary(plugin, layer, {
+      alive,
+      catalog: internalCatalog,
+      autoSyncOutcome,
+    });
 
     return {
       ok: true,
@@ -2073,6 +2992,8 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
       syncState: built.syncState,
       capacity: built.capacity,
       agents,
+      autoSynced: autoSyncOutcome.autoSynced,
+      autoSyncSkippedReason: autoSyncOutcome.autoSyncSkippedReason,
     };
   }
 
@@ -2100,15 +3021,25 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
       const res = await ensureRunning(plugin.id);
       alive = { runtime: res.runtime, health: res.health, port: res.port };
     } else if (action === 'stop') {
-      await stopDaemon(plugin.id);
+      const stopRes = await stopDaemon(plugin.id);
+      if (!stopRes.stopped) {
+        throw new PluginPanelHttpError(504, `Daemon for ${plugin.id} did not stop within ${shutdownTimeoutMs}ms`);
+      }
       alive = await getAliveDaemon(plugin);
     } else {
-      await stopDaemon(plugin.id);
+      const stopRes = await stopDaemon(plugin.id);
+      if (!stopRes.stopped) {
+        throw new PluginPanelHttpError(
+          504,
+          `Cannot restart: daemon for ${plugin.id} did not stop within ${shutdownTimeoutMs}ms`,
+        );
+      }
       const res = await ensureRunning(plugin.id);
       alive = { runtime: res.runtime, health: res.health, port: res.port };
     }
 
     const layer = await fetchModelLayerSafe();
+    invalidateAccountsCache(plugin.id);
     const built = await buildSummary(plugin, layer, { alive });
     return { ok: true, summary: built.summary };
   }
@@ -2128,8 +3059,27 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
       alive && plugin.manifest.modelSync?.enabled
         ? await fetchInternalCatalog(plugin, alive.runtime)
         : null;
+
+    let autoSyncOutcome: AutoSyncOutcome = { autoSynced: false, autoSyncSkippedReason: null };
+    if (alive && internalCatalog && plugin.enabled) {
+      // Auto-reconcile drifted synced providers on GET /models as well as ensureRunning
+      const preStore = loadSyncStore();
+      const preRecord = preStore.plugins[plugin.id];
+      if (preRecord && preRecord.managedProviderIds.length > 0) {
+        const preLayer = await fetchModelLayerSafe();
+        if (detectEndpointDrifted(preRecord, preLayer, internalCatalog)) {
+          await reconcileDriftedProviders(plugin, alive.runtime);
+        }
+      }
+      autoSyncOutcome = await maybeAutoSync(plugin, { ...alive, startedByUs: false }, internalCatalog);
+    }
+
     const [layer, agents] = await Promise.all([fetchModelLayerSafe(), listAgents()]);
-    const built = await buildSummary(plugin, layer, { alive, catalog: internalCatalog });
+    const built = await buildSummary(plugin, layer, {
+      alive,
+      catalog: internalCatalog,
+      autoSyncOutcome,
+    });
 
     return {
       ok: true,
@@ -2139,153 +3089,149 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
       syncState: built.syncState,
       capacity: built.capacity,
       agents,
+      autoSynced: autoSyncOutcome.autoSynced,
+      autoSyncSkippedReason: autoSyncOutcome.autoSyncSkippedReason,
     };
   }
 
-  async function syncModels(body: unknown): Promise<PluginPanelSyncResponse> {
-    if (!body || typeof body !== 'object' || Array.isArray(body)) {
-      throw new PluginPanelHttpError(400, 'Request body must be a JSON object');
+  async function syncModelsLocked(
+    plugin: DiscoveredPluginPanel,
+    running: RunningDaemonInfo,
+    internalCatalog: InternalModelCatalog,
+    params: {
+      mode: PluginModelSyncMode;
+      protocol: PluginModelSyncProtocol;
+      providerName?: string;
+      selectedSources: string[];
+      selectedModelKeys: string[];
+      agents: string[];
+    },
+  ): Promise<PluginPanelSyncResponse> {
+    const syncSpec = plugin.manifest.modelSync;
+    if (!syncSpec?.enabled) {
+      throw new PluginPanelHttpError(400, `Plugin pack "${plugin.name}" does not support model sync`);
     }
-    const req = body as Partial<PluginPanelSyncRequest>;
-    const pluginId = typeof req.pluginId === 'string' ? req.pluginId.trim() : '';
-    if (!pluginId) {
-      throw new PluginPanelHttpError(400, 'pluginId is required');
+    const { mode, protocol } = params;
+    if (mode === 'per-source' && syncSpec.supportsPerSource === false) {
+      throw new PluginPanelHttpError(400, 'Per-source provider mode is not supported by this plugin');
     }
-    const mode: PluginModelSyncMode =
-      req.mode === 'per-source' ? 'per-source' : req.mode === 'unified' ? 'unified' : ('' as PluginModelSyncMode);
-    if (!mode) {
-      throw new PluginPanelHttpError(400, 'mode must be "unified" or "per-source"');
+    if (protocol === 'anthropic' && syncSpec.supportsAnthropic === false) {
+      throw new PluginPanelHttpError(400, 'Anthropic protocol mode is not supported by this plugin');
     }
-    const protocol: PluginModelSyncProtocol =
-      req.protocol === 'anthropic'
-        ? 'anthropic'
-        : req.protocol === 'openai-compatible'
-          ? 'openai-compatible'
-          : ('' as PluginModelSyncProtocol);
-    if (!protocol) {
-      throw new PluginPanelHttpError(400, 'protocol must be "openai-compatible" or "anthropic"');
+    if (!internalCatalog.apiKey) {
+      throw new PluginPanelHttpError(502, `Gateway for ${plugin.name} did not expose an API key`);
     }
-    if (!Array.isArray(req.selectedModelKeys)) {
-      throw new PluginPanelHttpError(400, 'selectedModelKeys must be an array');
+
+    const catalog = internalCatalog.publicCatalog;
+    const sourceById = new Map(catalog.sources.map((s) => [s.id, s]));
+    const modelByKey = new Map<string, PluginPanelModelItem>();
+    for (const src of catalog.sources) {
+      for (const m of src.models) {
+        modelByKey.set(m.prefixedId, m);
+      }
     }
-    const rawSelectedModelKeys = req.selectedModelKeys;
 
-    return withPluginLock(pluginId, async () => {
-      const plugin = getDiscoveredPlugin(pluginId);
-      if (!plugin) {
-        throw new PluginPanelHttpError(404, `Plugin panel not found: ${pluginId}`);
-      }
-      if (!plugin.enabled) {
-        throw new PluginPanelHttpError(403, `Plugin pack "${plugin.name}" is disabled`);
-      }
-      const syncSpec = plugin.manifest.modelSync;
-      if (!syncSpec?.enabled) {
-        throw new PluginPanelHttpError(400, `Plugin pack "${plugin.name}" does not support model sync`);
-      }
-      if (mode === 'per-source' && syncSpec.supportsPerSource === false) {
-        throw new PluginPanelHttpError(400, 'Per-source provider mode is not supported by this plugin');
-      }
-      if (protocol === 'anthropic' && syncSpec.supportsAnthropic === false) {
-        throw new PluginPanelHttpError(400, 'Anthropic protocol mode is not supported by this plugin');
-      }
+    const selectedSourceList = Array.from(
+      new Set(params.selectedSources.map((s) => String(s ?? '').trim()).filter(Boolean)),
+    );
+    const selectedSourceSet = new Set(selectedSourceList);
 
-      const running = await ensureRunning(plugin.id, { skipReconcile: true });
-      const internalCatalog = await fetchInternalCatalog(plugin, running.runtime);
-      if (!internalCatalog) {
-        throw new PluginPanelHttpError(502, `Failed to load model catalog from ${plugin.name} daemon`);
-      }
-      if (!internalCatalog.apiKey) {
-        throw new PluginPanelHttpError(502, `Gateway for ${plugin.name} did not expose an API key`);
-      }
+    const dedupedKeys = Array.from(
+      new Set(params.selectedModelKeys.map((k) => String(k ?? '').trim()).filter(Boolean)),
+    );
+    const resolvedModels: PluginPanelModelItem[] = [];
+    for (const key of dedupedKeys) {
+      const item = modelByKey.get(key);
+      if (!item) continue;
+      if (selectedSourceSet.size > 0 && !selectedSourceSet.has(item.sourceId)) continue;
+      resolvedModels.push(item);
+    }
 
-      const catalog = internalCatalog.publicCatalog;
-      const sourceById = new Map(catalog.sources.map((s) => [s.id, s]));
-      const modelByKey = new Map<string, PluginPanelModelItem>();
-      for (const src of catalog.sources) {
-        for (const m of src.models) {
-          modelByKey.set(m.prefixedId, m);
-        }
-      }
+    if (resolvedModels.length === 0) {
+      throw new PluginPanelHttpError(400, 'Please select at least one valid model to sync');
+    }
 
-      const selectedSourceList = Array.isArray(req.selectedSources)
-        ? Array.from(new Set(req.selectedSources.map((s) => String(s ?? '').trim()).filter(Boolean)))
-        : [];
-      const selectedSourceSet = new Set(selectedSourceList);
+    const targetAgents = Array.from(new Set(params.agents.map((a) => String(a ?? '').trim()).filter(Boolean)));
 
-      const dedupedKeys = Array.from(
-        new Set(rawSelectedModelKeys.map((k) => String(k ?? '').trim()).filter(Boolean)),
+    const store = loadSyncStore();
+    const prevRecord = store.plugins[plugin.id];
+    let layer = await fetchModelLayerStrict();
+    const initialCap = computeSyncStateAndCapacity(plugin, layer, internalCatalog, store).capacity;
+
+    if (resolvedModels.length > initialCap.remainingForPlugin) {
+      throw new PluginPanelHttpError(
+        400,
+        `Selected ${resolvedModels.length} models exceeds remaining Kitsune profile limit (${initialCap.remainingForPlugin} available out of ${MAX_KITSUNE_PROFILES}). Deselect some models or remove unused profiles first.`,
       );
-      const resolvedModels: PluginPanelModelItem[] = [];
-      for (const key of dedupedKeys) {
-        const item = modelByKey.get(key);
-        if (!item) continue;
-        if (selectedSourceSet.size > 0 && !selectedSourceSet.has(item.sourceId)) continue;
-        resolvedModels.push(item);
-      }
+    }
 
-      if (resolvedModels.length === 0) {
-        throw new PluginPanelHttpError(400, 'Please select at least one valid model to sync');
-      }
+    const baseProviderName = (
+      (typeof params.providerName === 'string' && params.providerName.trim()) ||
+      syncSpec.defaultProviderName ||
+      plugin.manifest.title
+    ).slice(0, 80);
+    const configuredWireApi = syncSpec.wireApi?.trim() || 'chat-completions';
 
-      const targetAgents = Array.isArray(req.agents)
-        ? Array.from(new Set(req.agents.map((a) => String(a ?? '').trim()).filter(Boolean)))
-        : [];
+    interface TargetProviderSpec {
+      key: string;
+      sourceId: string | null;
+      name: string;
+      kind: PluginModelSyncProtocol;
+      baseURL: string;
+      wireApi?: string;
+    }
 
-      const store = loadSyncStore();
-      const prevRecord = store.plugins[plugin.id];
-      let layer = await fetchModelLayerSafe();
-      const initialCap = computeSyncStateAndCapacity(plugin, layer, internalCatalog, store).capacity;
-
-      if (resolvedModels.length > initialCap.remainingForPlugin) {
-        throw new PluginPanelHttpError(
-          400,
-          `Selected ${resolvedModels.length} models exceeds remaining Kitsune profile limit (${initialCap.remainingForPlugin} available out of ${MAX_KITSUNE_PROFILES}). Deselect some models or remove unused profiles first.`,
-        );
-      }
-
-      const baseProviderName = (
-        (typeof req.providerName === 'string' && req.providerName.trim()) ||
-        syncSpec.defaultProviderName ||
-        plugin.manifest.title
-      ).slice(0, 80);
-
-      interface TargetProviderSpec {
-        key: string;
-        sourceId: string | null;
-        name: string;
-        kind: PluginModelSyncProtocol;
-        baseURL: string;
-        wireApi?: 'chat-completions';
-      }
-
-      const targetProviders: TargetProviderSpec[] = [];
-      if (mode === 'unified') {
+    const targetProviders: TargetProviderSpec[] = [];
+    if (mode === 'unified') {
+      targetProviders.push({
+        key: 'unified',
+        sourceId: null,
+        name: baseProviderName,
+        kind: protocol,
+        baseURL: protocol === 'anthropic' ? catalog.anthropicBaseUrl : catalog.baseUrl,
+        ...(protocol === 'openai-compatible' ? { wireApi: configuredWireApi } : {}),
+      });
+    } else {
+      const seenSources = new Set<string>();
+      for (const m of resolvedModels) {
+        if (seenSources.has(m.sourceId)) continue;
+        seenSources.add(m.sourceId);
+        const src = sourceById.get(m.sourceId);
+        if (!src) continue;
         targetProviders.push({
-          key: 'unified',
-          sourceId: null,
-          name: baseProviderName,
+          key: `source:${src.id}`,
+          sourceId: src.id,
+          name: `${baseProviderName} · ${src.label}`.slice(0, 80),
           kind: protocol,
-          baseURL: protocol === 'anthropic' ? catalog.anthropicBaseUrl : catalog.baseUrl,
-          ...(protocol === 'openai-compatible' ? { wireApi: 'chat-completions' as const } : {}),
+          baseURL: protocol === 'anthropic' ? src.anthropicBaseUrl : src.baseUrl,
+          ...(protocol === 'openai-compatible' ? { wireApi: configuredWireApi } : {}),
         });
-      } else {
-        const seenSources = new Set<string>();
-        for (const m of resolvedModels) {
-          if (seenSources.has(m.sourceId)) continue;
-          seenSources.add(m.sourceId);
-          const src = sourceById.get(m.sourceId);
-          if (!src) continue;
-          targetProviders.push({
-            key: `source:${src.id}`,
-            sourceId: src.id,
-            name: `${baseProviderName} · ${src.label}`.slice(0, 80),
-            kind: protocol,
-            baseURL: protocol === 'anthropic' ? src.anthropicBaseUrl : src.baseUrl,
-            ...(protocol === 'openai-compatible' ? { wireApi: 'chat-completions' as const } : {}),
-          });
-        }
       }
+    }
 
+    // Track live managed bindings incrementally so mid-flight errors never orphan created resources
+    const trackedProviders = new Map<string, PersistedProviderBinding>();
+    for (const b of prevRecord?.providers ?? []) {
+      if (layer.providerById.has(b.providerId)) {
+        trackedProviders.set(b.providerId, { ...b });
+      }
+    }
+    const trackedProfiles = new Map<string, PersistedProfileBinding>();
+    for (const b of prevRecord?.profiles ?? []) {
+      if (layer.profileById.has(b.profileId)) {
+        trackedProfiles.set(b.profileId, { ...b });
+      }
+    }
+    const trackedProviderIds = new Set<string>(
+      (prevRecord?.managedProviderIds ?? []).filter((id) => layer.providerById.has(id)),
+    );
+    const trackedProfileIds = new Set<string>(
+      (prevRecord?.managedProfileIds ?? []).filter((id) => layer.profileById.has(id)),
+    );
+    let mutated = false;
+    let completed = false;
+
+    try {
       // Match reusable managed providers (ONLY when `kind` also matches, because saveProvider update keeps `kind` fixed)
       const reusedProviderIdByKey = new Map<string, string>();
       const keptProviderIds = new Set<string>();
@@ -2333,7 +3279,6 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
           }
         }
       }
-      // Also catch any remaining profiles attached to obsolete managed providers
       for (const p of layer.profiles) {
         if (!p.live && obsoleteProviderSet.has(p.providerId) && !seenObsoleteProfile.has(p.id)) {
           seenObsoleteProfile.add(p.id);
@@ -2345,12 +3290,20 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
         const frames = await callAtom('removeProfiles', { ids: obsoleteProfileIds }, 15_000);
         const nextLayer = parseModelLayerFromFrames(frames);
         if (nextLayer) layer = nextLayer;
+        for (const pid of obsoleteProfileIds) {
+          trackedProfiles.delete(pid);
+          trackedProfileIds.delete(pid);
+        }
+        mutated = true;
       }
 
       for (const obsoletePid of obsoleteProviderIds) {
         const frames = await callAtom('removeProvider', { id: obsoletePid }, 15_000);
         const nextLayer = parseModelLayerFromFrames(frames);
         if (nextLayer) layer = nextLayer;
+        trackedProviders.delete(obsoletePid);
+        trackedProviderIds.delete(obsoletePid);
+        mutated = true;
       }
 
       // Upsert providers
@@ -2375,13 +3328,17 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
           const nextLayer = parseModelLayerFromFrames(frames);
           if (nextLayer) layer = nextLayer;
           providerIdByKey.set(target.key, existingId);
-          nextProviderBindings.push({
+          const binding: PersistedProviderBinding = {
             providerId: existingId,
             mode,
             protocol: target.kind,
             sourceId: target.sourceId,
             baseURL: target.baseURL,
-          });
+          };
+          nextProviderBindings.push(binding);
+          trackedProviders.set(existingId, binding);
+          trackedProviderIds.add(existingId);
+          mutated = true;
         } else {
           const beforeIds = new Set(layer.providers.map((p) => p.id));
           const frames = await callAtom(
@@ -2395,7 +3352,7 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
             },
             15_000,
           );
-          const nextLayer = parseModelLayerFromFrames(frames) ?? (await fetchModelLayerSafe());
+          const nextLayer = parseModelLayerFromFrames(frames) ?? (await fetchModelLayerStrict());
           layer = nextLayer;
 
           const created =
@@ -2410,13 +3367,17 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
             throw new PluginPanelHttpError(500, `Failed to determine created provider ID for ${target.name}`);
           }
           providerIdByKey.set(target.key, created.id);
-          nextProviderBindings.push({
+          const binding: PersistedProviderBinding = {
             providerId: created.id,
             mode,
             protocol: target.kind,
             sourceId: target.sourceId,
             baseURL: target.baseURL,
-          });
+          };
+          nextProviderBindings.push(binding);
+          trackedProviders.set(created.id, binding);
+          trackedProviderIds.add(created.id);
+          mutated = true;
         }
       }
 
@@ -2453,16 +3414,20 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
           );
           const nextLayer = parseModelLayerFromFrames(frames);
           if (nextLayer) layer = nextLayer;
-          nextProfileBindings.push({
+          const binding: PersistedProfileBinding = {
             profileId: existingProf.id,
             providerId,
             modelKey: model.prefixedId,
             modelId,
-          });
+          };
+          nextProfileBindings.push(binding);
+          trackedProfiles.set(existingProf.id, binding);
+          trackedProfileIds.add(existingProf.id);
+          mutated = true;
         } else {
           const beforeProfIds = new Set(layer.profiles.map((p) => p.id));
           const frames = await callAtom('saveProfile', profileArgs, 15_000);
-          const nextLayer = parseModelLayerFromFrames(frames) ?? (await fetchModelLayerSafe());
+          const nextLayer = parseModelLayerFromFrames(frames) ?? (await fetchModelLayerStrict());
           layer = nextLayer;
           const createdProf =
             layer.profiles.find((p) => !beforeProfIds.has(p.id)) ??
@@ -2471,12 +3436,16 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
             throw new PluginPanelHttpError(500, `Failed to determine created profile ID for ${modelId}`);
           }
           existingProfileByComposite.set(compositeKey, createdProf);
-          nextProfileBindings.push({
+          const binding: PersistedProfileBinding = {
             profileId: createdProf.id,
             providerId,
             modelKey: model.prefixedId,
             modelId,
-          });
+          };
+          nextProfileBindings.push(binding);
+          trackedProfiles.set(createdProf.id, binding);
+          trackedProfileIds.add(createdProf.id);
+          mutated = true;
         }
       }
 
@@ -2501,9 +3470,12 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
         lastBaseUrl: protocol === 'anthropic' ? catalog.anthropicBaseUrl : catalog.baseUrl,
         lastApiKeyHash: internalCatalog.apiKeyHash,
         lastSyncedAt: nowIso,
+        userDisconnected: false,
       };
       store.plugins[plugin.id] = nextRecord;
       saveSyncStore(store);
+      completed = true;
+      invalidateAccountsCache(plugin.id);
 
       // Non-fatal provider validation so Kitsune caches wire capabilities immediately
       for (const b of nextProviderBindings) {
@@ -2532,6 +3504,218 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
         syncState: built.syncState,
         capacity: built.capacity,
       };
+    } finally {
+      if (mutated && !completed) {
+        try {
+          const partialRecord: PersistedPluginSyncRecord = {
+            pluginId: plugin.id,
+            mode: prevRecord?.mode ?? mode,
+            protocol: prevRecord?.protocol ?? protocol,
+            providerName: prevRecord?.providerName || baseProviderName,
+            selectedSources: prevRecord?.selectedSources ?? selectedSourceList,
+            selectedModelKeys: [...trackedProfiles.values()].map((b) => b.modelKey),
+            agents: prevRecord?.agents ?? targetAgents,
+            providers: [...trackedProviders.values()],
+            profiles: [...trackedProfiles.values()],
+            managedProviderIds: [...trackedProviderIds],
+            managedProfileIds: [...trackedProfileIds],
+            lastBaseUrl: prevRecord?.lastBaseUrl ?? (protocol === 'anthropic' ? catalog.anthropicBaseUrl : catalog.baseUrl),
+            lastApiKeyHash: prevRecord?.lastApiKeyHash ?? internalCatalog.apiKeyHash,
+            lastSyncedAt: prevRecord?.lastSyncedAt ?? null,
+            userDisconnected: false,
+          };
+          store.plugins[plugin.id] = partialRecord;
+          saveSyncStore(store);
+          invalidateAccountsCache(plugin.id);
+          broadcastCatalogs();
+        } catch (persistErr) {
+          log(
+            `failed to persist partial sync state for ${plugin.id}: ${persistErr instanceof Error ? persistErr.message : String(persistErr)}`,
+          );
+        }
+      }
+    }
+  }
+
+  async function maybeAutoSync(
+    plugin: DiscoveredPluginPanel,
+    running: RunningDaemonInfo,
+    internalCatalog: InternalModelCatalog | null,
+  ): Promise<AutoSyncOutcome> {
+    if (!plugin.enabled || !plugin.manifest.modelSync?.enabled) {
+      return { autoSynced: false, autoSyncSkippedReason: null };
+    }
+    const autoSpec = normalizeAutoSyncSpec(plugin.manifest.modelSync.autoSync);
+    if (!autoSpec.enabled) {
+      return { autoSynced: false, autoSyncSkippedReason: null };
+    }
+    try {
+      return await withPluginLock(plugin.id, async (): Promise<AutoSyncOutcome> => {
+        const store = loadSyncStore();
+        const record = store.plugins[plugin.id];
+        if (record?.userDisconnected) {
+          return { autoSynced: false, autoSyncSkippedReason: 'user_disconnected' };
+        }
+        if (!internalCatalog || !internalCatalog.apiKey) {
+          return { autoSynced: false, autoSyncSkippedReason: null };
+        }
+        if (typeof atomRunner?.call !== 'function') {
+          return { autoSynced: false, autoSyncSkippedReason: null };
+        }
+
+        const layer = await fetchModelLayerStrict();
+        const alreadyConnected = (record?.managedProviderIds ?? []).some((id) => layer.providerById.has(id));
+        if (alreadyConnected) {
+          return { autoSynced: false, autoSyncSkippedReason: null };
+        }
+
+        // Prioritize bound sources with active accounts first, then bound, then others; deduplicate by prefixedId
+        const sortedSources = [...internalCatalog.publicCatalog.sources].sort((a, b) => {
+          const score = (s: PluginPanelModelSource) =>
+            (s.bound ? 2 : 0) + (s.activeAccountCount > 0 ? 1 : 0);
+          return score(b) - score(a);
+        });
+        const seenKeys = new Set<string>();
+        const candidates: PluginPanelModelItem[] = [];
+        for (const src of sortedSources) {
+          for (const m of src.models) {
+            if (seenKeys.has(m.prefixedId)) continue;
+            seenKeys.add(m.prefixedId);
+            candidates.push(m);
+          }
+        }
+        if (candidates.length === 0) {
+          return { autoSynced: false, autoSyncSkippedReason: 'no_models' };
+        }
+
+        const cap = computeSyncStateAndCapacity(plugin, layer, internalCatalog, store).capacity;
+        if (cap.remainingForPlugin <= 0) {
+          return { autoSynced: false, autoSyncSkippedReason: 'capacity_full' };
+        }
+
+        const syncSpec = plugin.manifest.modelSync!;
+        const mode: PluginModelSyncMode =
+          autoSpec.mode === 'per-source' && syncSpec.supportsPerSource !== false ? 'per-source' : 'unified';
+        const requestedProtocol = autoSpec.protocol ?? syncSpec.defaultProtocol ?? 'openai-compatible';
+        const protocol: PluginModelSyncProtocol =
+          requestedProtocol === 'anthropic' && syncSpec.supportsAnthropic !== false
+            ? 'anthropic'
+            : 'openai-compatible';
+
+        const maxModels = Math.min(autoSpec.maxInitialModels ?? 12, cap.remainingForPlugin);
+        const picked = candidates.slice(0, maxModels);
+        const pickedSourceIds = Array.from(new Set(picked.map((m) => m.sourceId)));
+
+        const targetUrls = new Set<string>();
+        if (mode === 'unified') {
+          targetUrls.add(
+            normalizeUrlNoTrailingSlash(
+              protocol === 'anthropic'
+                ? internalCatalog.publicCatalog.anthropicBaseUrl
+                : internalCatalog.publicCatalog.baseUrl,
+            ),
+          );
+        } else {
+          for (const srcId of pickedSourceIds) {
+            const src = internalCatalog.publicCatalog.sources.find((s) => s.id === srcId);
+            if (!src) continue;
+            targetUrls.add(
+              normalizeUrlNoTrailingSlash(protocol === 'anthropic' ? src.anthropicBaseUrl : src.baseUrl),
+            );
+          }
+        }
+
+        const managedSet = new Set(record?.managedProviderIds ?? []);
+        const hasDuplicate = layer.providers.some(
+          (p) => !managedSet.has(p.id) && targetUrls.has(normalizeUrlNoTrailingSlash(p.baseURL)),
+        );
+        if (hasDuplicate) {
+          return { autoSynced: false, autoSyncSkippedReason: 'duplicate_provider' };
+        }
+
+        await syncModelsLocked(plugin, running, internalCatalog, {
+          mode,
+          protocol,
+          providerName: syncSpec.defaultProviderName || plugin.manifest.title || plugin.name,
+          selectedSources: pickedSourceIds,
+          selectedModelKeys: picked.map((m) => m.prefixedId),
+          agents: autoSpec.agents ?? [],
+        });
+        log(`auto-synced ${picked.length} model(s) for ${plugin.id} (${mode}/${protocol})`);
+        return { autoSynced: true, autoSyncSkippedReason: null };
+      });
+    } catch (err) {
+      log(`auto-sync for ${plugin.id} failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`);
+      return { autoSynced: false, autoSyncSkippedReason: null };
+    }
+  }
+
+  async function syncModels(body: unknown): Promise<PluginPanelSyncResponse> {
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      throw new PluginPanelHttpError(400, 'Request body must be a JSON object');
+    }
+    const req = body as Partial<PluginPanelSyncRequest>;
+    const pluginId = typeof req.pluginId === 'string' ? req.pluginId.trim() : '';
+    if (!pluginId) {
+      throw new PluginPanelHttpError(400, 'pluginId is required');
+    }
+    const mode: PluginModelSyncMode =
+      req.mode === 'per-source' ? 'per-source' : req.mode === 'unified' ? 'unified' : ('' as PluginModelSyncMode);
+    if (!mode) {
+      throw new PluginPanelHttpError(400, 'mode must be "unified" or "per-source"');
+    }
+    const protocol: PluginModelSyncProtocol =
+      req.protocol === 'anthropic'
+        ? 'anthropic'
+        : req.protocol === 'openai-compatible'
+          ? 'openai-compatible'
+          : ('' as PluginModelSyncProtocol);
+    if (!protocol) {
+      throw new PluginPanelHttpError(400, 'protocol must be "openai-compatible" or "anthropic"');
+    }
+    if (!Array.isArray(req.selectedModelKeys)) {
+      throw new PluginPanelHttpError(400, 'selectedModelKeys must be an array');
+    }
+    const rawSelectedModelKeys = req.selectedModelKeys;
+    const rawSelectedSources = Array.isArray(req.selectedSources) ? req.selectedSources : [];
+    const rawAgents = Array.isArray(req.agents) ? req.agents : [];
+
+    return withPluginLock(pluginId, async () => {
+      const plugin = getDiscoveredPlugin(pluginId);
+      if (!plugin) {
+        throw new PluginPanelHttpError(404, `Plugin panel not found: ${pluginId}`);
+      }
+      if (!plugin.enabled) {
+        throw new PluginPanelHttpError(403, `Plugin pack "${plugin.name}" is disabled`);
+      }
+      const syncSpec = plugin.manifest.modelSync;
+      if (!syncSpec?.enabled) {
+        throw new PluginPanelHttpError(400, `Plugin pack "${plugin.name}" does not support model sync`);
+      }
+      if (mode === 'per-source' && syncSpec.supportsPerSource === false) {
+        throw new PluginPanelHttpError(400, 'Per-source provider mode is not supported by this plugin');
+      }
+      if (protocol === 'anthropic' && syncSpec.supportsAnthropic === false) {
+        throw new PluginPanelHttpError(400, 'Anthropic protocol mode is not supported by this plugin');
+      }
+
+      const running = await ensureRunning(plugin.id, { skipReconcile: true });
+      const internalCatalog = await fetchInternalCatalog(plugin, running.runtime);
+      if (!internalCatalog) {
+        throw new PluginPanelHttpError(502, `Failed to load model catalog from ${plugin.name} daemon`);
+      }
+      if (!internalCatalog.apiKey) {
+        throw new PluginPanelHttpError(502, `Gateway for ${plugin.name} did not expose an API key`);
+      }
+
+      return syncModelsLocked(plugin, running, internalCatalog, {
+        mode,
+        protocol,
+        providerName: req.providerName,
+        selectedSources: rawSelectedSources,
+        selectedModelKeys: rawSelectedModelKeys,
+        agents: rawAgents,
+      });
     });
   }
 
@@ -2546,14 +3730,14 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
     }
 
     return withPluginLock(pluginId, async () => {
-      const plugin = getDiscoveredPlugin(pluginId);
-      if (!plugin) {
+      const discovered = getDiscoveredPlugin(pluginId);
+      const store = loadSyncStore();
+      const record = store.plugins[pluginId];
+      if (!discovered && !record) {
         throw new PluginPanelHttpError(404, `Plugin panel not found: ${pluginId}`);
       }
 
-      const store = loadSyncStore();
-      const record = store.plugins[plugin.id];
-      let layer = await fetchModelLayerSafe();
+      let layer = await fetchModelLayerStrict();
 
       const providerIdsToRemove = (record?.managedProviderIds ?? []).filter((id) =>
         layer.providerById.has(id),
@@ -2583,25 +3767,131 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
         if (nextLayer) layer = nextLayer;
       }
 
-      delete store.plugins[plugin.id];
+      if (discovered) {
+        // Keep minimal record with userDisconnected=true so auto-sync respects explicit disconnect
+        const defaultProtocol: PluginModelSyncProtocol =
+          discovered.manifest.modelSync?.defaultProtocol || 'openai-compatible';
+        store.plugins[discovered.id] = {
+          pluginId: discovered.id,
+          mode: record?.mode ?? 'unified',
+          protocol: record?.protocol ?? defaultProtocol,
+          providerName:
+            record?.providerName ||
+            discovered.manifest.modelSync?.defaultProviderName ||
+            discovered.manifest.title,
+          selectedSources: [],
+          selectedModelKeys: [],
+          agents: record?.agents ?? [],
+          providers: [],
+          profiles: [],
+          managedProviderIds: [],
+          managedProfileIds: [],
+          lastBaseUrl: null,
+          lastApiKeyHash: null,
+          lastSyncedAt: null,
+          userDisconnected: true,
+        };
+      } else {
+        // Plugin was already uninstalled: remove persisted entry cleanly
+        delete store.plugins[pluginId];
+      }
       saveSyncStore(store);
+      invalidateAccountsCache(pluginId);
 
       broadcastCatalogs();
 
-      const alive = await getAliveDaemon(plugin);
+      if (!discovered) {
+        const nonLiveProfiles = layer.profiles.filter((p) => !p.live).length;
+        const capacity: PluginPanelProfileCapacity = {
+          maxProfiles: MAX_KITSUNE_PROFILES,
+          totalProfilesNow: nonLiveProfiles,
+          managedProfilesNow: 0,
+          remainingForPlugin: Math.max(0, MAX_KITSUNE_PROFILES - nonLiveProfiles),
+        };
+        const syncState: PluginPanelSyncState = {
+          connected: false,
+          mode: record?.mode ?? 'unified',
+          protocol: record?.protocol ?? 'openai-compatible',
+          providerName: record?.providerName || pluginId,
+          selectedSources: [],
+          selectedModelKeys: [],
+          agents: [],
+          managedProviderIds: [],
+          managedProfileIds: [],
+          endpointDrifted: false,
+          lastBaseUrl: null,
+          lastSyncedAt: null,
+          userDisconnected: true,
+        };
+        const summary: PluginPanelSummary = {
+          pluginId,
+          name: pluginId,
+          version: '',
+          enabled: false,
+          installPath: '',
+          title: record?.providerName || pluginId,
+          subtitle: '',
+          daemonStatus: 'stopped',
+          port: null,
+          ready: false,
+          totalAccounts: 0,
+          activeAccounts: null,
+          expiredAccounts: null,
+          coolingAccounts: null,
+          totalModels: 0,
+          directPanelUrl: null,
+          lastError: null,
+          modelSync: {
+            supported: false,
+            connected: false,
+            mode: syncState.mode,
+            protocol: syncState.protocol,
+            providerName: syncState.providerName,
+            syncedProviderCount: 0,
+            syncedModelCount: 0,
+            endpointDrifted: false,
+            lastSyncedAt: null,
+            autoSyncEnabled: false,
+            userDisconnected: true,
+            autoSynced: false,
+            autoSyncSkippedReason: null,
+            managedProviderIds: [],
+            managedProfileIds: [],
+            selectedModelKeys: [],
+          },
+        };
+        return {
+          ok: true,
+          pluginId,
+          removedProviders: providerIdsToRemove.length,
+          removedProfiles: profileIdsToRemove.length,
+          summary,
+          syncState,
+          capacity,
+        };
+      }
+
+      const alive = await getAliveDaemon(discovered);
       const internalCatalog =
-        alive && plugin.manifest.modelSync?.enabled
-          ? await fetchInternalCatalog(plugin, alive.runtime)
+        alive && discovered.manifest.modelSync?.enabled
+          ? await fetchInternalCatalog(discovered, alive.runtime)
           : null;
-      const built = await buildSummary(plugin, layer, {
+      const autoEnabled =
+        Boolean(discovered.manifest.modelSync?.enabled) &&
+        normalizeAutoSyncSpec(discovered.manifest.modelSync?.autoSync).enabled;
+      const built = await buildSummary(discovered, layer, {
         alive,
         catalog: internalCatalog,
         store,
+        autoSyncOutcome: {
+          autoSynced: false,
+          autoSyncSkippedReason: autoEnabled ? 'user_disconnected' : null,
+        },
       });
 
       return {
         ok: true,
-        pluginId: plugin.id,
+        pluginId: discovered.id,
         removedProviders: providerIdsToRemove.length,
         removedProfiles: profileIdsToRemove.length,
         summary: built.summary,
@@ -2636,6 +3926,9 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
     const layer = await fetchModelLayerSafe();
 
     let resolvedProviderId = typeof req.providerId === 'string' ? req.providerId.trim() : '';
+    if (resolvedProviderId && !(record?.managedProviderIds ?? []).includes(resolvedProviderId)) {
+      throw new PluginPanelHttpError(403, `Provider ${resolvedProviderId} is not managed by plugin ${plugin.id}`);
+    }
     let resolvedModelId = typeof req.modelId === 'string' ? req.modelId.trim() : '';
     const requestedPrefixed = typeof req.prefixedModelId === 'string' ? req.prefixedModelId.trim() : '';
 
@@ -2714,23 +4007,57 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
       );
     }
 
+    const fallbackProtocol: PluginModelSyncProtocol =
+      record?.protocol ?? plugin.manifest.modelSync?.defaultProtocol ?? 'openai-compatible';
+    const isAnthropicFallback =
+      fallbackProtocol === 'anthropic' && plugin.manifest.modelSync?.supportsAnthropic !== false;
+    let fallbackPath: string;
+    try {
+      const baseParsed = new URL(
+        isAnthropicFallback
+          ? internalCatalog.publicCatalog.anthropicBaseUrl
+          : internalCatalog.publicCatalog.baseUrl,
+      );
+      const trimmedBasePath = baseParsed.pathname.replace(/\/+$/, '');
+      fallbackPath = isAnthropicFallback
+        ? `${trimmedBasePath}/v1/messages`
+        : `${trimmedBasePath || '/v1'}/chat/completions`;
+    } catch {
+      fallbackPath = isAnthropicFallback ? '/v1/messages' : '/v1/chat/completions';
+    }
+
     const startedAt = Date.now();
     try {
       const res = await loopbackHttpRequest({
         port: running.port,
         method: 'POST',
-        path: '/v1/chat/completions',
-        headers: {
-          'content-type': 'application/json',
-          accept: 'application/json',
-          authorization: `Bearer ${internalCatalog.apiKey}`,
-        },
-        body: JSON.stringify({
-          model: targetModel,
-          messages: [{ role: 'user', content: 'Reply with OK' }],
-          max_tokens: 16,
-          stream: false,
-        }),
+        path: fallbackPath,
+        headers: isAnthropicFallback
+          ? {
+              'content-type': 'application/json',
+              accept: 'application/json',
+              'x-api-key': internalCatalog.apiKey,
+              'anthropic-version': '2023-06-01',
+            }
+          : {
+              'content-type': 'application/json',
+              accept: 'application/json',
+              authorization: `Bearer ${internalCatalog.apiKey}`,
+            },
+        body: JSON.stringify(
+          isAnthropicFallback
+            ? {
+                model: targetModel,
+                messages: [{ role: 'user', content: 'Reply with OK' }],
+                max_tokens: 16,
+              }
+            : {
+                model: targetModel,
+                messages: [{ role: 'user', content: 'Reply with OK' }],
+                max_tokens: 16,
+                stream: false,
+              },
+        ),
         timeoutMs: 25_000,
         maxResponseBytes: 512 * 1024,
       });
@@ -2741,11 +4068,13 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
         try {
           const parsed = JSON.parse(rawText) as {
             choices?: Array<{ message?: { content?: string }; text?: string }>;
+            content?: Array<{ type?: string; text?: string }>;
           };
-          reply =
-            parsed?.choices?.[0]?.message?.content?.trim() ||
-            parsed?.choices?.[0]?.text?.trim() ||
-            'OK';
+          reply = isAnthropicFallback
+            ? parsed?.content?.find((b) => typeof b?.text === 'string')?.text?.trim() || 'OK'
+            : parsed?.choices?.[0]?.message?.content?.trim() ||
+              parsed?.choices?.[0]?.text?.trim() ||
+              'OK';
         } catch {
           reply = rawText.slice(0, 120).trim() || 'OK';
         }
@@ -2780,14 +4109,395 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
     }
   }
 
+  // ---- Live Accounts Snapshot & Quick Actions (Cached, Strictly Sanitized) ----
+
+  function getDaemonInternalToken(
+    plugin: DiscoveredPluginPanel,
+    runtime: DaemonRuntimeFile,
+  ): { tokenHeader: string; internalToken: string } {
+    const tokenHeader = plugin.manifest.daemon.shutdown?.tokenHeader || DEFAULT_INTERNAL_TOKEN_HEADER;
+    const tokenField = plugin.manifest.daemon.shutdown?.tokenField || 'internalToken';
+    const internalToken =
+      typeof runtime[tokenField] === 'string'
+        ? (runtime[tokenField] as string)
+        : typeof runtime.internalToken === 'string'
+          ? runtime.internalToken
+          : '';
+    return { tokenHeader, internalToken };
+  }
+
+  function sanitizeCleanString(value: unknown, maxLen: number): string | null {
+    if (typeof value !== 'string') return null;
+    const cleaned = value.replace(/[\0\r\n]+/g, ' ').trim();
+    if (!cleaned) return null;
+    return cleaned.length > maxLen ? cleaned.slice(0, maxLen) : cleaned;
+  }
+
+  function toFiniteNumberOrNull(value: unknown): number | null {
+    return typeof value === 'number' && Number.isFinite(value) ? value : null;
+  }
+
+  function toDateFieldOrNull(value: unknown): string | number | null {
+    if (typeof value === 'number' && Number.isFinite(value)) return value;
+    return sanitizeCleanString(value, 64);
+  }
+
+  function sanitizeCreditPackage(raw: unknown): PluginPanelAccountCreditPackage | null {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const obj = raw as Record<string, unknown>;
+    const name = sanitizeCleanString(obj.name, 120);
+    const remain = toFiniteNumberOrNull(obj.remain);
+    const size = toFiniteNumberOrNull(obj.size);
+    if (!name || remain === null || size === null) return null;
+    const out: PluginPanelAccountCreditPackage = {
+      name,
+      remain: Math.max(0, remain),
+      size: Math.max(0, size),
+    };
+    if (typeof obj.monthly === 'boolean') out.monthly = obj.monthly;
+    const resetAtMs = toFiniteNumberOrNull(obj.resetAtMs);
+    if (resetAtMs !== null || obj.resetAtMs === null) out.resetAtMs = resetAtMs;
+    const expiresAtMs = toFiniteNumberOrNull(obj.expiresAtMs);
+    if (expiresAtMs !== null || obj.expiresAtMs === null) out.expiresAtMs = expiresAtMs;
+    return out;
+  }
+
+  function sanitizeAccountCredits(raw: unknown): PluginPanelAccountCredits | null {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const obj = raw as Record<string, unknown>;
+    const packages: PluginPanelAccountCreditPackage[] = [];
+    if (Array.isArray(obj.packages)) {
+      for (const item of obj.packages.slice(0, 32)) {
+        const pkg = sanitizeCreditPackage(item);
+        if (pkg) packages.push(pkg);
+      }
+    }
+    const out: PluginPanelAccountCredits = {
+      total: toFiniteNumberOrNull(obj.total),
+      unit: sanitizeCleanString(obj.unit, 24) ?? 'credits',
+      packages,
+    };
+    const used = toFiniteNumberOrNull(obj.used);
+    if (used !== null || obj.used === null) out.used = used;
+    const limit = toFiniteNumberOrNull(obj.limit);
+    if (limit !== null || obj.limit === null) out.limit = limit;
+    const expiringSoon = toFiniteNumberOrNull(obj.expiringSoon);
+    if (expiringSoon !== null || obj.expiringSoon === null) out.expiringSoon = expiringSoon;
+    const nearestExpiryMs = toFiniteNumberOrNull(obj.nearestExpiryMs);
+    if (nearestExpiryMs !== null || obj.nearestExpiryMs === null) out.nearestExpiryMs = nearestExpiryMs;
+    return out;
+  }
+
+  function sanitizeAccountCheckin(raw: unknown): PluginPanelAccountCheckin | null {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const obj = raw as Record<string, unknown>;
+    return {
+      supported: Boolean(obj.supported),
+      todayCheckedIn: Boolean(obj.todayCheckedIn),
+      streakDays: toOptionalCount(obj.streakDays) ?? 0,
+      dailyCredit: Math.max(0, toFiniteNumberOrNull(obj.dailyCredit) ?? 0),
+      todayCredit: Math.max(0, toFiniteNumberOrNull(obj.todayCredit) ?? 0),
+    };
+  }
+
+  function sanitizeAccountsSnapshot(
+    raw: unknown,
+    plugin: DiscoveredPluginPanel,
+  ): PluginPanelAccountsSnapshot | null {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const obj = raw as Record<string, unknown>;
+
+    const sources: PluginPanelAccountSourceBucket[] = [];
+    if (Array.isArray(obj.sources)) {
+      for (const item of obj.sources.slice(0, 64)) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+        const rec = item as Record<string, unknown>;
+        const id = sanitizeCleanString(rec.id, 80);
+        if (!id) continue;
+        const vendor = sanitizeCleanString(rec.vendor, 60) ?? (id.split('-')[0] || 'unknown');
+        const region = sanitizeCleanString(rec.region, 40) ?? '';
+        const label = sanitizeCleanString(rec.label, 120) ?? id;
+        const bucket: PluginPanelAccountSourceBucket = {
+          id,
+          vendor,
+          region,
+          label,
+          enabled: rec.enabled !== false,
+          totalAccounts: toOptionalCount(rec.totalAccounts) ?? 0,
+          activeAccounts: toOptionalCount(rec.activeAccounts) ?? 0,
+          creditsTotal: toFiniteNumberOrNull(rec.creditsTotal),
+          creditsUnit: sanitizeCleanString(rec.creditsUnit, 24),
+        };
+        const strategy = sanitizeCleanString(rec.strategy, 60);
+        if (strategy !== null || rec.strategy === null) bucket.strategy = strategy;
+        const preferredId = sanitizeCleanString(rec.preferredId, 120);
+        if (preferredId !== null || rec.preferredId === null) bucket.preferredId = preferredId;
+        const activeAccountId = sanitizeCleanString(rec.activeAccountId, 120);
+        if (activeAccountId !== null || rec.activeAccountId === null) bucket.activeAccountId = activeAccountId;
+        sources.push(bucket);
+      }
+    }
+
+    const accounts: PluginPanelAccountEntry[] = [];
+    if (Array.isArray(obj.accounts)) {
+      for (const item of obj.accounts.slice(0, 500)) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+        const rec = item as Record<string, unknown>;
+        const id = sanitizeCleanString(rec.id, 120);
+        const sourceId = sanitizeCleanString(rec.sourceId, 80);
+        if (!id || !sourceId) continue;
+        const vendor = sanitizeCleanString(rec.vendor, 60) ?? (sourceId.split('-')[0] || 'unknown');
+        const region = sanitizeCleanString(rec.region, 40) ?? '';
+        const label = sanitizeCleanString(rec.label, 160) ?? id;
+        const entry: PluginPanelAccountEntry = {
+          id,
+          sourceId,
+          vendor,
+          region,
+          label,
+          active: Boolean(rec.active),
+          preferred: Boolean(rec.preferred),
+          enabled: rec.enabled !== false,
+          expired: Boolean(rec.expired),
+          cooling: Boolean(rec.cooling),
+          credits: sanitizeAccountCredits(rec.credits),
+        };
+        const plan = sanitizeCleanString(rec.plan, 80);
+        if (plan !== null || rec.plan === null) entry.plan = plan;
+        const cooldownUntil = toDateFieldOrNull(rec.cooldownUntil);
+        if (cooldownUntil !== null || rec.cooldownUntil === null) entry.cooldownUntil = cooldownUntil;
+        const expiresAt = toDateFieldOrNull(rec.expiresAt);
+        if (expiresAt !== null || rec.expiresAt === null) entry.expiresAt = expiresAt;
+        if (rec.checkin !== undefined) {
+          entry.checkin = sanitizeAccountCheckin(rec.checkin);
+        }
+        accounts.push(entry);
+      }
+    }
+
+    return {
+      pluginId: plugin.id,
+      title: plugin.manifest.title,
+      updatedAt: sanitizeCleanString(obj.updatedAt, 64) ?? new Date().toISOString(),
+      totalAccounts: toOptionalCount(obj.totalAccounts) ?? accounts.length,
+      activeAccounts: toOptionalCount(obj.activeAccounts) ?? accounts.filter((a) => a.active).length,
+      expiredAccounts: toOptionalCount(obj.expiredAccounts) ?? accounts.filter((a) => a.expired).length,
+      coolingAccounts: toOptionalCount(obj.coolingAccounts) ?? accounts.filter((a) => a.cooling).length,
+      sources,
+      accounts,
+    };
+  }
+
+  async function fetchPluginAccounts(
+    plugin: DiscoveredPluginPanel,
+    opts: { fresh?: boolean } = {},
+  ): Promise<PluginPanelAccountsSnapshot | null> {
+    const endpoint = plugin.manifest.modelSync?.accountsEndpoint;
+    if (!plugin.enabled || !endpoint) return null;
+
+    const cached = accountsCache.get(plugin.id);
+    if (!opts.fresh && cached && Date.now() - cached.fetchedAt < ACCOUNTS_CACHE_TTL_MS) {
+      return cached.snapshot;
+    }
+
+    if (!opts.fresh) {
+      const existing = accountsInflight.get(plugin.id);
+      if (existing) return existing;
+    }
+
+    const task = (async (): Promise<PluginPanelAccountsSnapshot | null> => {
+      // Never force-start a stopped daemon just to render a toolbar pill or picker badge.
+      const alive = await getAliveDaemon(plugin);
+      if (!alive) {
+        accountsCache.delete(plugin.id);
+        return null;
+      }
+
+      const { tokenHeader, internalToken } = getDaemonInternalToken(plugin, alive.runtime);
+      const headers: Record<string, string> = { accept: 'application/json' };
+      if (internalToken) {
+        headers[tokenHeader] = internalToken;
+      }
+
+      try {
+        const res = await loopbackHttpRequest({
+          port: alive.port,
+          method: 'GET',
+          path: endpoint,
+          headers,
+          timeoutMs: ACCOUNTS_FETCH_TIMEOUT_MS,
+          maxResponseBytes: 2 * 1024 * 1024,
+        });
+        if (res.status === 200) {
+          const parsed = JSON.parse(res.body.toString('utf8')) as unknown;
+          const sanitized = sanitizeAccountsSnapshot(parsed, plugin);
+          if (sanitized) {
+            accountsCache.set(plugin.id, { snapshot: sanitized, fetchedAt: Date.now() });
+            return sanitized;
+          }
+        } else {
+          log(`accounts endpoint ${endpoint} for ${plugin.id} returned HTTP ${res.status}`);
+        }
+      } catch (err) {
+        log(
+          `accounts endpoint ${endpoint} for ${plugin.id} failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+      return cached?.snapshot ?? null;
+    })();
+
+    accountsInflight.set(plugin.id, task);
+    try {
+      return await task;
+    } finally {
+      if (accountsInflight.get(plugin.id) === task) {
+        accountsInflight.delete(plugin.id);
+      }
+    }
+  }
+
+  async function getPluginAccounts(
+    opts: { pluginId?: string; fresh?: boolean } = {},
+  ): Promise<PluginPanelAccountsResponse> {
+    const filterId = typeof opts.pluginId === 'string' ? opts.pluginId.trim() : '';
+    const plugins = discoverPlugins().filter(
+      (p) => p.enabled && Boolean(p.manifest.modelSync?.accountsEndpoint) && (!filterId || p.id === filterId),
+    );
+    if (plugins.length === 0) {
+      return { ok: true, snapshots: [] };
+    }
+    const results = await Promise.all(
+      plugins.map((plugin) => fetchPluginAccounts(plugin, { fresh: Boolean(opts.fresh) })),
+    );
+    return {
+      ok: true,
+      snapshots: results.filter((s): s is PluginPanelAccountsSnapshot => s !== null),
+    };
+  }
+
+  async function runPluginAccountAction(body: unknown): Promise<PluginPanelAccountActionResponse> {
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      throw new PluginPanelHttpError(400, 'Request body must be a JSON object');
+    }
+    const raw = body as Partial<PluginPanelAccountActionRequest> & Record<string, unknown>;
+    const pluginId = typeof raw.pluginId === 'string' ? raw.pluginId.trim() : '';
+    if (!pluginId) {
+      throw new PluginPanelHttpError(400, 'pluginId is required');
+    }
+    const action = raw.action;
+    if (action !== 'prefer' && action !== 'checkin' && action !== 'refresh') {
+      throw new PluginPanelHttpError(400, 'action must be one of: prefer, checkin, refresh');
+    }
+
+    const plugin = getDiscoveredPlugin(pluginId);
+    if (!plugin) {
+      throw new PluginPanelHttpError(404, `Plugin panel not found: ${pluginId}`);
+    }
+    if (!plugin.enabled) {
+      throw new PluginPanelHttpError(403, `Plugin pack "${plugin.name}" is disabled`);
+    }
+    const endpoint = plugin.manifest.modelSync?.accountActionEndpoint;
+    if (!endpoint) {
+      throw new PluginPanelHttpError(400, `Plugin pack "${plugin.name}" does not support account actions`);
+    }
+
+    const alive = await getAliveDaemon(plugin);
+    if (!alive) {
+      throw new PluginPanelHttpError(503, `Plugin daemon for "${plugin.name}" is not running`);
+    }
+
+    const forwardPayload: Record<string, string> = { action };
+    for (const key of ['sourceId', 'vendor', 'region', 'accountId'] as const) {
+      const cleaned = sanitizeCleanString(raw[key], 120);
+      if (cleaned !== null) {
+        forwardPayload[key] = cleaned;
+      }
+    }
+
+    const { tokenHeader, internalToken } = getDaemonInternalToken(plugin, alive.runtime);
+    const headers: Record<string, string> = {
+      'content-type': 'application/json',
+      accept: 'application/json',
+    };
+    if (internalToken) {
+      headers[tokenHeader] = internalToken;
+    }
+
+    let res: RawHttpResult;
+    try {
+      res = await loopbackHttpRequest({
+        port: alive.port,
+        method: 'POST',
+        path: endpoint,
+        headers,
+        body: JSON.stringify(forwardPayload),
+        timeoutMs: ACCOUNT_ACTION_TIMEOUT_MS,
+        maxResponseBytes: 2 * 1024 * 1024,
+      });
+    } catch (err) {
+      invalidateAccountsCache(plugin.id);
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+        snapshot: null,
+      };
+    }
+
+    invalidateAccountsCache(plugin.id);
+
+    let parsed: Record<string, unknown> | null = null;
+    const rawText = res.body.toString('utf8').trim();
+    if (rawText) {
+      try {
+        const candidate = JSON.parse(rawText) as unknown;
+        if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
+          parsed = candidate as Record<string, unknown>;
+        }
+      } catch {
+        parsed = null;
+      }
+    }
+
+    const ok = res.status >= 200 && res.status < 300 && parsed?.ok !== false;
+    const message = sanitizeCleanString(parsed?.message, 300) ?? undefined;
+    const error = !ok
+      ? (sanitizeCleanString(parsed?.error, 300) ?? `HTTP ${res.status}`)
+      : sanitizeCleanString(parsed?.error, 300) ?? undefined;
+
+    let snapshot: PluginPanelAccountsSnapshot | null = null;
+    if (parsed?.accounts !== undefined) {
+      snapshot = sanitizeAccountsSnapshot(parsed.accounts, plugin);
+    } else if (parsed?.snapshot !== undefined) {
+      snapshot = sanitizeAccountsSnapshot(parsed.snapshot, plugin);
+    }
+
+    if (snapshot) {
+      accountsCache.set(plugin.id, { snapshot, fetchedAt: Date.now() });
+    } else if (ok && plugin.manifest.modelSync?.accountsEndpoint) {
+      snapshot = await fetchPluginAccounts(plugin, { fresh: true });
+    }
+
+    return {
+      ok,
+      ...(message ? { message } : {}),
+      ...(error ? { error } : {}),
+      snapshot,
+    };
+  }
+
   // ---- Reverse Proxy Handler (NON-`/api/*`) ----
 
   async function handleProxyRequest(c: PluginPanelRouteContext): Promise<Response> {
     const remoteAddr = c.env?.incoming?.socket?.remoteAddress;
-    if (!isLoopbackRemoteAddress(remoteAddr)) {
+    if (!isLoopbackRemoteAddress(remoteAddr, allowMissingRemoteAddress)) {
       return new Response('Forbidden: loopback only', {
         status: 403,
-        headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
+        headers: {
+          'content-type': 'text/plain; charset=utf-8',
+          'cache-control': 'no-store',
+          'referrer-policy': 'no-referrer',
+          'x-content-type-options': 'nosniff',
+        },
       });
     }
 
@@ -2798,7 +4508,34 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
     if (!ALLOWED_PROXY_METHODS.has(method)) {
       return new Response('Method Not Allowed', {
         status: 405,
-        headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
+        headers: {
+          'content-type': 'text/plain; charset=utf-8',
+          'cache-control': 'no-store',
+          'referrer-policy': 'no-referrer',
+          'x-content-type-options': 'nosniff',
+        },
+      });
+    }
+
+    // Validate raw request path before WHATWG URL normalization converts `\` to `/` or collapses `..`/`%2e%2e`
+    const rawNoQuery = reqUrlStr.split(/[?#]/, 1)[0] ?? '';
+    const schemeIdx = rawNoQuery.indexOf('://');
+    const rawPathOnly =
+      schemeIdx >= 0
+        ? (() => {
+            const slashAfterHost = rawNoQuery.indexOf('/', schemeIdx + 3);
+            return slashAfterHost >= 0 ? rawNoQuery.slice(slashAfterHost) : '/';
+          })()
+        : rawNoQuery || '/';
+    if (!isSafePathRoute(rawPathOnly)) {
+      return new Response('Bad Request: invalid path', {
+        status: 400,
+        headers: {
+          'content-type': 'text/plain; charset=utf-8',
+          'cache-control': 'no-store',
+          'referrer-policy': 'no-referrer',
+          'x-content-type-options': 'nosniff',
+        },
       });
     }
 
@@ -2808,7 +4545,12 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
     } catch {
       return new Response('Bad Request', {
         status: 400,
-        headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
+        headers: {
+          'content-type': 'text/plain; charset=utf-8',
+          'cache-control': 'no-store',
+          'referrer-policy': 'no-referrer',
+          'x-content-type-options': 'nosniff',
+        },
       });
     }
 
@@ -2816,7 +4558,12 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
     if (!pathMatch) {
       return new Response('Not Found', {
         status: 404,
-        headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
+        headers: {
+          'content-type': 'text/plain; charset=utf-8',
+          'cache-control': 'no-store',
+          'referrer-policy': 'no-referrer',
+          'x-content-type-options': 'nosniff',
+        },
       });
     }
 
@@ -2824,7 +4571,12 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
     if (!timingSafeTokenEqual(tokenParam, panelSessionToken)) {
       return new Response('Forbidden: invalid session token', {
         status: 403,
-        headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
+        headers: {
+          'content-type': 'text/plain; charset=utf-8',
+          'cache-control': 'no-store',
+          'referrer-policy': 'no-referrer',
+          'x-content-type-options': 'nosniff',
+        },
       });
     }
 
@@ -2834,7 +4586,12 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
     } catch {
       return new Response('Bad Request: invalid plugin ID encoding', {
         status: 400,
-        headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
+        headers: {
+          'content-type': 'text/plain; charset=utf-8',
+          'cache-control': 'no-store',
+          'referrer-policy': 'no-referrer',
+          'x-content-type-options': 'nosniff',
+        },
       });
     }
 
@@ -2842,13 +4599,23 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
     if (!plugin) {
       return new Response('Not Found: plugin panel not installed', {
         status: 404,
-        headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
+        headers: {
+          'content-type': 'text/plain; charset=utf-8',
+          'cache-control': 'no-store',
+          'referrer-policy': 'no-referrer',
+          'x-content-type-options': 'nosniff',
+        },
       });
     }
     if (!plugin.enabled) {
       return new Response('Forbidden: plugin pack is disabled', {
         status: 403,
-        headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
+        headers: {
+          'content-type': 'text/plain; charset=utf-8',
+          'cache-control': 'no-store',
+          'referrer-policy': 'no-referrer',
+          'x-content-type-options': 'nosniff',
+        },
       });
     }
 
@@ -2860,45 +4627,108 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
     // State-changing requests must come from Kitsune's own loopback origin (same-origin inside iframe)
     if (STATE_CHANGING_METHODS.has(method)) {
       const hostHeader = readHeader('host') ?? parsedUrl.host;
-      let expectedPort = parsedUrl.port;
-      if (!expectedPort && hostHeader) {
-        const colonIdx = hostHeader.lastIndexOf(':');
-        if (colonIdx > 0) expectedPort = hostHeader.slice(colonIdx + 1);
-      }
+      const expectedPort = parsedUrl.port || extractPortFromHostHeader(hostHeader);
       const originHeader = readHeader('origin');
       const secFetchSite = readHeader('sec-fetch-site');
 
       if (!isAllowedProxyOrigin(originHeader, expectedPort || undefined)) {
         return new Response('Forbidden: untrusted Origin', {
           status: 403,
-          headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
+          headers: {
+            'content-type': 'text/plain; charset=utf-8',
+            'cache-control': 'no-store',
+            'referrer-policy': 'no-referrer',
+            'x-content-type-options': 'nosniff',
+          },
         });
       }
       if (!isAllowedProxySecFetchSite(secFetchSite)) {
         return new Response('Forbidden: cross-site request blocked', {
           status: 403,
-          headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
+          headers: {
+            'content-type': 'text/plain; charset=utf-8',
+            'cache-control': 'no-store',
+            'referrer-policy': 'no-referrer',
+            'x-content-type-options': 'nosniff',
+          },
         });
       }
     }
 
-    // Compute upstream path cleanly (empty subpath maps to manifest.entry)
-    const upstreamPath = !restSubpath || restSubpath === '/' ? plugin.manifest.entry : restSubpath;
-    let decodedSubpath: string;
-    try {
-      decodedSubpath = decodeURIComponent(upstreamPath);
-    } catch {
-      return new Response('Bad Request: invalid path encoding', {
-        status: 400,
-        headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
+    const proxyPrefix = `/plugin-panel/${panelSessionToken}/${encodeURIComponent(plugin.id)}`;
+
+    // Redirect empty subpath or bare `/` so browser relative URLs (`./panel.css`, `./invoke`) resolve inside proxyPrefix
+    if (!restSubpath || restSubpath === '/') {
+      const entry = plugin.manifest.entry;
+      const sep = entry.includes('?') && parsedUrl.search ? '&' : '';
+      const queryPart = sep ? parsedUrl.search.slice(1) : parsedUrl.search;
+      return new Response(null, {
+        status: 302,
+        headers: {
+          location: `${proxyPrefix}${entry}${sep}${queryPart}`,
+          'cache-control': 'no-store',
+          'referrer-policy': 'no-referrer',
+          'x-content-type-options': 'nosniff',
+        },
       });
     }
-    if (!isSafePathRoute(decodedSubpath)) {
+
+    const upstreamPath = restSubpath;
+    if (!isSafePathRoute(upstreamPath)) {
       return new Response('Bad Request: invalid path', {
         status: 400,
-        headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
+        headers: {
+          'content-type': 'text/plain; charset=utf-8',
+          'cache-control': 'no-store',
+          'referrer-policy': 'no-referrer',
+          'x-content-type-options': 'nosniff',
+        },
       });
     }
+    const decodedSubpath = decodePathIteratively(upstreamPath);
+    if (!decodedSubpath) {
+      return new Response('Bad Request: invalid path encoding', {
+        status: 400,
+        headers: {
+          'content-type': 'text/plain; charset=utf-8',
+          'cache-control': 'no-store',
+          'referrer-policy': 'no-referrer',
+          'x-content-type-options': 'nosniff',
+        },
+      });
+    }
+
+    // Defense-in-depth: block proxying shutdown, catalog, and `/internal/*` endpoints
+    const normalizedSubpath = decodedSubpath.replace(/\/+$/, '') || '/';
+    const normalizedEntry = plugin.manifest.entry.split('?')[0].replace(/\/+$/, '') || '/';
+    const deniedPaths = new Set<string>();
+    if (plugin.manifest.daemon.shutdown?.path) {
+      deniedPaths.add(plugin.manifest.daemon.shutdown.path.replace(/\/+$/, '') || '/');
+    }
+    if (plugin.manifest.modelSync?.catalogEndpoint) {
+      deniedPaths.add(plugin.manifest.modelSync.catalogEndpoint.replace(/\/+$/, '') || '/');
+    }
+    if (plugin.manifest.modelSync?.accountsEndpoint) {
+      deniedPaths.add(plugin.manifest.modelSync.accountsEndpoint.replace(/\/+$/, '') || '/');
+    }
+    if (plugin.manifest.modelSync?.accountActionEndpoint) {
+      deniedPaths.add(plugin.manifest.modelSync.accountActionEndpoint.replace(/\/+$/, '') || '/');
+    }
+    const isInternalPath =
+      (normalizedSubpath === '/internal' || normalizedSubpath.startsWith('/internal/')) &&
+      !(normalizedEntry === '/internal' || normalizedEntry.startsWith('/internal/'));
+    if (deniedPaths.has(normalizedSubpath) || isInternalPath) {
+      return new Response('Forbidden: internal control endpoint cannot be proxied', {
+        status: 403,
+        headers: {
+          'content-type': 'text/plain; charset=utf-8',
+          'cache-control': 'no-store',
+          'referrer-policy': 'no-referrer',
+          'x-content-type-options': 'nosniff',
+        },
+      });
+    }
+
     const upstreamTarget = `${upstreamPath}${parsedUrl.search}`;
 
     // Ensure plugin daemon is running
@@ -2909,7 +4739,12 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
       const msg = err instanceof Error ? err.message : String(err);
       return new Response(`Bad Gateway: ${msg}`, {
         status: 502,
-        headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
+        headers: {
+          'content-type': 'text/plain; charset=utf-8',
+          'cache-control': 'no-store',
+          'referrer-policy': 'no-referrer',
+          'x-content-type-options': 'nosniff',
+        },
       });
     }
 
@@ -2928,43 +4763,90 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
 
     let reqBody: Buffer | null = null;
     if (STATE_CHANGING_METHODS.has(method)) {
-      let arrBuf: ArrayBuffer;
-      if (rawReq) {
-        arrBuf = await rawReq.arrayBuffer();
-      } else if (typeof c.req.arrayBuffer === 'function') {
-        arrBuf = await c.req.arrayBuffer();
-      } else {
-        const txt = await c.req.text();
-        reqBody = Buffer.from(txt, 'utf8');
-        arrBuf = new ArrayBuffer(0);
+      const contentLengthHeader = readHeader('content-length');
+      if (contentLengthHeader !== undefined && contentLengthHeader.trim() !== '') {
+        const declaredLen = Number(contentLengthHeader);
+        if (Number.isFinite(declaredLen) && declaredLen > MAX_PROXY_REQUEST_BYTES) {
+          return new Response('Payload Too Large', {
+            status: 413,
+            headers: {
+              'content-type': 'text/plain; charset=utf-8',
+              'cache-control': 'no-store',
+              'referrer-policy': 'no-referrer',
+              'x-content-type-options': 'nosniff',
+            },
+          });
+        }
       }
-      if (reqBody === null) {
-        reqBody = Buffer.from(arrBuf);
+      if (rawReq?.body) {
+        const reader = rawReq.body.getReader();
+        const chunks: Uint8Array[] = [];
+        let total = 0;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value) {
+            total += value.byteLength;
+            if (total > MAX_PROXY_REQUEST_BYTES) {
+              void reader.cancel().catch(() => undefined);
+              return new Response('Payload Too Large', {
+                status: 413,
+                headers: {
+                  'content-type': 'text/plain; charset=utf-8',
+                  'cache-control': 'no-store',
+                  'referrer-policy': 'no-referrer',
+                  'x-content-type-options': 'nosniff',
+                },
+              });
+            }
+            chunks.push(value);
+          }
+        }
+        reqBody = Buffer.concat(chunks);
+      } else if (rawReq) {
+        reqBody = Buffer.from(await rawReq.arrayBuffer());
+      } else if (typeof c.req.arrayBuffer === 'function') {
+        reqBody = Buffer.from(await c.req.arrayBuffer());
+      } else {
+        reqBody = Buffer.from(await c.req.text(), 'utf8');
       }
       if (reqBody.byteLength > MAX_PROXY_REQUEST_BYTES) {
         return new Response('Payload Too Large', {
           status: 413,
-          headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
+          headers: {
+            'content-type': 'text/plain; charset=utf-8',
+            'cache-control': 'no-store',
+            'referrer-policy': 'no-referrer',
+            'x-content-type-options': 'nosniff',
+          },
         });
       }
     }
 
-    let upstreamRes: RawHttpResult;
+    const isInvokePost = method === 'POST' && (normalizedSubpath === '/invoke' || normalizedSubpath.endsWith('/invoke'));
+    const timeoutMs = isInvokePost ? PROXY_INVOKE_TIMEOUT_MS : PROXY_UPSTREAM_TIMEOUT_MS;
+
+    let upstreamRes: LoopbackStreamResult | RawHttpResult;
     try {
-      upstreamRes = await loopbackHttpRequest({
+      upstreamRes = await openLoopbackProxyRequest({
         port: running.port,
         method,
         path: upstreamTarget,
         headers: upstreamHeaders,
         body: reqBody,
-        timeoutMs: PROXY_UPSTREAM_TIMEOUT_MS,
-        maxResponseBytes: MAX_PROXY_RESPONSE_BYTES,
+        timeoutMs,
+        signal: rawReq?.signal,
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       return new Response(`Bad Gateway: ${msg}`, {
         status: 502,
-        headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
+        headers: {
+          'content-type': 'text/plain; charset=utf-8',
+          'cache-control': 'no-store',
+          'referrer-policy': 'no-referrer',
+          'x-content-type-options': 'nosniff',
+        },
       });
     }
 
@@ -2981,10 +4863,24 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
       outHeaders.set('etag', etag);
     }
 
-    // Rewrite upstream root-relative redirect Location so it stays inside the proxy prefix
+    for (const hName of SAFE_FORWARDED_RES_HEADERS) {
+      const val = upstreamRes.headers[hName];
+      if (typeof val === 'string' && val) {
+        outHeaders.set(hName, val);
+      } else if (Array.isArray(val) && val.length > 0) {
+        outHeaders.set(hName, val.join(', '));
+      }
+    }
+    outHeaders.set('referrer-policy', 'no-referrer');
+    outHeaders.set('x-content-type-options', 'nosniff');
+
+    // Rewrite root-relative, absolute self-origin, and relative redirects; drop protocol-relative `//` & cross-origin
     const loc = upstreamRes.headers.location;
-    if (typeof loc === 'string' && loc.startsWith('/') && !loc.startsWith('//')) {
-      outHeaders.set('location', `/plugin-panel/${panelSessionToken}/${encodeURIComponent(plugin.id)}${loc}`);
+    if (typeof loc === 'string') {
+      const rewrittenLoc = rewriteProxyLocation(loc, proxyPrefix, running.port, upstreamPath);
+      if (rewrittenLoc) {
+        outHeaders.set('location', rewrittenLoc);
+      }
     }
 
     // Strip X-Frame-Options completely; strip ONLY `frame-ancestors` from CSP while preserving nonces & all other directives
@@ -2997,10 +4893,19 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
       }
     }
 
+    if ('isSse' in upstreamRes && upstreamRes.isSse) {
+      outHeaders.set('cache-control', 'no-cache, no-store');
+      outHeaders.set('x-accel-buffering', 'no');
+      return new Response(method === 'HEAD' ? null : upstreamRes.stream, {
+        status: upstreamRes.status,
+        headers: outHeaders,
+      });
+    }
+
     const isNullBodyStatus =
       upstreamRes.status === 204 || upstreamRes.status === 205 || upstreamRes.status === 304;
     return new Response(
-      method === 'HEAD' || isNullBodyStatus ? null : new Uint8Array(upstreamRes.body),
+      method === 'HEAD' || isNullBodyStatus ? null : new Uint8Array((upstreamRes as RawHttpResult).body),
       {
         status: upstreamRes.status,
         headers: outHeaders,
@@ -3031,7 +4936,10 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
 
     const toStop = [...startedByKitsune].filter((id) => {
       const p = knownPlugins.get(id);
-      return !p || p.manifest.daemon.stopOnDisable !== false;
+      if (!p) return true;
+      return p.manifest.daemon.stopOnExit !== undefined
+        ? p.manifest.daemon.stopOnExit
+        : p.manifest.daemon.stopOnDisable !== false;
     });
     await Promise.allSettled(toStop.map((id) => stopDaemon(id)));
   }
@@ -3055,6 +4963,8 @@ export function createPluginPanelsService(options: PluginPanelServiceOptions) {
     syncModels,
     disconnectModels,
     testPluginModel,
+    getPluginAccounts,
+    runPluginAccountAction,
     handleProxyRequest,
     reconcilePlugins,
     dispose,
@@ -3139,6 +5049,35 @@ export function mountPluginPanels(ctx: PluginPanelMountContext): {
   app.post(
     '/api/plugin-panels/test-model',
     wrap(async (c) => service.testPluginModel(await readJsonBody(c))),
+  );
+
+  const allowMissingLoopback = Boolean(ctx.allowMissingRemoteAddress);
+  const assertLoopbackApi = (c: PluginPanelRouteContext): void => {
+    const remoteAddr = c.env?.incoming?.socket?.remoteAddress;
+    if (!isLoopbackRemoteAddress(remoteAddr, allowMissingLoopback)) {
+      throw new PluginPanelHttpError(403, 'Forbidden: loopback only');
+    }
+  };
+
+  // 8. GET /api/plugin-panels/accounts?pluginId=...&fresh=1
+  app.get(
+    '/api/plugin-panels/accounts',
+    wrap((c) => {
+      assertLoopbackApi(c);
+      const pluginId = c.req.query('pluginId') ?? undefined;
+      const freshRaw = (c.req.query('fresh') ?? '').trim().toLowerCase();
+      const fresh = freshRaw === '1' || freshRaw === 'true';
+      return service.getPluginAccounts({ pluginId, fresh });
+    }),
+  );
+
+  // 9. POST /api/plugin-panels/account-action
+  app.post(
+    '/api/plugin-panels/account-action',
+    wrap(async (c) => {
+      assertLoopbackApi(c);
+      return service.runPluginAccountAction(await readJsonBody(c));
+    }),
   );
 
   // Non-`/api/*` reverse proxy routes (authenticated by 256-bit per-session token in path)

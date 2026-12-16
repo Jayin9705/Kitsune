@@ -24,6 +24,7 @@ export interface PluginPanelDaemonSpec {
   args: string[];
   autoStart?: boolean;
   stopOnDisable?: boolean;
+  stopOnExit?: boolean;
   startupTimeoutMs?: number;
   discovery: {
     type: 'runtime-file';
@@ -43,14 +44,32 @@ export interface PluginPanelDaemonSpec {
   };
 }
 
+export interface PluginPanelAutoSyncSpec {
+  enabled?: boolean;
+  mode?: PluginModelSyncMode;
+  protocol?: PluginModelSyncProtocol;
+  maxInitialModels?: number;
+  agents?: string[];
+}
+
+export type PluginPanelAutoSyncSkipReason =
+  | 'no_models'
+  | 'capacity_full'
+  | 'duplicate_provider'
+  | 'user_disconnected';
+
 export interface PluginPanelModelSyncSpec {
   enabled: boolean;
   defaultProviderName?: string;
   defaultProtocol?: PluginModelSyncProtocol;
   catalogEndpoint?: string;
+  accountsEndpoint?: string;
+  accountActionEndpoint?: string;
   gatewayInfoInvokeChannel?: string;
   supportsPerSource?: boolean;
   supportsAnthropic?: boolean;
+  autoSync?: boolean | PluginPanelAutoSyncSpec;
+  wireApi?: string;
 }
 
 export interface PluginPanelManifest {
@@ -72,6 +91,15 @@ export interface PluginPanelSyncSummary {
   syncedModelCount: number;
   endpointDrifted: boolean;
   lastSyncedAt: string | null;
+  supportsPerSource?: boolean;
+  supportsAnthropic?: boolean;
+  autoSyncEnabled?: boolean;
+  userDisconnected?: boolean;
+  autoSynced?: boolean;
+  autoSyncSkippedReason?: PluginPanelAutoSyncSkipReason | null;
+  managedProviderIds?: string[];
+  managedProfileIds?: string[];
+  selectedModelKeys?: string[];
 }
 
 export interface PluginPanelSummary {
@@ -86,6 +114,9 @@ export interface PluginPanelSummary {
   port: number | null;
   ready: boolean;
   totalAccounts: number;
+  activeAccounts?: number | null;
+  expiredAccounts?: number | null;
+  coolingAccounts?: number | null;
   totalModels: number;
   directPanelUrl: string | null;
   lastError: string | null;
@@ -105,6 +136,7 @@ export interface PluginPanelModelItem {
   maxTokens: number | null;
   supportsImages: boolean;
   thinkingLevels: string[];
+  defaultThinkingLevel?: string | null;
 }
 
 export interface PluginPanelModelSource {
@@ -118,6 +150,25 @@ export interface PluginPanelModelSource {
   models: PluginPanelModelItem[];
 }
 
+export interface PluginPanelAccountSourceSummary {
+  id: string;
+  label: string;
+  enabled: boolean;
+  total: number;
+  active: number;
+  expired: number;
+  cooling: number;
+  lastError?: string | null;
+}
+
+export interface PluginPanelAccountSummary {
+  total: number;
+  active: number;
+  expired: number;
+  cooling: number;
+  bySource: PluginPanelAccountSourceSummary[];
+}
+
 export interface PluginPanelModelCatalog {
   ready: boolean;
   version: string;
@@ -127,6 +178,7 @@ export interface PluginPanelModelCatalog {
   panelUrl: string;
   apiKeyPreview: string;
   sources: PluginPanelModelSource[];
+  accountSummary?: PluginPanelAccountSummary | null;
 }
 
 export interface PluginPanelSyncState {
@@ -144,6 +196,7 @@ export interface PluginPanelSyncState {
   endpointDrifted: boolean;
   lastBaseUrl: string | null;
   lastSyncedAt: string | null;
+  userDisconnected?: boolean;
 }
 
 export interface PluginPanelProfileCapacity {
@@ -175,6 +228,11 @@ export interface PluginPanelOpenResponse {
   syncState: PluginPanelSyncState;
   capacity: PluginPanelProfileCapacity;
   agents: PluginPanelAgentOption[];
+  autoSynced?: boolean;
+  autoSyncSkippedReason?: PluginPanelAutoSyncSkipReason | null;
+  managedProviderIds?: string[];
+  managedProfileIds?: string[];
+  selectedModelKeys?: string[];
 }
 
 export interface PluginPanelModelsResponse {
@@ -185,6 +243,11 @@ export interface PluginPanelModelsResponse {
   syncState: PluginPanelSyncState;
   capacity: PluginPanelProfileCapacity;
   agents: PluginPanelAgentOption[];
+  autoSynced?: boolean;
+  autoSyncSkippedReason?: PluginPanelAutoSyncSkipReason | null;
+  managedProviderIds?: string[];
+  managedProfileIds?: string[];
+  selectedModelKeys?: string[];
 }
 
 export interface PluginPanelSyncRequest {
@@ -232,3 +295,144 @@ export interface PluginPanelTestResponse {
   error?: string;
   diagnostic?: string;
 }
+
+export interface PluginPanelAccountCreditPackage {
+  name: string;
+  remain: number;
+  size: number;
+  monthly?: boolean;
+  resetAtMs?: number | null;
+  expiresAtMs?: number | null;
+}
+
+export interface PluginPanelAccountCredits {
+  total: number | null;
+  used?: number | null;
+  limit?: number | null;
+  unit: string;
+  expiringSoon?: number | null;
+  nearestExpiryMs?: number | null;
+  packages: PluginPanelAccountCreditPackage[];
+}
+
+export interface PluginPanelAccountCheckin {
+  supported: boolean;
+  todayCheckedIn: boolean;
+  streakDays: number;
+  dailyCredit: number;
+  todayCredit: number;
+}
+
+export interface PluginPanelAccountEntry {
+  id: string;
+  sourceId: string;
+  vendor: string;
+  region: string;
+  label: string;
+  plan?: string | null;
+  active: boolean;
+  preferred: boolean;
+  enabled: boolean;
+  expired: boolean;
+  cooling: boolean;
+  cooldownUntil?: string | number | null;
+  expiresAt?: string | number | null;
+  credits: PluginPanelAccountCredits | null;
+  checkin?: PluginPanelAccountCheckin | null;
+}
+
+export interface PluginPanelAccountSourceBucket {
+  id: string;
+  vendor: string;
+  region: string;
+  label: string;
+  enabled: boolean;
+  strategy?: string | null;
+  preferredId?: string | null;
+  activeAccountId?: string | null;
+  totalAccounts: number;
+  activeAccounts: number;
+  creditsTotal: number | null;
+  creditsUnit: string | null;
+}
+
+export interface PluginPanelAccountsSnapshot {
+  pluginId: string;
+  title: string;
+  updatedAt: string;
+  totalAccounts: number;
+  activeAccounts: number;
+  expiredAccounts: number;
+  coolingAccounts: number;
+  sources: PluginPanelAccountSourceBucket[];
+  accounts: PluginPanelAccountEntry[];
+}
+
+export interface PluginPanelAccountsResponse {
+  ok: true;
+  snapshots: PluginPanelAccountsSnapshot[];
+}
+
+export interface PluginPanelAccountActionRequest {
+  pluginId: string;
+  action: 'prefer' | 'checkin' | 'refresh';
+  sourceId?: string;
+  vendor?: string;
+  region?: string;
+  accountId?: string;
+}
+
+export interface PluginPanelAccountActionResponse {
+  ok: boolean;
+  message?: string;
+  error?: string;
+  snapshot?: PluginPanelAccountsSnapshot | null;
+}
+
+export interface PluginPanelAppearanceTokens {
+  bg?: string;
+  bgSoft?: string;
+  card?: string;
+  surface0?: string;
+  surface1?: string;
+  surface2?: string;
+  fg?: string;
+  muted?: string;
+  subtle?: string;
+  border?: string;
+  borderStrong?: string;
+  accent?: string;
+  accentHover?: string;
+  onAccent?: string;
+  brandInk?: string;
+  ok?: string;
+  okFg?: string;
+  warn?: string;
+  danger?: string;
+}
+
+export type PluginPanelHostMessage =
+  | {
+      type: 'kitsune:appearance';
+      base: 'dark' | 'light';
+      theme?: string;
+      lang?: string;
+      tokens?: PluginPanelAppearanceTokens;
+    }
+  | { type: 'kitsune:refresh' };
+
+export type PluginPanelClientMessage =
+  | { type: 'kitsune:ready'; version?: number }
+  | {
+      type: 'kitsune:panel-data-changed';
+      channel?: string;
+      counts?: {
+        totalAccounts: number;
+        activeAccounts: number;
+        expiredAccounts: number;
+        coolingAccounts?: number;
+        totalModels: number;
+      };
+    }
+  | { type: 'kitsune:open-external'; url: string }
+  | { type: 'kitsune:close' };
