@@ -1429,6 +1429,15 @@ editRendererFile('assets/locked-section-Dwrh7pYh.js', (s, f) => {
     already: '/*kitsune-model-share-v2*/',
   });
   s = patchOnce(s, f, {
+    label: 'declare lazy PluginPackModelsSection right after ModelShare lazy declarations in locked-section',
+    find: [
+      'const kitsuneModelShareSectionLazy=u.lazy(()=>import("./kitsune-extras-ui.js").then(m=>({default:m.ModelShareSection})));',
+    ],
+    replace:
+      'const kitsuneModelShareSectionLazy=u.lazy(()=>import("./kitsune-extras-ui.js").then(m=>({default:m.ModelShareSection})));/*kitsune-plugin-panel-models-lazy-v2*/const kitsunePluginPackModelsLazy=u.lazy(()=>import("./kitsune-extras-ui.js").then(m=>({default:m.PluginPackModelsSection})));',
+    already: '/*kitsune-plugin-panel-models-lazy-v2*/',
+  });
+  s = patchOnce(s, f, {
     label: 'inject Account Management quota reset helpers before LiteAccountsHub',
     find: 'function LiteAccountsHub({ client, t, locale, toast, readOnly, onOpenAgent }) {',
     replace: `${ACCT_QUOTA_RESET_HELPERS}\nfunction LiteAccountsHub({ client, t, locale, toast, readOnly, onOpenAgent }) {`,
@@ -1524,6 +1533,13 @@ editRendererFile('assets/locked-section-Dwrh7pYh.js', (s, f) => {
     replace:
       'd&&e.jsx(Zl,{client:t,locale:n}),!d&&e.jsx(u.Suspense,{fallback:null,children:e.jsx(kitsuneModelShareSectionLazy,{client:t,locale:n,toast:a})}),e.jsx(ft,{anchor:"models.providers",',
     already: 'e.jsx(kitsuneModelShareSectionLazy,{client:t,locale:n,toast:a})',
+  });
+  s = patchOnce(s, f, {
+    label: 'mount PluginPackModelsSection right below ModelShareSection in Settings -> Models page (xk)',
+    find: 'e.jsx(kitsuneModelShareSectionLazy,{client:t,locale:n,toast:a})}),e.jsx(ft,{anchor:"models.providers",',
+    replace:
+      'e.jsx(kitsuneModelShareSectionLazy,{client:t,locale:n,toast:a})}),/*kitsune-plugin-panel-models-mount-v1*/!d&&e.jsx(u.Suspense,{fallback:null,children:e.jsx(kitsunePluginPackModelsLazy,{client:t,locale:n,toast:a})}),e.jsx(ft,{anchor:"models.providers",',
+    already: '/*kitsune-plugin-panel-models-mount-v1*/',
   });
   s = patchOnce(s, f, {
     label: 'remove redundant legacy utility model section (models.utility / Ab) from Settings -> Models',
@@ -1840,6 +1856,54 @@ editRendererFile('assets/back-link-CjrrYOzb.js', (s, f) => {
     replace:
       '/*kitsune-tree-pill-v1*/_isSub&&(e.numTurns??0)>1&&t.jsx("span",{"data-sub-turns":e.numTurns,title:x("hub.turnsN").replace("{n}",String(e.numTurns)),className:"kx-sub-turns text-[10px] font-mono text-fg-5 tabular-nums shrink-0",children:oe.getState().locale==="zh-CN"?`${e.numTurns}轮`:`${e.numTurns}t`}),/*kitsune-tree-turns-v1*/r?t.jsx("span",{className:M("font-sans text-meta",P),children:r}):pe&&t.jsx("span",{title:ee,className:M("font-mono text-meta tabular-nums",P),children:ie}),',
     already: '/*kitsune-tree-turns-v1*/',
+  });
+
+  // 3j. Native Plugin Pack Panels & One-Click Model Sync (`cwe`, `vwe`, `Jwe`, `nC`):
+  //     1) Declare lazy `PluginPackCardAction` and `PluginPackDrawerSection` from `./kitsune-extras-ui.js`.
+  //     2) Attach `panelMeta` in `cwe`, render `PluginPackCardAction` inside enabled pack cards (`vwe`).
+  //     3) Pass `client` + `toast` through `Jwe` into `cwe` and `nC`, and mount `PluginPackDrawerSection`
+  //        near the top of `nC` detail drawer right before `包含` (`Contains`).
+  s = patchOnce(s, f, {
+    label: 'declare lazy PluginPackPanel components before cwe',
+    find: 'function cwe(e,n,s){',
+    replace:
+      '/*kitsune-plugin-panel-lazy-v1*/const kitsunePluginPackCardLazy=d.lazy(()=>import("./kitsune-extras-ui.js").then(m=>({default:m.PluginPackCardAction}))),kitsunePluginPackDrawerLazy=d.lazy(()=>import("./kitsune-extras-ui.js").then(m=>({default:m.PluginPackDrawerSection})));function cwe(e,n,s){',
+    already: '/*kitsune-plugin-panel-lazy-v1*/',
+  });
+  s = patchOnce(s, f, {
+    label: 'attach panelMeta on installed plugin pack card rows in cwe',
+    find: 'onOpen:()=>e.open(o.id)}})}function dwe(',
+    replace:
+      '/*kitsune-plugin-panel-cwe-v1*/panelMeta:{pluginId:o.id,enabled:o.installed&&o.enabled,client:e.client,toast:e.toast},onOpen:()=>e.open(o.id)}})}function dwe(',
+    already: '/*kitsune-plugin-panel-cwe-v1*/',
+  });
+  s = patchOnce(s, f, {
+    label: 'mount PluginPackCardAction inside enabled plugin pack cards in vwe',
+    find: 'n.below!==void 0&&t.jsx("div",{className:"relative -mx-3.5 -mb-3 mt-2.5 overflow-hidden rounded-b-[10px]",children:n.below})]})});',
+    replace:
+      'n.below!==void 0&&t.jsx("div",{className:"relative -mx-3.5 -mb-3 mt-2.5 overflow-hidden rounded-b-[10px]",children:n.below}),/*kitsune-plugin-panel-vwe-v1*/n.panelMeta&&n.panelMeta.enabled&&t.jsx(d.Suspense,{fallback:null,children:t.jsx(kitsunePluginPackCardLazy,{pluginId:n.panelMeta.pluginId,enabled:n.panelMeta.enabled,locale:a,client:n.panelMeta.client,toast:n.panelMeta.toast})})]})});',
+    already: '/*kitsune-plugin-panel-vwe-v1*/',
+  });
+  s = patchOnce(s, f, {
+    label: 'expose client and toast on Jwe and pass them to nC detail drawer',
+    find: 'installFrom:x,overlays:B=>t.jsxs(t.Fragment,{children:[w&&t.jsx(nC,{row:w,',
+    replace:
+      '/*kitsune-plugin-panel-jwe-v1*/client:e,toast:s,installFrom:x,overlays:B=>t.jsxs(t.Fragment,{children:[w&&t.jsx(nC,{client:e,toast:s,row:w,',
+    already: '/*kitsune-plugin-panel-jwe-v1*/',
+  });
+  s = patchOnce(s, f, {
+    label: 'accept client and toast props in nC plugin detail drawer',
+    find: 'function nC({row:e,matrix:n,locale:s,home:a,workspaces:r,progress:o,anchor:i,onClose:l,actions:c,preview:u}){',
+    replace:
+      '/*kitsune-plugin-panel-nc-sig-v1*/function nC({row:e,matrix:n,locale:s,home:a,workspaces:r,progress:o,anchor:i,onClose:l,actions:c,preview:u,client:kxClient,toast:kxToast}){',
+    already: '/*kitsune-plugin-panel-nc-sig-v1*/',
+  });
+  s = patchOnce(s, f, {
+    label: 'mount PluginPackDrawerSection at top of nC detail drawer before Contains',
+    find: 't.jsxs("div",{className:"min-h-0 flex-1 overflow-y-auto px-6 pt-1.5",children:[t.jsx(_x,{title:C(s,"包含","Contains","含まれる内容"),',
+    replace:
+      't.jsxs("div",{className:"min-h-0 flex-1 overflow-y-auto px-6 pt-1.5",children:[/*kitsune-plugin-panel-nc-body-v1*/!u&&t.jsx(d.Suspense,{fallback:null,children:t.jsx(kitsunePluginPackDrawerLazy,{pluginId:e.id,installed:e.installed,enabled:!!(e.installed&&e.enabled),locale:s,client:kxClient,toast:kxToast,onEnable:!k&&e.installed&&!e.enabled?()=>c.onSetEnabled(!0):void 0})}),t.jsx(_x,{title:C(s,"包含","Contains","含まれる内容"),',
+    already: '/*kitsune-plugin-panel-nc-body-v1*/',
   });
 
   return s;

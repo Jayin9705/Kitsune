@@ -26,6 +26,17 @@ import {
   type UpdaterRpcRequest,
 } from '../../shared/v122-types';
 import type { WorklogAgentOption, WorklogModelCatalog } from '../../shared/worklog-types';
+import type {
+  PluginPanelDisconnectResponse,
+  PluginPanelListResponse,
+  PluginPanelModelsResponse,
+  PluginPanelOpenResponse,
+  PluginPanelSummary,
+  PluginPanelSyncRequest,
+  PluginPanelSyncResponse,
+  PluginPanelTestRequest,
+  PluginPanelTestResponse,
+} from '../../shared/plugin-panel-types';
 
 export type ExtrasLocale = 'zh-CN' | 'en' | 'ja';
 
@@ -47,6 +58,9 @@ export interface JayUpdateBridge {
   relaunch?: () => void;
   app?: {
     relaunch?: () => Promise<void>;
+  };
+  shell?: {
+    openExternal?: (url: string) => Promise<boolean>;
   };
   getServerInfo?: () => Promise<ServerInfo | null> | ServerInfo | null;
   onServerStatus?: (cb: (info: ServerInfo) => void) => (() => void) | void;
@@ -768,4 +782,104 @@ export const modelShareStore = {
     shareStoreSnap = { state: null, loading: false, error: null, loadedAt: 0 };
     emitShareStore();
   },
+};
+
+// ---------------------------------------------------------------------------
+// 4) Plugin Pack Panels & One-Click Model Sync (`/api/plugin-panels/*`)
+// ---------------------------------------------------------------------------
+
+export type PluginPanelDaemonAction = 'start' | 'stop' | 'restart';
+
+export interface PluginPanelOpenResult extends PluginPanelOpenResponse {
+  /** Resolved Kitsune local HTTP origin (e.g. `http://127.0.0.1:4970`) for iframe src construction. */
+  kitsuneBaseUrl: string;
+}
+
+export interface PluginPanelDaemonResponse {
+  ok: true;
+  summary: PluginPanelSummary;
+}
+
+export function openExternalUrl(url: string): void {
+  const clean = (url ?? '').trim();
+  if (!clean) return;
+  const jay = getJayBridge();
+  if (jay?.shell?.openExternal) {
+    void jay.shell.openExternal(clean).catch(() => {
+      if (typeof window !== 'undefined') {
+        window.open(clean, '_blank', 'noopener,noreferrer');
+      }
+    });
+    return;
+  }
+  if (typeof window !== 'undefined') {
+    window.open(clean, '_blank', 'noopener,noreferrer');
+  }
+}
+
+export async function listPluginPanels(): Promise<PluginPanelListResponse> {
+  const data = await apiGet<PluginPanelListResponse>('/api/plugin-panels');
+  return {
+    ok: true,
+    panels: Array.isArray(data?.panels) ? data.panels : [],
+  };
+}
+
+export async function openPluginPanel(
+  pluginId: string,
+  startIfStopped = true,
+): Promise<PluginPanelOpenResult> {
+  const data = await apiPost<PluginPanelOpenResponse>('/api/plugin-panels/open', {
+    pluginId,
+    startIfStopped,
+  });
+  const server = await resolveServerInfo();
+  return {
+    ...data,
+    kitsuneBaseUrl: server.url,
+  };
+}
+
+export async function controlPluginPanelDaemon(
+  pluginId: string,
+  action: PluginPanelDaemonAction,
+): Promise<PluginPanelDaemonResponse> {
+  return await apiPost<PluginPanelDaemonResponse>('/api/plugin-panels/daemon', {
+    pluginId,
+    action,
+  });
+}
+
+export async function getPluginPanelModels(pluginId: string): Promise<PluginPanelModelsResponse> {
+  return await apiGet<PluginPanelModelsResponse>('/api/plugin-panels/models', { pluginId });
+}
+
+export async function syncPluginPanelModels(
+  req: PluginPanelSyncRequest,
+): Promise<PluginPanelSyncResponse> {
+  return await apiPost<PluginPanelSyncResponse>('/api/plugin-panels/sync-models', req);
+}
+
+export async function disconnectPluginPanelModels(
+  pluginId: string,
+): Promise<PluginPanelDisconnectResponse> {
+  return await apiPost<PluginPanelDisconnectResponse>('/api/plugin-panels/disconnect-models', {
+    pluginId,
+  });
+}
+
+export async function testPluginPanelModel(
+  req: PluginPanelTestRequest,
+): Promise<PluginPanelTestResponse> {
+  return await apiPost<PluginPanelTestResponse>('/api/plugin-panels/test-model', req);
+}
+
+export const pluginPanelApi = {
+  list: listPluginPanels,
+  open: openPluginPanel,
+  daemon: controlPluginPanelDaemon,
+  models: getPluginPanelModels,
+  syncModels: syncPluginPanelModels,
+  disconnectModels: disconnectPluginPanelModels,
+  testModel: testPluginPanelModel,
 };

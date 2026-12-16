@@ -68,6 +68,11 @@ import {
   type AgentDispatchService,
   type BrainPermissionContext,
 } from './agent-dispatch';
+import {
+  mountPluginPanels,
+  type PluginPanelHonoAppLike,
+  type PluginPanelsService,
+} from './plugin-panels';
 
 // ============================================================================
 // Public Interfaces & Error Type
@@ -140,12 +145,26 @@ export interface WorklogAtomRunnerLike {
 export interface WorklogHonoAppLike {
   get: (path: string, handler: (c: WorklogRouteContext) => unknown) => unknown;
   post: (path: string, handler: (c: WorklogRouteContext) => unknown) => unknown;
+  all?: (path: string, handler: (c: WorklogRouteContext) => unknown) => unknown;
 }
 
 export interface WorklogRouteContext {
   req: {
     query: (name: string) => string | undefined;
     text: () => Promise<string>;
+    method?: string;
+    url?: string;
+    raw?: Request;
+    header?: (name: string) => string | undefined;
+    param?: (name?: string) => unknown;
+    arrayBuffer?: () => Promise<ArrayBuffer>;
+  };
+  env?: {
+    incoming?: {
+      socket?: {
+        remoteAddress?: string;
+      };
+    };
   };
   json: (data: unknown, status?: number) => unknown;
 }
@@ -3052,6 +3071,7 @@ export function mountWorklog(ctx: WorklogMountContext): {
   service: WorklogService;
   modelShare: ModelShareService;
   agentDispatch: AgentDispatchService;
+  pluginPanels: PluginPanelsService;
   dispose: () => void;
 } {
   const service = createWorklogService(ctx);
@@ -3236,11 +3256,22 @@ export function mountWorklog(ctx: WorklogMountContext): {
     getPermissionContext: ctx.getPermissionContext,
   });
 
+  // 31-37. Plugin Pack Panels & One-Click Model Sync (/api/plugin-panels/* + /plugin-panel/*)
+  const pluginPanels = mountPluginPanels({
+    app: app as PluginPanelHonoAppLike,
+    host: ctx.host,
+    atomRunner: ctx.atomRunner,
+    homeDir: ctx.homeDir,
+    log: ctx.log,
+  });
+
   return {
     service,
     modelShare: modelShare.service,
     agentDispatch: agentDispatch.service,
+    pluginPanels: pluginPanels.service,
     dispose: () => {
+      pluginPanels.dispose();
       agentDispatch.dispose();
       modelShare.dispose();
       service.dispose();

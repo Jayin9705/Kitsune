@@ -3090,6 +3090,45 @@ export function purifyServerMainContent(original, targetVersion = rootPkgVersion
   src = r.src;
   report.quotaVibeResetNormalization = r.status;
 
+  // 6ab) Windows non-elevated/non-Developer-Mode plugin-pack projection fixes (Zac + rlc):
+  //      1. Zac (plugin-pack skill projection): use "junction" with resolved absolute target on win32
+  //         instead of "dir" (which throws EPERM without Developer Mode / Admin), normalize Windows
+  //         \\?\ verbatim readlink prefixes & case-insensitive path comparisons, and safely remove
+  //         stale junctions (unlinkSync with win32 rmdirSync fallback, never touching target contents).
+  //      2. rlc (Claude shadow plugin directory projection): use "junction" for directories on win32
+  //         with resolved/normalized readlink comparison (avoiding trailing-slash churn), and for
+  //         files on win32 fall back to copyFileSync when symlinkSync(..., "file") throws EPERM/EACCES.
+
+  // 6ab-1) Zac plugin-pack skill projection Windows junction support
+  const zacOld =
+    'for(let P2 of q5["values"]()){let Q5=$c["default"]["basename"](P2["link"]),R2=$c["default"]["dirname"](P2["link"]);try{if(gp["default"]["lstatSync"](P2["link"])["isSymbolicLink"]()){let S5=CCe($c["default"]["resolve"](R2,gp["default"]["readlinkSync"](P2["link"])));if(S5===CCe(P2["target"])){Tii(k5,P2);continue}if(!uVn(S5)){SNt(k5["errors"],P2["id"],"skill \'"+Q5+"\' is already provided by "+S5+" in "+R2);continue}gp["default"]["unlinkSync"](P2["link"])}else{SNt(k5["errors"],P2["id"],"skill \'"+Q5+"\' already exists in "+R2+" (not a link)");continue}}catch{}try{gp["default"]["mkdirSync"](R2,{"recursive":true}),gp["default"]["symlinkSync"](P2["target"],P2["link"],"dir"),Tii(k5,P2)}catch(T5){SNt(k5["errors"],P2["id"],"could not link skill \'"+Q5+"\' into "+R2+": "+T5["message"])}}for(let U of v10){let V;try{V=gp["default"]["readdirSync"](U)}catch{continue}for(let W of V){let X=$c["default"]["join"](U,W);if(!q5["has"](X))try{if(!gp["default"]["lstatSync"](X)["isSymbolicLink"]())continue;let Y=CCe($c["default"]["resolve"](U,gp["default"]["readlinkSync"](X)));uVn(Y)&&gp["default"]["unlinkSync"](X)}catch{}}}';
+  const zacPatched =
+    'let _w=process["platform"]==="win32",_rl=a=>_w?a["replace"](/^\\\\\\\\\\?\\\\(?=[A-Za-z]:)/,""):a,_eq=(a,b)=>_w?a["toLowerCase"]()===b["toLowerCase"]():a===b,_rm=a=>{try{gp["default"]["unlinkSync"](a)}catch(_e){if(!_w)throw _e;gp["default"]["rmdirSync"](a)}};for(let P2 of q5["values"]()){let Q5=$c["default"]["basename"](P2["link"]),R2=$c["default"]["dirname"](P2["link"]);try{if(gp["default"]["lstatSync"](P2["link"])["isSymbolicLink"]()){let S5=CCe($c["default"]["resolve"](R2,_rl(gp["default"]["readlinkSync"](P2["link"]))));if(_eq(S5,CCe(P2["target"]))){Tii(k5,P2);continue}if(!uVn(S5)){SNt(k5["errors"],P2["id"],"skill \'"+Q5+"\' is already provided by "+S5+" in "+R2);continue}_rm(P2["link"])}else{SNt(k5["errors"],P2["id"],"skill \'"+Q5+"\' already exists in "+R2+" (not a link)");continue}}catch{}try{gp["default"]["mkdirSync"](R2,{"recursive":true}),gp["default"]["symlinkSync"](_w?$c["default"]["resolve"](P2["target"]):P2["target"],P2["link"],_w?"junction":"dir"),Tii(k5,P2)}catch(T5){SNt(k5["errors"],P2["id"],"could not link skill \'"+Q5+"\' into "+R2+": "+T5["message"])}}let _q5k=_w?new Set([...q5["keys"]()]["map"](a=>a["toLowerCase"]())):null;for(let U of v10){let V;try{V=gp["default"]["readdirSync"](U)}catch{continue}for(let W of V){let X=$c["default"]["join"](U,W);if(!(_w?_q5k["has"](X["toLowerCase"]()):q5["has"](X)))try{if(!gp["default"]["lstatSync"](X)["isSymbolicLink"]())continue;let Y=CCe($c["default"]["resolve"](U,_rl(gp["default"]["readlinkSync"](X))));uVn(Y)&&_rm(X)}catch{}}}';
+  r = replaceAnchor(
+    src,
+    'plugin-pack skill projection Zac Windows junction support',
+    zacOld,
+    zacPatched,
+    (s) => s.includes(zacPatched),
+  );
+  src = r.src;
+  report.pluginSkillsWinJunctionZac = r.status;
+
+  // 6ab-2) rlc Claude shadow projection Windows junction + file copy fallback
+  const rlcOld =
+    'function rlc(a10,b10){try{if(gp["default"]["lstatSync"](a10)["isSymbolicLink"]()&&gp["default"]["readlinkSync"](a10)===b10)return;gp["default"]["rmSync"](a10,{"recursive":true,"force":true})}catch{}gp["default"]["symlinkSync"](b10,a10,Ib(b10)?"dir":"file")}';
+  const rlcPatched =
+    'function rlc(a10,b10){let _w=process["platform"]==="win32",_d=Ib(b10),_tr=$c["default"]["resolve"](b10),_t=_w?_tr:b10;try{if(gp["default"]["lstatSync"](a10)["isSymbolicLink"]()){let _r=gp["default"]["readlinkSync"](a10),_rr=$c["default"]["resolve"]($c["default"]["dirname"](a10),_w?_r["replace"](/^\\\\\\\\\\?\\\\(?=[A-Za-z]:)/,""):_r);if(_w?_rr["toLowerCase"]()===_tr["toLowerCase"]():(_r===b10||_rr===_tr))return}gp["default"]["rmSync"](a10,{"recursive":true,"force":true})}catch{}if(_d){gp["default"]["symlinkSync"](_t,a10,_w?"junction":"dir");return}try{gp["default"]["symlinkSync"](_t,a10,"file")}catch(_e){if(_w&&(_e?.["code"]==="EPERM"||_e?.["code"]==="EACCES"))gp["default"]["copyFileSync"](b10,a10);else throw _e}}';
+  r = replaceAnchor(
+    src,
+    'plugin-pack Claude shadow projection rlc Windows junction and file fallback',
+    rlcOld,
+    rlcPatched,
+    (s) => s.includes(rlcPatched),
+  );
+  src = r.src;
+  report.pluginClaudeShadowWinFallbackRlc = r.status;
+
   // 7) Strip email URI scheme from app linkifiers and safeHref (prefiltered single pass)
   const mailScheme = ['mail', 'to:'].join('');
   let mailStripped = 0;

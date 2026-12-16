@@ -37,6 +37,19 @@ import {
   type ModelShareModalProps,
   type ModelShareSectionProps,
 } from './ModelShareModal';
+import {
+  PluginPackCardAction as PluginPackCardActionInner,
+  PluginPackDrawerSection as PluginPackDrawerSectionInner,
+  PluginPackModelsSection as PluginPackModelsSectionInner,
+  PluginPackPanelModalHost as PluginPackPanelModalHostInner,
+  openPluginPanelModal,
+  closePluginPanelModal,
+  type PluginPackCardActionProps,
+  type PluginPackDrawerSectionProps,
+  type PluginPackModelsSectionProps,
+  type PluginPackPanelModalHostProps,
+  type PluginPanelModalTab,
+} from './PluginPackPanel';
 import { RailUpdateBadge as RailUpdateBadgeInner, type RailUpdateBadgeProps } from './RailUpdateBadge';
 import { SystemExtras as SystemExtrasInner, type SystemExtrasProps } from './SystemExtras';
 
@@ -174,6 +187,40 @@ export function AgentDispatchLiveBanner(props: AgentDispatchLiveBannerProps): Re
   );
 }
 
+export function PluginPackCardAction(props: PluginPackCardActionProps): React.ReactElement {
+  return (
+    <ExtrasErrorBoundary silent>
+      <PluginPackCardActionInner {...props} />
+    </ExtrasErrorBoundary>
+  );
+}
+
+export function PluginPackDrawerSection(props: PluginPackDrawerSectionProps): React.ReactElement {
+  return (
+    <ExtrasErrorBoundary silent>
+      <PluginPackDrawerSectionInner {...props} />
+    </ExtrasErrorBoundary>
+  );
+}
+
+export function PluginPackModelsSection(props: PluginPackModelsSectionProps): React.ReactElement {
+  return (
+    <ExtrasErrorBoundary silent>
+      <PluginPackModelsSectionInner {...props} />
+    </ExtrasErrorBoundary>
+  );
+}
+
+export function PluginPackPanelModalHost(props: PluginPackPanelModalHostProps): React.ReactElement {
+  return (
+    <ExtrasErrorBoundary silent>
+      <PluginPackPanelModalHostInner {...props} />
+    </ExtrasErrorBoundary>
+  );
+}
+
+export { openPluginPanelModal, closePluginPanelModal };
+
 export type {
   AgentDispatchLiveBannerProps,
   AgentDispatchPickerBadgeProps,
@@ -187,6 +234,11 @@ export type {
   NativeBrandIconComponent,
   NativeBrandIconProps,
   NativeMarkdownProps,
+  PluginPackCardActionProps,
+  PluginPackDrawerSectionProps,
+  PluginPackModelsSectionProps,
+  PluginPackPanelModalHostProps,
+  PluginPanelModalTab,
   RailUpdateBadgeProps,
   SystemExtrasProps,
 };

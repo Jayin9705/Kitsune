@@ -31,7 +31,7 @@ import type { PortalSettings, ServerInfo } from '../shared/types';
 
 const SMOKE = process.env.KITSUNE_SMOKE === '1';
 const DEV_URL = process.env.VITE_DEV_SERVER_URL ?? '';
-const PRODUCT_VERSION = '1.2.8';
+const PRODUCT_VERSION = '1.2.9';
 const WEBVIEW_PARTITION = 'persist:jay-browser';
 
 let uiVariant: 'rebuilt' | 'original' = 'original';
@@ -273,16 +273,22 @@ function installWebContentsGuards(): void {
       }
     });
 
-    contents.on('will-redirect', (event, url) => {
+    contents.on('will-redirect', (event, url, _isInPlace, isMainFrame) => {
+      const targetUrl = typeof url === 'string' && url ? url : event.url;
+      const mainFrame = typeof isMainFrame === 'boolean' ? isMainFrame : event.isMainFrame;
       if (contents.getType() === 'webview') {
-        if (!isWebviewRequestAllowed(url)) event.preventDefault();
+        if (!isWebviewRequestAllowed(targetUrl)) event.preventDefault();
         return;
       }
       if (isMainContents()) {
-        if (!isAllowedRendererUrl(url)) event.preventDefault();
+        if (!mainFrame) {
+          if (!isLocalAppRequestAllowed(targetUrl)) event.preventDefault();
+          return;
+        }
+        if (!isAllowedRendererUrl(targetUrl)) event.preventDefault();
         return;
       }
-      if (!isLocalAppRequestAllowed(url)) {
+      if (!isLocalAppRequestAllowed(targetUrl)) {
         event.preventDefault();
       }
     });
