@@ -861,6 +861,67 @@ editRendererFile('assets/triage-pending-lCQ0IVcJ.js', (s, f) => {
     replace: 'Array.isArray(R?.ownAuthRefused)&&R.ownAuthRefused.includes(u.agent)',
     already: 'Array.isArray(R?.ownAuthRefused)&&R.ownAuthRefused.includes(u.agent)',
   });
+  s = patchOnce(s, f, {
+    label: 'label kswarm expanded modal as KSwarm in $es',
+    find: 'R=n?`Swarm · ${n}`:"Swarm",',
+    replace:
+      '/*kitsune-kswarm-modal-title-v1*/_swL=s.tasks.some(V=>V.sub?.kind==="kswarm"||typeof V.sub?.id=="string"&&V.sub.id.startsWith("kswarm:"))?"KSwarm":"Swarm",R=n?`${_swL} · ${n}`:_swL,',
+    already: '/*kitsune-kswarm-modal-title-v1*/',
+  });
+  s = patchOnce(s, f, {
+    label: 'accept isKswarm prop in its jump record',
+    find: 'function its({swarmId:e,title:t,t:n}){',
+    replace: '/*kitsune-kswarm-record-sig-v1*/function its({swarmId:e,title:t,t:n,isKswarm:_ik}){',
+    already: '/*kitsune-kswarm-record-sig-v1*/',
+  });
+  s = patchOnce(s, f, {
+    label: 'label kswarm jump record as KSwarm in its (supports UUID swarmId via isKswarm prop)',
+    find: [
+      '/*kitsune-kswarm-record-title-v1*/children:(()=>{const _l=typeof e=="string"&&e.startsWith("kswarm:")?"KSwarm":"Swarm";return t?`${_l} · ${t}`:_l})()}),',
+      'children:t?`Swarm · ${t}`:"Swarm"}),',
+    ],
+    replace:
+      '/*kitsune-kswarm-record-title-v3*/children:(()=>{const _l=(_ik||typeof e=="string"&&e.startsWith("kswarm:"))?"KSwarm":"Swarm";return t?`${_l} · ${t}`:_l})()}),',
+    already: '/*kitsune-kswarm-record-title-v3*/',
+  });
+  s = patchOnce(s, f, {
+    label: 'overlay live board subAgents and keep polling running kswarm in gSe',
+    find: 'const[h,f]=p.useState(s),[m,g]=p.useState(!1),[x,b]=p.useState("overview"),[w,v]=p.useState(null),[y,A]=p.useState({}),[S,j]=p.useState(null),N=Rh(),M=_(ve=>!!N&&!!ve.sessions.find(ne=>ne.sessionKey===N)?.forkedFrom),C=sts(e,m||h&&x!=="members"||M&&!s,s),P=C?.home&&C.home!==N?C.home:null;p.useEffect(()=>{P&&ee("ui.swarm.home",{action:"shown"},N??null)},[P,N]);const R=p.useMemo(()=>C&&tts(C,l,c),[C,l,c]),E=p.useMemo(()=>nts(n),[n]),O=s&&BZ(n),I=p.useMemo(()=>{const ve=n.map(ne=>ne.swarm?.member??ne.description??"").filter(Boolean);for(const ne of C?.posts??[])ve.push(ne.agent);return ve},[n,C]),D=p.useMemo(()=>Ees(I),[I]),z=p.useMemo(()=>h||m?Bes(n,C,s):null,[h,m,n,C,s]),L=p.useMemo(()=>h&&x==="graph"&&z?Tlt(z,R):null,[h,x,z,R]),V=p.useMemo(()=>w&&z?z.tasks.find(ve=>ve.sub.id===w)??null:null,[w,z]),q=!Ps(),{swallow:U,...X}=pm(q&&!!u,()=>u?.()),Y=[];E.unfinished&&!O&&Y.push({key:"state",text:a("hub.subAgentUnfinished"),className:"text-[var(--th-warn)]"}),E.failed&&Y.push({key:"failed",text:gn(a("hub.swarmFailedN"),{n:String(E.failed)}),className:"text-err"}),O?E.working?Y.push({key:"working",text:gn(a("hub.swarmWorkingN"),{n:String(E.working)})}):(E.waiting||!E.handedIn)&&Y.push({key:"working",text:gn(a("hub.swarmWaitingN"),{n:String(E.waiting)})}):Y.push({key:"members",text:E.handedIn>0&&E.handedIn===n.length?gn(a("hub.swarmDoneOfN"),{done:String(E.handedIn),total:String(n.length)}):gn(a("hub.swarmMembersN"),{n:String(n.length)})}),O&&E.handedIn>0&&Y.push({key:"done",text:gn(a("hub.swarmDoneOfN"),{done:String(E.handedIn),total:String(n.length)}),className:E.working||E.waiting?"@max-[380px]/sub:hidden":void 0}),',
+    replace:
+      '/*kitsune-kswarm-live-overlay-v3*/const _isKInit=(typeof e=="string"&&e.startsWith("kswarm:"))||n.some(ve=>ve?.kind==="kswarm"||(typeof ve?.id=="string"&&ve.id.startsWith("kswarm:"))),[h,f]=p.useState(s),[m,g]=p.useState(!1),[_kp,_skp]=p.useState(s||(_isKInit&&BZ(n)));p.useEffect(()=>{s&&f(!0)},[s]);const[x,b]=p.useState("overview"),[w,v]=p.useState(null),[y,A]=p.useState({}),[S,j]=p.useState(null),N=Rh(),M=_(ve=>!!N&&!!ve.sessions.find(ne=>ne.sessionKey===N)?.forkedFrom),C=sts(e,m||h&&x!=="members"||M&&!s||(_isKInit&&_kp),_kp),_nm=C?.subAgents?.length?C.subAgents:n,_tEff=C?.title||t,_ksLive=_nm.some(ve=>ve?.kind==="kswarm"||(typeof ve?.id=="string"&&ve.id.startsWith("kswarm:")))&&BZ(_nm),_liveEff=s||_ksLive;p.useEffect(()=>{_skp(s||_ksLive)},[s,_ksLive]);const P=C?.home&&C.home!==N?C.home:null;p.useEffect(()=>{P&&ee("ui.swarm.home",{action:"shown"},N??null)},[P,N]);const R=p.useMemo(()=>C&&tts(C,l,c),[C,l,c]),E=p.useMemo(()=>nts(_nm),[_nm]),O=_liveEff&&BZ(_nm),I=p.useMemo(()=>{const ve=_nm.map(ne=>ne.swarm?.member??ne.description??"").filter(Boolean);for(const ne of C?.posts??[])ve.push(ne.agent);return ve},[_nm,C]),D=p.useMemo(()=>Ees(I),[I]),z=p.useMemo(()=>h||m?Bes(_nm,C,_liveEff):null,[h,m,_nm,C,_liveEff]),L=p.useMemo(()=>h&&x==="graph"&&z?Tlt(z,R):null,[h,x,z,R]),V=p.useMemo(()=>w&&z?z.tasks.find(ve=>ve.sub.id===w)??null:null,[w,z]),q=!Ps(),{swallow:U,...X}=pm(q&&!!u,()=>u?.()),Y=[];E.unfinished&&!O&&Y.push({key:"state",text:a("hub.subAgentUnfinished"),className:"text-[var(--th-warn)]"}),E.failed&&Y.push({key:"failed",text:gn(a("hub.swarmFailedN"),{n:String(E.failed)}),className:"text-err"}),O?E.working?Y.push({key:"working",text:gn(a("hub.swarmWorkingN"),{n:String(E.working)})}):(E.waiting||!E.handedIn)&&Y.push({key:"working",text:gn(a("hub.swarmWaitingN"),{n:String(E.waiting)})}):Y.push({key:"members",text:E.handedIn>0&&E.handedIn===_nm.length?gn(a("hub.swarmDoneOfN"),{done:String(E.handedIn),total:String(_nm.length)}):gn(a("hub.swarmMembersN"),{n:String(_nm.length)})}),O&&E.handedIn>0&&Y.push({key:"done",text:gn(a("hub.swarmDoneOfN"),{done:String(E.handedIn),total:String(_nm.length)}),className:E.working||E.waiting?"@max-[380px]/sub:hidden":void 0}),',
+    already: '/*kitsune-kswarm-live-overlay-v3*/',
+  });
+  s = patchOnce(s, f, {
+    label: 'use live _nm and _tEff inside gSe header and KSwarm title without altering upstream card classes',
+    find: 'B=ve=>{const ne=n.find(ae=>ae.swarm?.member.toLowerCase()===ve.toLowerCase());ne&&H(ne.id)},Q=ve=>{v(null),b("posts"),j({seq:ve,nonce:Date.now()}),ee("ui.swarm.open",{tab:"posts",live:O})},Z=ve=>{v(null),b("posts"),A({member:ve}),ee("ui.swarm.open",{tab:"posts",live:O})},$=()=>{g(!0),ee("ui.swarm.open",{tab:"modal",live:O})},se=p.useMemo(()=>R?R.posts.filter(ve=>!ve.brief).length:void 0,[R]),ce=[{value:"overview",label:a("hub.swarmTabOverview")},{value:"posts",label:a("hub.swarmTabPosts"),count:se},{value:"members",label:a("hub.swarmTabMembers"),count:n.length},...n.length>=2?[{value:"graph",label:a("hub.swarmTabGraph")}]:[]],be=t?`Swarm · ${t}`:"Swarm";',
+    replace:
+      'B=ve=>{const ne=_nm.find(ae=>ae.swarm?.member.toLowerCase()===ve.toLowerCase());ne&&H(ne.id)},Q=ve=>{v(null),b("posts"),j({seq:ve,nonce:Date.now()}),ee("ui.swarm.open",{tab:"posts",live:O})},Z=ve=>{v(null),b("posts"),A({member:ve}),ee("ui.swarm.open",{tab:"posts",live:O})},$=()=>{g(!0),ee("ui.swarm.open",{tab:"modal",live:O})},se=p.useMemo(()=>R?R.posts.filter(ve=>!ve.brief).length:void 0,[R]),ce=[{value:"overview",label:a("hub.swarmTabOverview")},{value:"posts",label:a("hub.swarmTabPosts"),count:se},{value:"members",label:a("hub.swarmTabMembers"),count:_nm.length},..._nm.length>=2?[{value:"graph",label:a("hub.swarmTabGraph")}]:[]],/*kitsune-kswarm-title-v3*/_swL=(typeof e=="string"&&e.startsWith("kswarm:")||_nm.some(ve=>ve?.kind==="kswarm"))?"KSwarm":"Swarm",be=_tEff?`${_swL} · ${_tEff}`:_swL;',
+    already: '/*kitsune-kswarm-title-v3*/',
+  });
+  s = patchOnce(s, f, {
+    label: 'use live _nm, _tEff, and _liveEff in gSe tabs and modal',
+    find: '!h&&o.jsx(ots,{members:n,tones:D})]}),o.jsx("span",{className:k("shrink-0 whitespace-nowrap font-mono text-[11px] tabular-nums text-fg-5",h?"ml-2":"ml-0.5"),children:o.jsx("span",{className:"inline-flex items-baseline gap-1.5",children:Y.map((ve,ne)=>o.jsx("span",{className:k((ne>0||!h)&&"before:mr-1.5 before:text-fg-6 before:content-[\'·\']",ve.className),children:ve.text},ve.key))})}),o.jsx(Tl,{open:h})]}),(h||d)&&o.jsxs("span",{className:k("flex shrink-0 items-center gap-0.5",h?"pr-2":"pl-1"),children:[h&&o.jsx(Wt,{size:"xs",tone:"quiet",label:a("hub.swarmExpandBoard"),onClick:$,children:o.jsx(Il,{})}),d]})]}),P&&o.jsx(ats,{home:P,open:h,t:a}),h&&o.jsxs("div",{"data-sub-body":"",className:"flex min-w-0 flex-col",children:[o.jsx("div",{className:"flex h-[34px] items-center border-b border-edge-faint bg-[var(--surface-2)] px-3.5",children:o.jsx(FR,{value:x,options:ce,onChange:G,ariaLabel:"Swarm",size:"sm",className:"h-full",hook:"data-swarm-tab"})}),x==="overview"&&z&&(V?o.jsx(FZ,{task:V,allTasks:z.tasks,board:R,tones:D,live:s,t:a,mode:"inline",onBack:()=>v(null),onSelectTask:ve=>v(ve.sub.id),onFilterMemberPosts:Z,onJumpPost:Q}):o.jsx("div",{className:"max-h-[420px] overflow-y-auto",children:o.jsx(Llt,{overview:z,tones:D,cardTitle:t,t:a,onOpenMember:ve=>H(ve.sub.id),onJumpPost:Q})})),x==="posts"&&o.jsx(Olt,{board:R,tones:D,t:a,filter:y,onChangeFilter:A,jumpSeq:S,onJumpConsumed:()=>j(null),onInspectMember:B}),x==="members"&&o.jsx("div",{className:"max-h-[420px] min-w-0 overflow-y-auto px-3.5 py-2",children:n.map(ve=>o.jsx(rts,{asked:ve.id===w,children:o.jsx(wlt,{sub:ve,live:s,inTail:!0,t:a,startOpen:ve.id===w})},ve.id))}),x==="graph"&&L&&o.jsx(Dlt,{graph:L,tones:D,t:a,onSelectNode:ve=>{ve.sub?H(ve.sub.id):ve.coordinator&&Z("coordinator")},onSelectEdge:ve=>{b("posts"),A({pair:[ve.from,ve.to]})}})]}),m&&z&&o.jsx($es,{open:m,onClose:()=>g(!1),title:t,overview:z,board:R,tones:D,running:O,live:s,tokens:E.tokens,startedAt:i,initialTab:x==="members"?"overview":x,initialMemberId:w,initialFilter:y,initialJumpSeq:S,t:a})]})}',
+    replace:
+      '!h&&o.jsx(ots,{members:_nm,tones:D})]}),o.jsx("span",{className:k("shrink-0 whitespace-nowrap font-mono text-[11px] tabular-nums text-fg-5",h?"ml-2":"ml-0.5"),children:o.jsx("span",{className:"inline-flex items-baseline gap-1.5",children:Y.map((ve,ne)=>o.jsx("span",{className:k((ne>0||!h)&&"before:mr-1.5 before:text-fg-6 before:content-[\'·\']",ve.className),children:ve.text},ve.key))})}),o.jsx(Tl,{open:h})]}),(h||d)&&o.jsxs("span",{className:k("flex shrink-0 items-center gap-0.5",h?"pr-2":"pl-1"),children:[h&&o.jsx(Wt,{size:"xs",tone:"quiet",label:a("hub.swarmExpandBoard"),onClick:$,children:o.jsx(Il,{})}),d]})]}),P&&o.jsx(ats,{home:P,open:h,t:a}),h&&o.jsxs("div",{"data-sub-body":"",className:"flex min-w-0 flex-col",children:[o.jsx("div",{className:"flex h-[34px] items-center border-b border-edge-faint bg-[var(--surface-2)] px-3.5",children:o.jsx(FR,{value:x,options:ce,onChange:G,ariaLabel:"Swarm",size:"sm",className:"h-full",hook:"data-swarm-tab"})}),x==="overview"&&z&&(V?o.jsx(FZ,{task:V,allTasks:z.tasks,board:R,tones:D,live:_liveEff,t:a,mode:"inline",onBack:()=>v(null),onSelectTask:ve=>v(ve.sub.id),onFilterMemberPosts:Z,onJumpPost:Q}):o.jsx("div",{className:"max-h-[420px] overflow-y-auto",children:o.jsx(Llt,{overview:z,tones:D,cardTitle:_tEff,t:a,onOpenMember:ve=>H(ve.sub.id),onJumpPost:Q})})),x==="posts"&&o.jsx(Olt,{board:R,tones:D,t:a,filter:y,onChangeFilter:A,jumpSeq:S,onJumpConsumed:()=>j(null),onInspectMember:B}),x==="members"&&o.jsx("div",{className:"max-h-[420px] min-w-0 overflow-y-auto px-3.5 py-2",children:_nm.map(ve=>o.jsx(rts,{asked:ve.id===w,children:o.jsx(wlt,{sub:ve,live:_liveEff,inTail:!0,t:a,startOpen:ve.id===w})},ve.id))}),x==="graph"&&L&&o.jsx(Dlt,{graph:L,tones:D,t:a,onSelectNode:ve=>{ve.sub?H(ve.sub.id):ve.coordinator&&Z("coordinator")},onSelectEdge:ve=>{b("posts"),A({pair:[ve.from,ve.to]})}})]}),m&&z&&o.jsx($es,{/*kitsune-kswarm-live-tabs-v1*/open:m,onClose:()=>g(!1),title:_tEff,overview:z,board:R,tones:D,running:O,live:_liveEff,tokens:E.tokens,startedAt:i,initialTab:x==="members"?"overview":x,initialMemberId:w,initialFilter:y,initialJumpSeq:S,t:a})]})}',
+    already: '/*kitsune-kswarm-live-tabs-v1*/',
+  });
+  s = patchOnce(s, f, {
+    label: 'keep running kswarm cards live, unclipped, and pass isKswarm to its in Q8',
+    find: [
+      '/*kitsune-kswarm-live-settled-v1*/const Be=M.find(et=>et.id===we),_ks=!!Be?.members?.some(et=>et?.kind==="kswarm"||(typeof et?.id=="string"&&et.id.startsWith("kswarm:")));return t&&BZ(Be.members)?o.jsx(its,{swarmId:we,title:Be.title,t:s},`swarm:${we}`):o.jsx(gSe,{swarmId:we,title:Be.title,members:Be.members,live:_ks&&BZ(Be.members),taskId:e.taskId,t:s,from:_ks?null:e.startedAt,to:t||_ks?null:e.updatedAt},`swarm:${we}`)',
+      'const Be=M.find(et=>et.id===we);return t&&BZ(Be.members)?o.jsx(its,{swarmId:we,title:Be.title,t:s},`swarm:${we}`):o.jsx(gSe,{swarmId:we,title:Be.title,members:Be.members,live:!1,taskId:e.taskId,t:s,from:e.startedAt,to:t?null:e.updatedAt},`swarm:${we}`)',
+    ],
+    replace:
+      '/*kitsune-kswarm-live-settled-v3*/const Be=M.find(et=>et.id===we),_ks=!!Be?.members?.some(et=>et?.kind==="kswarm"||(typeof et?.id=="string"&&et.id.startsWith("kswarm:")));return t&&BZ(Be.members)?o.jsx(its,{swarmId:we,title:Be.title,t:s,isKswarm:_ks},`swarm:${we}`):o.jsx(gSe,{swarmId:we,title:Be.title,members:Be.members,live:_ks&&BZ(Be.members),taskId:e.taskId,t:s,from:_ks?null:e.startedAt,to:t||_ks?null:e.updatedAt},`swarm:${we}`)',
+    already: '/*kitsune-kswarm-live-settled-v3*/',
+  });
+  s = patchOnce(s, f, {
+    label: 'keep kswarm posts unclipped in Q8 folded-turn branch',
+    find: 'oe=Ae.map(de=>{const Te=M.find(he=>he.id===de);return o.jsx(gSe,{swarmId:de,title:Te.title,members:Te.members,live:!1,taskId:e.taskId,t:s,from:e.startedAt,to:e.updatedAt},`swarm:${de}`)})',
+    replace:
+      'oe=Ae.map(de=>{/*kitsune-kswarm-folded-window-v1*/const Te=M.find(he=>he.id===de),_ks=!!Te?.members?.some(he=>he?.kind==="kswarm"||(typeof he?.id=="string"&&he.id.startsWith("kswarm:")));return o.jsx(gSe,{swarmId:de,title:Te.title,members:Te.members,live:_ks&&BZ(Te.members),taskId:e.taskId,t:s,from:_ks?null:e.startedAt,to:_ks?null:e.updatedAt},`swarm:${de}`)})',
+    already: '/*kitsune-kswarm-folded-window-v1*/',
+  });
   return s;
 });
 
@@ -1336,8 +1397,9 @@ const YR_BG_CLI_PERSIST = [
   'if(A.phase==="progress"){if(A.message){const lg=[...(s.cliLog[A.id]??[]),A.message];if(lg.length>200)lg.splice(0,lg.length-200);s.cliLog={...s.cliLog,[A.id]:lg}}return}',
   'if(s.cliUpdating.has(A.id)){s.cliUpdating=new Set(s.cliUpdating);s.cliUpdating.delete(A.id)}',
   'const{[A.id]:_cc,...rcc}=s.cliCancelling;s.cliCancelling=rcc;',
+  '/*kitsune-cli-uninst-err-yr-v1*/if(s.cliUninstalling.has(A.id)){s.cliUninstalling=new Set(s.cliUninstalling);s.cliUninstalling.delete(A.id)}',
   'if(A.phase==="error"){if(A.reason==="cancelled"||nu(A.reason)){const{[A.id]:_e,...re}=s.cliError;s.cliError=re;s.cliFailReason=pn(s.cliFailReason,A.id,null)}else{s.cliError={...s.cliError,[A.id]:A.message||String(A.reason||"failed")};s.cliFailReason=pn(s.cliFailReason,A.id,A.reason??null)}}',
-  'else{const{[A.id]:_e,...re}=s.cliError;s.cliError=re;s.cliFailReason=pn(s.cliFailReason,A.id,null);if(s.cliUninstalling.has(A.id)){s.cliUninstalling=new Set(s.cliUninstalling);s.cliUninstalling.delete(A.id)}}',
+  'else{const{[A.id]:_e,...re}=s.cliError;s.cliError=re;s.cliFailReason=pn(s.cliFailReason,A.id,null)}',
   '}})}',
   'vl.set(t,s)}return s}',
 ].join('');
@@ -1594,11 +1656,33 @@ editRendererFile('assets/locked-section-Dwrh7pYh.js', (s, f) => {
     already: '/*kitsune-cli-bg-yr-v1*/',
   });
   s = patchOnce(s, f, {
+    label: 'clear cliUninstalling on error in yr(t) background cliStatus handler',
+    find: 'const{[A.id]:_cc,...rcc}=s.cliCancelling;s.cliCancelling=rcc;if(A.phase==="error"){if(A.reason==="cancelled"||nu(A.reason)){const{[A.id]:_e,...re}=s.cliError;s.cliError=re;s.cliFailReason=pn(s.cliFailReason,A.id,null)}else{s.cliError={...s.cliError,[A.id]:A.message||String(A.reason||"failed")};s.cliFailReason=pn(s.cliFailReason,A.id,A.reason??null)}}else{const{[A.id]:_e,...re}=s.cliError;s.cliError=re;s.cliFailReason=pn(s.cliFailReason,A.id,null);if(s.cliUninstalling.has(A.id)){s.cliUninstalling=new Set(s.cliUninstalling);s.cliUninstalling.delete(A.id)}}',
+    replace:
+      'const{[A.id]:_cc,...rcc}=s.cliCancelling;s.cliCancelling=rcc;/*kitsune-cli-uninst-err-yr-v1*/if(s.cliUninstalling.has(A.id)){s.cliUninstalling=new Set(s.cliUninstalling);s.cliUninstalling.delete(A.id)}if(A.phase==="error"){if(A.reason==="cancelled"||nu(A.reason)){const{[A.id]:_e,...re}=s.cliError;s.cliError=re;s.cliFailReason=pn(s.cliFailReason,A.id,null)}else{s.cliError={...s.cliError,[A.id]:A.message||String(A.reason||"failed")};s.cliFailReason=pn(s.cliFailReason,A.id,A.reason??null)}}else{const{[A.id]:_e,...re}=s.cliError;s.cliError=re;s.cliFailReason=pn(s.cliFailReason,A.id,null)}',
+    already: '/*kitsune-cli-uninst-err-yr-v1*/',
+  });
+  s = patchOnce(s, f, {
     label: 'hydrate Qj CLI install state from yr(t) across modal close and reopen',
     find: '[w,v]=u.useState(new Set),[C,$]=u.useState({}),[M,T]=u.useState({}),[P,B]=u.useState({}),[Z,_]=u.useState(new Set),[Y,R]=u.useState({}),[U,F]=u.useState(new Set),[O,V]=u.useState(()=>m.autoUpdate),[I,z]=u.useState(()=>m.listState);u.useEffect(()=>{Object.assign(m,{clis:c,layer:x,usage:p,catalogs:b,autoUpdate:O,listState:I})},[m,c,x,p,b,O,I]);',
     replace:
       '/*kitsune-cli-bg-qj-v1*/[w,v]=u.useState(()=>new Set(m.cliUpdating)),[C,$]=u.useState(()=>({...m.cliLog})),[M,T]=u.useState(()=>({...m.cliError})),[P,B]=u.useState(()=>({...m.cliFailReason})),[Z,_]=u.useState(()=>new Set(m.cliUninstalling)),[Y,R]=u.useState(()=>({...m.cliCancelling})),[U,F]=u.useState(new Set),[O,V]=u.useState(()=>m.autoUpdate),[I,z]=u.useState(()=>m.listState);u.useEffect(()=>{m._qjMounted=!0;return()=>{m._qjMounted=!1}},[m]);u.useEffect(()=>{Object.assign(m,{clis:c,layer:x,usage:p,catalogs:b,autoUpdate:O,listState:I,cliUpdating:w,cliLog:C,cliError:M,cliFailReason:P,cliUninstalling:Z,cliCancelling:Y})},[m,c,x,p,b,O,I,w,C,M,P,Z,Y]);',
     already: '/*kitsune-cli-bg-qj-v1*/',
+  });
+  s = patchOnce(s, f, {
+    label: 'clear cliUninstalling on error in Qj cliStatus handler',
+    find: 'const xe=Z.has(A.id);if(A.phase==="error"&&A.needs==="node"&&!d)',
+    replace:
+      'const xe=Z.has(A.id);/*kitsune-cli-uninst-err-qj-v1*/xe&&_(ie=>{if(!ie.has(A.id))return ie;const ge=new Set(ie);return ge.delete(A.id),ge});if(A.phase==="error"&&A.needs==="node"&&!d)',
+    already: '/*kitsune-cli-uninst-err-qj-v1*/',
+  });
+  s = patchOnce(s, f, {
+    label: 'drop duplicate cliUninstalling delete in Qj cliStatus success branch',
+    find: 'else xe&&(a?.(o.uninstalled.replace("{agent}",c?.find(ie=>ie.id===A.id)?.label||Re(A.id).label)),_(ie=>{const ge=new Set(ie);return ge.delete(A.id),ge})),T(ie=>{const{[A.id]:ge,...Le}=ie;return Le})',
+    replace:
+      'else xe&&a?.(o.uninstalled.replace("{agent}",c?.find(ie=>ie.id===A.id)?.label||Re(A.id).label)),T(ie=>{const{[A.id]:ge,...Le}=ie;return Le})',
+    already:
+      'else xe&&a?.(o.uninstalled.replace("{agent}",c?.find(ie=>ie.id===A.id)?.label||Re(A.id).label)),T(ie=>{const{[A.id]:ge,...Le}=ie;return Le})',
   });
   return s;
 });
@@ -1778,24 +1862,41 @@ editRendererFile('assets/back-link-CjrrYOzb.js', (s, f) => {
   });
 
   // 3h1a. Strip legacy v1 AgentDispatchLiveBanner mount below the composer card (before footer).
-  s = patchOnce(s, f, {
-    label: 'strip legacy v1 AgentDispatchLiveBanner mount below composer card',
-    find:
-      'toast:vn,t:n})]})]}),/*kitsune-dispatch-live-v1*/Se&&t.jsx(d.Suspense,{fallback:null,children:t.jsx(kitsuneDispatchLiveLazy,{sessionKey:Se,agentId:p??null,locale:li,BrandIcon:qt,onOpenSession:k=>{St("dispatch.openSession",k)}})}),!Bn&&t.jsxs("div",{className:"kitsune-composer-footer kitsune-composer-footer-v5","data-composer":"session-git",',
-    replace:
-      'toast:vn,t:n})]})]}),!Bn&&t.jsxs("div",{className:"kitsune-composer-footer kitsune-composer-footer-v5","data-composer":"session-git",',
-    already:
-      'toast:vn,t:n})]})]}),!Bn&&t.jsxs("div",{className:"kitsune-composer-footer kitsune-composer-footer-v5","data-composer":"session-git",',
-  });
+  if (s.includes('/*kitsune-plugin-modal-host-v1*/') && !s.includes('/*kitsune-dispatch-live-v1*/')) {
+    stats.already += 1;
+  } else {
+    s = patchOnce(s, f, {
+      label: 'strip legacy v1 AgentDispatchLiveBanner mount below composer card',
+      find:
+        'toast:vn,t:n})]})]}),/*kitsune-dispatch-live-v1*/Se&&t.jsx(d.Suspense,{fallback:null,children:t.jsx(kitsuneDispatchLiveLazy,{sessionKey:Se,agentId:p??null,locale:li,BrandIcon:qt,onOpenSession:k=>{St("dispatch.openSession",k)}})}),!Bn&&t.jsxs("div",{className:"kitsune-composer-footer kitsune-composer-footer-v5","data-composer":"session-git",',
+      replace:
+        'toast:vn,t:n})]})]}),!Bn&&t.jsxs("div",{className:"kitsune-composer-footer kitsune-composer-footer-v5","data-composer":"session-git",',
+      already:
+        'toast:vn,t:n})]})]}),!Bn&&t.jsxs("div",{className:"kitsune-composer-footer kitsune-composer-footer-v5","data-composer":"session-git",',
+    });
+  }
 
   // 3h1b. Mount AgentDispatchLiveBanner directly ABOVE the main chat composer card (`data-composer="root"`)
   //       so the collaboration drawer expands upward while the composer + footer stay pinned at bottom.
   s = patchOnce(s, f, {
     label: 'mount AgentDispatchLiveBanner directly above composer card (v2)',
-    find: 't.jsxs("div",{ref:ta,"data-composer":"root",',
+    find: [
+      '/*kitsune-dispatch-live-v3*/Se&&t.jsx(d.Suspense,{fallback:null,children:t.jsx(kitsuneDispatchLiveLazy,{sessionKey:Se,agentId:p??null,locale:li,BrandIcon:qt,SwarmCard:nq,tFn:n,onOpenSession:k=>{St("dispatch.openSession",k)}})}),t.jsxs("div",{ref:ta,"data-composer":"root",',
+      't.jsxs("div",{ref:ta,"data-composer":"root",',
+    ],
     replace:
       '/*kitsune-dispatch-live-v2*/Se&&t.jsx(d.Suspense,{fallback:null,children:t.jsx(kitsuneDispatchLiveLazy,{sessionKey:Se,agentId:p??null,locale:li,BrandIcon:qt,onOpenSession:k=>{St("dispatch.openSession",k)}})}),t.jsxs("div",{ref:ta,"data-composer":"root",',
     already: '/*kitsune-dispatch-live-v2*/',
+  });
+  s = patchOnce(s, f, {
+    label: 'avoid clipping live KSwarm posts by turn start timestamp in Ob streaming nq card',
+    find: [
+      '/*kitsune-kswarm-stream-dedup-v1*/J.filter(W=>globalThis.__kitsuneKswarmDock?.swarmId!==W.id).map(W=>t.jsx(nq,{swarmId:W.id,title:W.title,members:W.members,live:!0,t:s,startedAt:a?.startedAt??G,trailing:t.jsxs(t.Fragment,{children:[t.jsx(Kw,{rounds:[T],t:s}),N]}),onHold:S,from:W.members.some(et=>et?.kind==="kswarm"||(typeof et?.id=="string"&&et.id.startsWith("kswarm:")))?null:G},`swarm:${W.id}`)),',
+      'J.map(W=>t.jsx(nq,{swarmId:W.id,title:W.title,members:W.members,live:!0,t:s,startedAt:a?.startedAt??G,trailing:t.jsxs(t.Fragment,{children:[t.jsx(Kw,{rounds:[T],t:s}),N]}),onHold:S,from:G},`swarm:${W.id}`)),',
+    ],
+    replace:
+      '/*kitsune-kswarm-stream-window-v1*/J.map(W=>t.jsx(nq,{swarmId:W.id,title:W.title,members:W.members,live:!0,t:s,startedAt:a?.startedAt??G,trailing:t.jsxs(t.Fragment,{children:[t.jsx(Kw,{rounds:[T],t:s}),N]}),onHold:S,from:W.members.some(et=>et?.kind==="kswarm"||(typeof et?.id=="string"&&et.id.startsWith("kswarm:")))?null:G},`swarm:${W.id}`)),',
+    already: '/*kitsune-kswarm-stream-window-v1*/',
   });
 
   // 3h2. Native Left-Aligned Collapsible <dispatch-result> & <dispatch-check> Card in u2 (covers both live & settled turns).
@@ -1925,25 +2026,44 @@ editRendererFile('assets/back-link-CjrrYOzb.js', (s, f) => {
     already: '/*kitsune-plugin-panel-nc-body-v1*/',
   });
 
-  // 3k. Live Plugin Account & Quota HUD (Composer toolbar pill + Model picker group badge):
-  //     1) Declare lazy `PluginPackComposerQuotaPill` (with hook-safe `ir()` client wrapper)
-  //        and `PluginPackPickerQuotaBadge` right before `Dde`.
-  //     2) Mount composer pill right AFTER `/*kitsune-dispatch-toolbar-v1*/` without altering
-  //        the preceding `Une` + `AgentDispatchToolbarControl` marker substring.
-  //     3) Mount picker group badge inside `Eb`'s `data-key-group` header `jo` children.
+  // 3k. Live Plugin Account & Quota HUD (Composer footer left pill + Model picker group badge):
+  //     1) Declare lazy `PluginPackComposerQuotaPill` (hook-safe `ir()` client wrapper),
+  //        `PluginPackPickerQuotaBadge`, and `PluginPackPanelModalHost` right before `Dde`.
+  //     2) Idempotently strip legacy `/*kitsune-plugin-quota-toolbar-v1*/` from the inner toolbar
+  //        when upgrading v1.2.10 bundles.
+  //     3) Mount singleton `kitsunePluginPanelModalHostWrap` right outside `!Bn` so mobile sheet
+  //        mode still has a modal host, and mount `kitsunePluginQuotaPillWrap` with
+  //        `renderModalHost:!1` inside `.kitsune-foot-left` right after `kitsuneLeftQuota`.
+  //     4) Mount picker group badge inside `Eb`'s `data-key-group` header `jo` children.
   s = patchOnce(s, f, {
-    label: 'declare lazy PluginPackQuotaHud components before Dde',
-    find: 'kitsuneDispatchLiveLazy=d.lazy(()=>import("./kitsune-extras-ui.js").then(m=>({default:m.AgentDispatchLiveBanner})));function Dde({rows:e,sourceRow:n,cascadePos:s,leaving:a=!1,t:r}){',
-    replace:
+    label: 'declare lazy PluginPackQuotaHud and modal host components before Dde (v2)',
+    find: [
       'kitsuneDispatchLiveLazy=d.lazy(()=>import("./kitsune-extras-ui.js").then(m=>({default:m.AgentDispatchLiveBanner})));/*kitsune-plugin-quota-lazy-v1*/const kitsunePluginQuotaPillLazy=d.lazy(()=>import("./kitsune-extras-ui.js").then(m=>({default:m.PluginPackComposerQuotaPill}))),kitsunePluginPickerQuotaLazy=d.lazy(()=>import("./kitsune-extras-ui.js").then(m=>({default:m.PluginPackPickerQuotaBadge})));function kitsunePluginQuotaPillWrap(e){const n=ir()?.client??null;return t.jsx(d.Suspense,{fallback:null,children:t.jsx(kitsunePluginQuotaPillLazy,{...e,client:n})})}function Dde({rows:e,sourceRow:n,cascadePos:s,leaving:a=!1,t:r}){',
-    already: '/*kitsune-plugin-quota-lazy-v1*/',
+      'kitsuneDispatchLiveLazy=d.lazy(()=>import("./kitsune-extras-ui.js").then(m=>({default:m.AgentDispatchLiveBanner})));function Dde({rows:e,sourceRow:n,cascadePos:s,leaving:a=!1,t:r}){',
+    ],
+    replace:
+      'kitsuneDispatchLiveLazy=d.lazy(()=>import("./kitsune-extras-ui.js").then(m=>({default:m.AgentDispatchLiveBanner})));/*kitsune-plugin-quota-lazy-v2*/const kitsunePluginQuotaPillLazy=d.lazy(()=>import("./kitsune-extras-ui.js").then(m=>({default:m.PluginPackComposerQuotaPill}))),kitsunePluginPickerQuotaLazy=d.lazy(()=>import("./kitsune-extras-ui.js").then(m=>({default:m.PluginPackPickerQuotaBadge}))),kitsunePluginPanelModalHostLazy=d.lazy(()=>import("./kitsune-extras-ui.js").then(m=>({default:m.PluginPackPanelModalHost})));function kitsunePluginQuotaPillWrap(e){const n=ir()?.client??null;return t.jsx(d.Suspense,{fallback:null,children:t.jsx(kitsunePluginQuotaPillLazy,{...e,client:n})})}function kitsunePluginPanelModalHostWrap(e){const n=ir()?.client??null;return n?t.jsx(d.Suspense,{fallback:null,children:t.jsx(kitsunePluginPanelModalHostLazy,{...e,client:n})}):null}function Dde({rows:e,sourceRow:n,cascadePos:s,leaving:a=!1,t:r}){',
+    already: '/*kitsune-plugin-quota-lazy-v2*/',
   });
   s = patchOnce(s, f, {
-    label: 'mount PluginPackComposerQuotaPill right after AgentDispatchToolbarControl in Composer toolbar',
-    find: '/*kitsune-dispatch-toolbar-v1*/I&&$&&t.jsx(uS,',
+    label: 'strip legacy PluginPackComposerQuotaPill mount from Composer toolbar (moved to footer)',
+    find: '/*kitsune-dispatch-toolbar-v1*/t.jsx(kitsunePluginQuotaPillWrap,{agentId:p??null,modelId:x??null,models:m,routeLabel:Ta??null,busy:!!o,locale:li,toast:vn}),/*kitsune-plugin-quota-toolbar-v1*/I&&$&&t.jsx(uS,',
+    replace: '/*kitsune-dispatch-toolbar-v1*/I&&$&&t.jsx(uS,',
+    already: '/*kitsune-dispatch-toolbar-v1*/I&&$&&t.jsx(uS,',
+  });
+  s = patchOnce(s, f, {
+    label: 'mount singleton PluginPackPanelModalHost outside !Bn footer gate for sheet-mode safety',
+    find: 'toast:vn,t:n})]})]}),!Bn&&t.jsxs("div",{className:"kitsune-composer-footer kitsune-composer-footer-v5","data-composer":"session-git",',
     replace:
-      '/*kitsune-dispatch-toolbar-v1*/t.jsx(kitsunePluginQuotaPillWrap,{agentId:p??null,modelId:x??null,models:m,routeLabel:Ta??null,busy:!!o,locale:li,toast:vn}),/*kitsune-plugin-quota-toolbar-v1*/I&&$&&t.jsx(uS,',
-    already: '/*kitsune-plugin-quota-toolbar-v1*/',
+      'toast:vn,t:n})]})]}),/*kitsune-plugin-modal-host-v1*/t.jsx(kitsunePluginPanelModalHostWrap,{locale:li,toast:vn}),!Bn&&t.jsxs("div",{className:"kitsune-composer-footer kitsune-composer-footer-v5","data-composer":"session-git",',
+    already: '/*kitsune-plugin-modal-host-v1*/',
+  });
+  s = patchOnce(s, f, {
+    label: 'mount PluginPackComposerQuotaPill inside .kitsune-foot-left after kitsuneLeftQuota',
+    find: 't.jsx(kitsuneLeftQuota,{agent:p,model:x,t:n}),t.jsx(DW,{sessionKey:Se??null})',
+    replace:
+      't.jsx(kitsuneLeftQuota,{agent:p,model:x,t:n}),/*kitsune-plugin-quota-footer-v1*/t.jsx(kitsunePluginQuotaPillWrap,{agentId:p??null,modelId:x??null,models:m,routeLabel:Ta??null,busy:!!o,locale:li,toast:vn,renderModalHost:!1}),t.jsx(DW,{sessionKey:Se??null})',
+    already: '/*kitsune-plugin-quota-footer-v1*/',
   });
   s = patchOnce(s, f, {
     label: 'mount PluginPackPickerQuotaBadge inside Eb data-key-group header',
@@ -1951,6 +2071,42 @@ editRendererFile('assets/back-link-CjrrYOzb.js', (s, f) => {
     replace:
       'Ij(K.origin,x)&&t.jsx("span",{className:"ml-1.5 font-normal normal-case text-fg-5",children:Ij(K.origin,x)}),z&&t.jsx("span",{className:"ml-1.5 font-normal normal-case text-[var(--th-warn)]",children:x("hub.keyOffline")}),/*kitsune-plugin-quota-picker-v1*/t.jsx(d.Suspense,{fallback:null,children:t.jsx(kitsunePluginPickerQuotaLazy,{providerId:K.id,providerName:K.name,locale:oe.getState().locale,onClosePicker:()=>n("closed")})})]}),t.jsx("div",{className:z?"opacity-55":void 0,children:R6(K.models)',
     already: '/*kitsune-plugin-quota-picker-v1*/',
+  });
+
+  // 3l. Hide synthetic Agent Dispatch background jobs (dispatch:*, dispatch-dag:*, dispatch-handoff:*)
+  //     from chat-stream background-job cards (Fhe, Khe, gI/gfe, and Ob's Fhe gate) while keeping
+  //     Zfe (composer Stop button) and XO/bS (sidebar running dot) 100% untouched.
+  s = patchOnce(s, f, {
+    label: 'define _isKdJob helper before Fhe for chat-stream background job filtering',
+    find: 'Fhe=d.memo(',
+    replace:
+      '/*kitsune-bg-filter-v1*/_isKdJob=e=>typeof e?.id=="string"&&(e.id.startsWith("dispatch:")||e.id.startsWith("dispatch-dag:")||e.id.startsWith("dispatch-handoff:")),Fhe=d.memo(',
+    already: '/*kitsune-bg-filter-v1*/',
+  });
+  s = patchOnce(s, f, {
+    label: 'filter synthetic dispatch jobs in Fhe (data-bg-jobs-head)',
+    find: 'I=tu(n),T=Ik(n);if(!I.length||!T)return null;',
+    replace: 'I=tu(n).filter(x=>!_isKdJob(x)),T=Ik(I);if(!I.length||!T)return null;',
+    already: 'I=tu(n).filter(x=>!_isKdJob(x)),T=Ik(I);if(!I.length||!T)return null;',
+  });
+  s = patchOnce(s, f, {
+    label: 'filter synthetic dispatch jobs in Khe (data-bg-jobs-tail)',
+    find: 'const b=tu(s),v=Ik(s);if(!b.length||!v)return null;',
+    replace: 'const b=tu(s).filter(x=>!_isKdJob(x)),v=Ik(b);if(!b.length||!v)return null;',
+    already: 'const b=tu(s).filter(x=>!_isKdJob(x)),v=Ik(b);if(!b.length||!v)return null;',
+  });
+  s = patchOnce(s, f, {
+    label: 'filter synthetic dispatch jobs in gI live status badge and gfe drawer',
+    find: 'I=tu(p),T=!A||A.kind==="idle"?M8(b,{agent:e,transport:k?.transport,startedAt:n,backgroundBusy:I.length>0}):null,$=I.length>0?Ik(p):null,',
+    replace:
+      'I=tu(p).filter(x=>!_isKdJob(x)),T=!A||A.kind==="idle"?M8(b,{agent:e,transport:k?.transport,startedAt:n,backgroundBusy:I.length>0}):null,$=I.length>0?Ik(I):null,',
+    already: 'I=tu(p).filter(x=>!_isKdJob(x)),T=!A||A.kind==="idle"?M8(b,{agent:e,transport:k?.transport,startedAt:n,backgroundBusy:I.length>0}):null,$=I.length>0?Ik(I):null,',
+  });
+  s = patchOnce(s, f, {
+    label: 'filter synthetic dispatch jobs in Ob Fhe render gate so turn footer stays visible',
+    find: 'q=D&&tu(w).length>0&&zp({snap:T,stopped:$,upstreamNote:k});',
+    replace: 'q=D&&tu(w).some(x=>!_isKdJob(x))&&zp({snap:T,stopped:$,upstreamNote:k});',
+    already: 'q=D&&tu(w).some(x=>!_isKdJob(x))&&zp({snap:T,stopped:$,upstreamNote:k});',
   });
 
   return s;

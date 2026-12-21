@@ -3144,6 +3144,460 @@ export function purifyServerMainContent(original, targetVersion = rootPkgVersion
   src = r.src;
   report.pluginClaudeShadowWinFallbackRlc = r.status;
 
+  // 6ac) Portable CLI uninstall fixes (Windows shim attribution, ownership, lock-resilient teardown,
+  //      complete leftover cleanup, warm-process accounting, and WS needs/reason forwarding):
+  //      - KB() emits `REM jay-adopted-shim: <target>` (keeping %~dp0 portability) and refuses
+  //        self-referential shims inside cli-tools\bin.
+  //      - esl() skips qa (cli-tools\bin) when linking npm shims.
+  //      - LB() parses both `REM jay-adopted-shim:` (expanding %~dp0) and legacy headerless
+  //        portable shims inside cli-tools\bin pointing to ..\npm\* or ..\agents\<id>\*,
+  //        without ever falsely adopting third-party .cmd wrappers outside cli-tools\bin.
+  //      - Wp() compares resolved targets case-insensitively on win32.
+  //      - Tsl() matches /node_modules/<pkg>/ case-insensitively on win32.
+  //      - y3() never returns cli-tools\bin (qa) or cli-tools\agents\* as an npm --prefix;
+  //        maps cli-tools\bin .cmd/.ps1 shims to cli-tools\npm (xm).
+  //      - YEn() & rwe() recognize litePortableCliDir(id) (including vibe) as Kitsune-owned
+  //        mode:"run" directory removals, avoid misclassifying vendor .cmd files as npm,
+  //        report channel:"npm" with --prefix xm for portable npm shims, and match Windows
+  //        companion extensions (.exe/.cmd/.bat).
+  //      - Ffs() matches shim names case-insensitively on win32 (cleaning legacy shims via LB()).
+  //      - r_n() passes npm_config_prefix/npm_config_cache, falls back to bundled Node/npm (K2e),
+  //        uses retry + rename-aside on Windows EBUSY/EPERM/ENOTEMPTY/EACCES, removes leftover
+  //        cli-tools\npm\<bin>{,.cmd,.ps1} wrappers when the package is gone, prunes empty
+  //        @scope dirs in node_modules, removes sibling <id>.prev-* backup dirs for portable
+  //        agent dir removals, and cleans orphaned kept-agents\<id> on regular uninstall.
+  //      - host.liveAgentIds()/host.warmAgentSessionCount() include vibeDriver.
+  //      - host.uninstallCli() passes terminalKeys/releaseIdleWarm/busyAgentIds into TVi().
+  //      - TVi() checks GE()/liteVibeInstallBusy/liveTurns/terminalKeys/busyAgentIds, releases
+  //        idle warm processes before deletion, and logs real KE path instead of ~/.jay/kept-agents.
+  //      - case "uninstallCli" forwards (phase, message, needs, reason).
+
+  // 6ac-1) LB(): parse REM jay-adopted-shim (with %~dp0 expansion) + legacy headerless portable shims
+  const lbOld =
+    'function LB(a10){if(!Cps(a10))return null;let b10;try{b10=b2e["default"]["openSync"](a10,"r");let c10=Buffer["alloc"](Sps),d10=b2e["default"]["readSync"](b10,c10,0,Sps,0),f10=c10["subarray"](0,d10)["toString"]("utf8")["match"](new RegExp("^REM "+Ips+" (.+)$","m"))?.[1]["trim"]();return f10||null}catch{return null}finally{if(b10!==void 0)try{b2e["default"]["closeSync"](b10)}catch{}}}';
+  const lbPatched =
+    'function LB(a10){if(!Cps(a10))return null;let b10;try{b10=b2e["default"]["openSync"](a10,"r");let c10=Buffer["alloc"](Math["max"](Sps,2048)),d10=b2e["default"]["readSync"](b10,c10,0,c10["length"],0),_txt=c10["subarray"](0,d10)["toString"]("utf8")["replace"](/^\\uFEFF/,""),_self=Rvt["default"]["resolve"](a10),_dir=Rvt["default"]["dirname"](_self),_w=process["platform"]==="win32",_eq=(x,y)=>_w?x["toLowerCase"]()===y["toLowerCase"]():x===y,_under=(p,root)=>{let _rel=Rvt["default"]["relative"](_w?Rvt["default"]["resolve"](root)["toLowerCase"]():Rvt["default"]["resolve"](root),_w?Rvt["default"]["resolve"](p)["toLowerCase"]():Rvt["default"]["resolve"](p));return!!_rel&&!_rel["startsWith"]("..")&&!Rvt["default"]["isAbsolute"](_rel)},_expand=v=>{let _t=v["trim"]()["replace"](/^"(.*)"$/,"$1");if(!_t)return null;if(/%~dp0/i["test"](_t)){let _base=_dir["endsWith"](Rvt["default"]["sep"])?_dir:_dir+Rvt["default"]["sep"];_t=_t["replace"](/%~dp0[\\\\\\/]?/gi,_base)}return Rvt["default"]["resolve"](_dir,_t)},_hdr=_txt["match"](new RegExp("^REM\\\\s+"+Ips+"\\\\s*(.+)$","im"))?.[1]?.["trim"]();if(_hdr){let _res=_expand(_hdr);return _res&&!_eq(_res,_self)?_res:null}let _cliRoot=typeof liteCliRoot=="function"?liteCliRoot():null,_binDir=typeof qa=="string"&&qa?qa:_cliRoot?Rvt["default"]["join"](_cliRoot,"bin"):null;if(!_binDir||!_eq(_dir,Rvt["default"]["resolve"](_binDir)))return null;let _lines=_txt["split"](/\\r?\\n/)["map"](l=>l["trim"]())["filter"](l=>l&&!/^REM(?:\\s|$)/i["test"](l));if(_lines["length"]!==2||!/^@echo\\s+off$/i["test"](_lines[0]))return null;let _m=_lines[1]["match"](/^(?:call\\s+)?"%~dp0[\\\\\\/]?(\\.\\.[\\\\\\/](?:npm[\\\\\\/][^"\\r\\n]+|agents[\\\\\\/][a-zA-Z0-9._-]+[\\\\\\/][^"\\r\\n]+))"(?:\\s+%\\*)?$/i);if(!_m)return null;let _res=Rvt["default"]["resolve"](_dir,_m[1]),_root=_cliRoot||Rvt["default"]["dirname"](Rvt["default"]["resolve"](_binDir)),_npmRoot=Rvt["default"]["join"](_root,"npm"),_agRoot=Rvt["default"]["join"](_root,"agents");if(!_under(_res,_npmRoot)&&!_under(_res,_agRoot))return null;return _eq(_res,_self)?null:_res}catch{return null}finally{if(b10!==void 0)try{b2e["default"]["closeSync"](b10)}catch{}}}';
+  r = replaceAnchor(
+    src,
+    'LB() adopted and legacy portable .cmd shim resolution',
+    lbOld,
+    lbPatched,
+    (s) => s.includes(lbPatched),
+  );
+  src = r.src;
+  report.cliUninstallLB = r.status;
+
+  // 6ac-2) KB(): emit REM jay-adopted-shim header with %~dp0 portability & prevent self-ref shims
+  const kbOld = [
+    '      const _dst=_kp.join(_binDir,_stem+".cmd");',
+    '      if(_kp.resolve(c10).toLowerCase()===_kp.resolve(_dst).toLowerCase())return _dst;',
+    '      const _rel=_kp.relative(_binDir,c10);',
+    '      const _relRoot=_kp.relative(liteCliRoot(),c10);',
+    '      const _inCliRoot=!!_relRoot&&!_relRoot.startsWith("..")&&!_kp.isAbsolute(_relRoot);',
+    '      const _isBatch=_ext===".cmd"||_ext===".bat";',
+    '      const _target=_inCliRoot?("%~dp0"+_rel):c10;',
+    '      const _body="@echo off\\r\\n"+(_isBatch?"call ":"")+"\\""+_target+"\\" %*\\r\\n";',
+  ].join('\n');
+  const kbPatched = [
+    '      const _dst=_kp.join(_binDir,_stem+".cmd");',
+    '      const _c10Res=_kp.resolve(c10),_dstRes=_kp.resolve(_dst),_binRes=_kp.resolve(_binDir);',
+    '      if(_c10Res.toLowerCase()===_dstRes.toLowerCase()||_kp.dirname(_c10Res).toLowerCase()===_binRes.toLowerCase())return c10;',
+    '      const _rel=_kp.relative(_binDir,c10);',
+    '      const _relRoot=_kp.relative(liteCliRoot(),c10);',
+    '      const _inCliRoot=!!_relRoot&&!_relRoot.startsWith("..")&&!_kp.isAbsolute(_relRoot);',
+    '      const _isBatch=_ext===".cmd"||_ext===".bat";',
+    '      const _target=_inCliRoot?("%~dp0"+_rel):c10;',
+    '      const _hdr="REM "+(typeof Ips==="string"?Ips:"jay-adopted-shim:")+" "+_target+"\\r\\n";',
+    '      const _body="@echo off\\r\\n"+_hdr+(_isBatch?"call ":"")+"\\""+_target+"\\" %*\\r\\n";',
+  ].join('\n');
+  r = replaceAnchor(
+    src,
+    'KB() emit REM jay-adopted-shim header and guard self-referential shims',
+    kbOld,
+    kbPatched,
+    (s) => s.includes(kbPatched),
+  );
+  src = r.src;
+  report.cliUninstallKB = r.status;
+
+  // 6ac-3) esl(): skip qa (cli-tools\bin) so KB() is never asked to self-link
+  const eslOld =
+    'for(let A10 of[...z6,await ire(y4,b10["bin"]??b10["id"],j2e)]){if(!A10)continue;x5["push"](A10);let B2=KB(b10["bin"]??b10["id"],A10);';
+  const eslPatched =
+    'for(let A10 of[...z6,await ire(y4,b10["bin"]??b10["id"],j2e)]){if(!A10)continue;let _aR=LL["default"]["resolve"](A10),_qR=LL["default"]["resolve"](qa);if(process["platform"]==="win32"?_aR["toLowerCase"]()===_qR["toLowerCase"]():_aR===_qR)continue;x5["push"](A10);let B2=KB(b10["bin"]??b10["id"],A10);';
+  r = replaceAnchor(
+    src,
+    'esl() skip self-link from cli-tools/bin',
+    eslOld,
+    eslPatched,
+    (s) => s.includes(eslPatched),
+  );
+  src = r.src;
+  report.cliUninstallEsl = r.status;
+
+  // 6ac-4) YEn(): recognize litePortableCliDir(id) and vibe root case-insensitively on win32
+  const yenOld =
+    'function YEn(a10,b10){let c10=Ube(a10),d10=[c10];try{d10["push"](vo["default"]["realpathSync"]["native"](c10))}catch{}let f10=ul["default"]["resolve"](b10);return d10["some"](g4=>f10["startsWith"](g4+ul["default"]["sep"]))}';
+  const yenPatched =
+    'function YEn(a10,b10){let _w=process["platform"]==="win32",_roots=[Ube(a10)];if(typeof litePortableCliDir=="function")_roots["push"](litePortableCliDir(a10));if(a10==="vibe"&&typeof liteCliRoot=="function")_roots["push"](ul["default"]["join"](liteCliRoot(),"agents","vibe"));let d10=[];for(let _r of _roots){if(!_r)continue;d10["push"](ul["default"]["resolve"](_r));try{d10["push"](ul["default"]["realpathSync"]["native"](_r))}catch{}}let f10=ul["default"]["resolve"](b10),_fn=_w?f10["toLowerCase"]():f10;return d10["some"](g4=>{let _gn=_w?g4["toLowerCase"]():g4;return _fn["startsWith"](_gn+ul["default"]["sep"])})}';
+  r = replaceAnchor(
+    src,
+    'YEn() recognize portable agent and vibe directories',
+    yenOld,
+    yenPatched,
+    (s) => s.includes(yenPatched),
+  );
+  src = r.src;
+  report.cliUninstallYEn = r.status;
+
+  // 6ac-5) y3(): map cli-tools\bin shims to cli-tools\npm (xm), never return qa or cli-tools\agents\*
+  const y3Old =
+    'function y3(a10){let b10=a10["replace"](/\\\\/g,"/");if(jxn["test"](b10))return null;let c10=d10=>{let f10=b10["indexOf"](d10);return f10>0?UL["default"]["normalize"](b10["slice"](0,f10)):null};return c10("/lib/node_modules/")??(process["platform"]==="win32"?c10("/node_modules/"):null)??asl(a10)}';
+  const y3Patched =
+    'function y3(a10){let _w=process["platform"]==="win32",_eq=(x,y)=>{let _x=UL["default"]["resolve"](x),_y=UL["default"]["resolve"](y);return _w?_x["toLowerCase"]()===_y["toLowerCase"]():_x===_y},_under=(x,y)=>{let _rel=UL["default"]["relative"](_w?UL["default"]["resolve"](y)["toLowerCase"]():UL["default"]["resolve"](y),_w?UL["default"]["resolve"](x)["toLowerCase"]():UL["default"]["resolve"](x));return!!_rel&&!_rel["startsWith"]("..")&&!UL["default"]["isAbsolute"](_rel)},b10=a10["replace"](/\\\\/g,"/");if(jxn["test"](b10))return null;let _bl=_w?b10["toLowerCase"]():b10,c10=d10=>{let f10=_bl["indexOf"](d10["toLowerCase"]());return f10>0?UL["default"]["normalize"](b10["slice"](0,f10)):null},_nm=c10("/lib/node_modules/")??(_w?c10("/node_modules/"):null);if(_nm)return _nm;let _cliRoot=typeof liteCliRoot=="function"?liteCliRoot():null,_agRoot=_cliRoot?UL["default"]["join"](_cliRoot,"agents"):null;if(_agRoot&&_under(a10,_agRoot))return null;let _dir=asl(a10);if(!_dir)return null;let _qa=typeof qa=="string"&&qa?qa:_cliRoot?UL["default"]["join"](_cliRoot,"bin"):null,_xm=typeof xm=="string"&&xm?xm:_cliRoot?UL["default"]["join"](_cliRoot,"npm"):null;if(_qa&&_eq(_dir,_qa))return _xm||null;return _dir}';
+  r = replaceAnchor(
+    src,
+    'y3() never return cli-tools/bin or cli-tools/agents as npm prefix',
+    y3Old,
+    y3Patched,
+    (s) => s.includes(y3Patched),
+  );
+  src = r.src;
+  report.cliUninstallY3 = r.status;
+
+  // 6ac-6) Wp(): case-insensitive loop termination on win32
+  const wpOld =
+    'function Wp(a10){for(let b10=0;b10<8;b10++){let c10=LB(a10);if(!c10||UL["default"]["resolve"](c10)===UL["default"]["resolve"](a10))break;a10=c10}';
+  const wpPatched =
+    'function Wp(a10){let _w=process["platform"]==="win32";for(let b10=0;b10<8;b10++){let c10=LB(a10);if(!c10)break;let _r1=UL["default"]["resolve"](c10),_r2=UL["default"]["resolve"](a10);if(_w?_r1["toLowerCase"]()===_r2["toLowerCase"]():_r1===_r2)break;a10=c10}';
+  r = replaceAnchor(
+    src,
+    'Wp() case-insensitive shim cycle guard on win32',
+    wpOld,
+    wpPatched,
+    (s) => s.includes(wpPatched),
+  );
+  src = r.src;
+  report.cliUninstallWp = r.status;
+
+  // 6ac-7) Tsl(): case-insensitive /node_modules/<pkg>/ matching on win32
+  const tslOld =
+    'function Tsl(a10,b10){return a10["replace"](/\\\\/g,"/")["includes"]("/node_modules/"+b10+"/")}';
+  const tslPatched =
+    'function Tsl(a10,b10,c10=process["platform"]){let _p=a10["replace"](/\\\\/g,"/"),_n="/node_modules/"+b10+"/";return c10==="win32"?_p["toLowerCase"]()["includes"](_n["toLowerCase"]()):_p["includes"](_n)}';
+  r = replaceAnchor(
+    src,
+    'Tsl() case-insensitive win32 node_modules package check',
+    tslOld,
+    tslPatched,
+    (s) => s.includes(tslPatched),
+  );
+  src = r.src;
+  report.cliUninstallTsl = r.status;
+
+  // 6ac-8) rwe(): portable agent/vibe directory removal before npm fallback, channel:"npm" + --prefix xm, win32 companions
+  const rweOld =
+    'function rwe(b10,f10,j10={}){let k5=j10["platform"]??process["platform"],q5=Wp(f10),v10=zB(q5),x5=v10["channel"],y4=b10["npmPackage"],z6={"channel":x5,"bin":f10},A10=(G10,H10)=>({...z6,"mode":"run","cmd":G10,"args":H10,"human":G10+" "+H10["join"](" ")}),B2=!!y4&&Tsl(q5,y4);if(j10["pinned"])return{...z6,"mode":"pinned","human":f10};let D2=v10["brewToken"]??"",E5=!!D2&&[b10["id"],b10["bin"]??b10["id"]]["some"](G10=>D2["includes"](G10));if(x5==="brew-cask"&&E5)return A10("brew",["uninstall","--cask",D2]);if(x5==="brew-formula"&&E5)return A10("brew",["uninstall",D2]);if(x5==="mise"&&y4)return A10("mise",["unuse","-g","npm:"+y4]);if(B2&&x5==="pnpm")return A10("pnpm",["remove","-g",y4]);if(B2&&x5==="yarn")return A10("yarn",["global","remove",y4]);if(B2&&x5==="bun")return A10("bun",["remove","-g",y4]);if(B2&&(x5==="npm"||x5==="brew-formula"||x5==="brew-cask")){let G10=rje(q5,y4);if(G10)return{...z6,"mode":"manual","owner":"project","human":"npm uninstall --prefix "+cje(G10)+" "+y4};let H10=y3(q5);return A10("npm",H10?["uninstall","-g","--prefix",H10,y4]:["uninstall","-g",y4])}let F10=x5==="native"&&y4?y3(q5):null;if(F10)return A10("npm",["uninstall","-g","--prefix",F10,y4]);if(YEn(b10["id"],q5)){let I5=Ube(b10["id"]);return{...z6,"mode":"run","files":[I5],"human":k5==="win32"?"rmdir /s /q "+cje(I5):"rm -rf "+cje(I5)}}if(uje["default"]["dirname"](q5)===qa){let J9=Object["keys"](b10["install"]?.["releaseCompanions"]??{})["map"](L5=>uje["default"]["join"](qa,L5))["filter"](L5=>Rsl(L5)),K6=[q5,...J9];return{...z6,"mode":"run","files":K6,"human":Lfs(K6,k5)}}return{...z6,"mode":"manual","owner":"installer","human":Lfs(q5!==f10?[f10,q5]:[f10],k5)}}';
+  const rwePatched =
+    'function rwe(b10,f10,j10={}){let k5=j10["platform"]??process["platform"],_w=k5==="win32",_eq=(x,y)=>{let _x=uje["default"]["resolve"](x),_y=uje["default"]["resolve"](y);return _w?_x["toLowerCase"]()===_y["toLowerCase"]():_x===_y},_under=(x,y)=>{let _rel=uje["default"]["relative"](_w?uje["default"]["resolve"](y)["toLowerCase"]():uje["default"]["resolve"](y),_w?uje["default"]["resolve"](x)["toLowerCase"]():uje["default"]["resolve"](x));return!!_rel&&!_rel["startsWith"]("..")&&!uje["default"]["isAbsolute"](_rel)},q5=Wp(f10),v10=zB(q5),x5=v10["channel"],y4=b10["npmPackage"],z6={"channel":x5,"bin":f10},A10=(G10,H10,_ch)=>({...z6,..._ch?{"channel":_ch}:{},"mode":"run","cmd":G10,"args":H10,"human":G10+" "+H10["join"](" ")}),B2=!!y4&&Tsl(q5,y4,k5);if(j10["pinned"])return{...z6,"mode":"pinned","human":f10};let D2=v10["brewToken"]??"",E5=!!D2&&[b10["id"],b10["bin"]??b10["id"]]["some"](G10=>D2["includes"](G10));if(x5==="brew-cask"&&E5)return A10("brew",["uninstall","--cask",D2]);if(x5==="brew-formula"&&E5)return A10("brew",["uninstall",D2]);if(x5==="mise"&&y4)return A10("mise",["unuse","-g","npm:"+y4]);if(B2&&x5==="pnpm")return A10("pnpm",["remove","-g",y4]);if(B2&&x5==="yarn")return A10("yarn",["global","remove",y4]);if(B2&&x5==="bun")return A10("bun",["remove","-g",y4]);if(B2&&(x5==="npm"||x5==="brew-formula"||x5==="brew-cask")){let G10=rje(q5,y4);if(G10)return{...z6,"mode":"manual","owner":"project","human":"npm uninstall --prefix "+cje(G10)+" "+y4};let H10=y3(q5);return A10("npm",H10?["uninstall","-g","--prefix",H10,y4]:["uninstall","-g",y4],"npm")}if(YEn(b10["id"],q5)){let _cands=[Ube(b10["id"])];if(typeof litePortableCliDir=="function")_cands["unshift"](litePortableCliDir(b10["id"]));if(b10["id"]==="vibe"&&typeof liteCliRoot=="function")_cands["unshift"](uje["default"]["join"](liteCliRoot(),"agents","vibe"));let I5=null;for(let _c of _cands){if(!_c)continue;let _cr=uje["default"]["resolve"](_c);if(_under(q5,_cr)){I5=_cr;break}try{let _cn=b3["default"]["realpathSync"]["native"](_cr);if(_under(q5,_cn)){I5=_cr;break}}catch{}}I5=I5||Ube(b10["id"]);return{...z6,"mode":"run","files":[I5],"human":_w?"rmdir /s /q "+cje(I5):"rm -rf "+cje(I5)}}let _inQa=_eq(uje["default"]["dirname"](q5),qa),_inXm=typeof xm=="string"&&xm?_under(q5,xm):false,F10=x5==="native"&&y4?y3(q5):null;if(F10){let _xmOk=typeof xm=="string"&&xm&&_eq(F10,xm);if(_xmOk&&_inQa&&!_inXm){let _nmBase=typeof oxn=="function"?oxn(xm):uje["default"]["join"](xm,_w?"node_modules":"lib/node_modules"),_pkgDir=uje["default"]["join"](_nmBase,...y4["split"]("/"));if(!b3["default"]["existsSync"](_pkgDir))F10=null}if(F10)return A10("npm",["uninstall","-g","--prefix",F10,y4],"npm")}if(_inQa){let _cKeys=Object["keys"](b10["install"]?.["releaseCompanions"]??{}),J9=[];if(_cKeys["length"]){let _ents=[];try{_ents=b3["default"]["readdirSync"](qa)}catch{}for(let _ck of _cKeys){let _want=new Set(_w?[_ck,_ck+".exe",_ck+".cmd",_ck+".bat"]["map"](s=>s["toLowerCase"]()):[_ck]);for(let _e of _ents){if(_want["has"](_w?_e["toLowerCase"]():_e)){let _full=uje["default"]["join"](qa,_e);Rsl(_full)&&!J9["includes"](_full)&&J9["push"](_full)}}}}let K6=[q5,...J9];return{...z6,"mode":"run","files":K6,"human":Lfs(K6,k5)}}return{...z6,"mode":"manual","owner":"installer","human":Lfs(q5!==f10?[f10,q5]:[f10],k5)}}';
+  r = replaceAnchor(
+    src,
+    'rwe() portable agent/vibe ownership, npm --prefix xm, win32 companions',
+    rweOld,
+    rwePatched,
+    (s) => s.includes(rwePatched),
+  );
+  src = r.src;
+  report.cliUninstallRwe = r.status;
+
+  // 6ac-9) Ffs(): case-insensitive shim cleanup on win32
+  const ffsOld =
+    'function Ffs(a10){let b10;try{b10=b3["default"]["readdirSync"](qa)}catch{return}for(let c10 of b10){if(c10!==a10&&!c10["toLowerCase"]()["startsWith"](a10["toLowerCase"]()+"."))continue;let d10=uje["default"]["join"](qa,c10);try{let f10=b3["default"]["lstatSync"](d10),g4=f10["isSymbolicLink"]()?null:LB(d10);if(!f10["isSymbolicLink"]()&&!g4||(f10["isSymbolicLink"]()?b3["default"]["existsSync"](d10):b3["default"]["existsSync"](g4)))continue;b3["default"]["unlinkSync"](d10)}catch{}}}';
+  const ffsPatched =
+    'function Ffs(a10){let b10,_w=process["platform"]==="win32",_al=a10["toLowerCase"]();try{b10=b3["default"]["readdirSync"](qa)}catch{return}for(let c10 of b10){let _cl=c10["toLowerCase"]();if((_w?_cl!==_al:c10!==a10)&&!_cl["startsWith"](_al+"."))continue;let d10=uje["default"]["join"](qa,c10);try{let f10=b3["default"]["lstatSync"](d10),g4=f10["isSymbolicLink"]()?null:LB(d10);if(!f10["isSymbolicLink"]()&&!g4||(f10["isSymbolicLink"]()?b3["default"]["existsSync"](d10):b3["default"]["existsSync"](g4)))continue;b3["default"]["unlinkSync"](d10)}catch{}}}';
+  r = replaceAnchor(
+    src,
+    'Ffs() case-insensitive shim cleanup on win32',
+    ffsOld,
+    ffsPatched,
+    (s) => s.includes(ffsPatched),
+  );
+  src = r.src;
+  report.cliUninstallFfs = r.status;
+
+  // 6ac-10) r_n(): bundled Node fallback, npm_config_prefix/cache, retry + rename-aside, full leftover cleanup
+  const rnOld =
+    'async function r_n(b10,g4,j10={}){let k5=b10["bin"]??b10["id"],m10=j10["pinnedBy"]??"`"+b10["binEnv"]+"`";if(!Er(b10))return b10["bin"]&&Ffs(b10["bin"]),{"ok":true,"output":k5+" is not installed."};let q5=HB(b10["id"]);if(!q5)return{"ok":false,"output":Uj(b10["id"])};let v10=[];try{for(let y4=0;y4<Msl;y4++){let z6=Ufs(b10);if(!z6)break;if(z6["mode"]!=="run")return{"ok":false,"output":(v10["length"]?"Removed "+v10["join"](", ")+"; another copy is still installed. ":"")+Osl(b10,z6,m10)};let A10=Wp(z6["bin"]);g4?.("$ "+z6["human"]["split"]("\\n")["join"](" && "));try{if(z6["files"]){for(let D2 of z6["files"])b3["default"]["rmSync"](D2,{"force":true,"recursive":true}),g4?.("removed "+D2)}else await Sf(z6["cmd"],z6["args"],g4,Psl)}catch(E5){let F10=E5,G10=F10["code"]==="ENOENT"&&z6["cmd"]?"`"+z6["cmd"]+"` is not on this machine":F10["message"]["split"]("\\n")[0]??"failed";return{"ok":false,"output":"`"+z6["human"]+"` failed: "+G10+"\\n\\n"+F10["message"]}}finally{b10["bin"]&&Ffs(b10["bin"]),GB()}let B2=Er(b10);if(B2&&Wp(B2)===A10)return{"ok":false,"output":"`"+z6["human"]+"` ran, but "+k5+" is still at "+z6["bin"]+"."};v10["push"](A10)}}finally{q5()}let x5=Er(b10);return x5?{"ok":false,"output":"Removed "+v10["join"](", ")+", but "+k5+" still resolves to "+x5+"."}:{"ok":true,"output":"removed "+k5+" ("+v10["join"](", ")+")"}}';
+  const rnPatched =
+    'async function r_n(b10,g4,j10={}){let _w=process["platform"]==="win32",_eq=(a,b)=>{let _a=uje["default"]["resolve"](a),_b=uje["default"]["resolve"](b);return _w?_a["toLowerCase"]()===_b["toLowerCase"]():_a===_b},_rmSafe=p=>{if(!p)return;try{b3["default"]["rmSync"](p,{"force":true,"recursive":true,"maxRetries":5,"retryDelay":200});return}catch(_e){let _c=_e?.["code"];if(_c!=="EBUSY"&&_c!=="EPERM"&&_c!=="ENOTEMPTY"&&_c!=="EACCES")throw _e;let _aside=p+".removing-"+process["pid"]+"-"+Date["now"]();try{b3["default"]["renameSync"](p,_aside)}catch(_re){throw new Error("locked leftover at "+p+" ("+(_c||_re?.["code"]||"locked")+"); close running processes and remove it manually")}try{b3["default"]["rmSync"](_aside,{"force":true,"recursive":true,"maxRetries":3,"retryDelay":150})}catch{g4?.("locked leftover moved aside to "+_aside+"; restart or remove it manually if it remains")}}},_cleanNpmLeftovers=()=>{if(!b10["npmPackage"]||typeof xm!="string"||!xm)return;let _nm=typeof oxn=="function"?oxn(xm):uje["default"]["join"](xm,_w?"node_modules":"lib/node_modules"),_pkg=uje["default"]["join"](_nm,...b10["npmPackage"]["split"]("/"));if(!b3["default"]["existsSync"](_pkg)){let _wdir=typeof WB=="function"?WB(xm):(_w?xm:uje["default"]["join"](xm,"bin")),_bn=b10["bin"];if(_bn){let _want=new Set(_w?[_bn,_bn+".cmd",_bn+".ps1"]["map"](s=>s["toLowerCase"]()):[_bn]);try{for(let _ent of b3["default"]["readdirSync"](_wdir)){if(_want["has"](_w?_ent["toLowerCase"]():_ent)){let _wf=uje["default"]["join"](_wdir,_ent);try{b3["default"]["unlinkSync"](_wf);g4?.("removed leftover npm wrapper "+_wf)}catch{}}}}catch{}}}try{for(let _ent of b3["default"]["readdirSync"](_nm,{"withFileTypes":true})){if(_ent["isDirectory"]()&&_ent["name"]["startsWith"]("@")){let _sd=uje["default"]["join"](_nm,_ent["name"]);try{if(b3["default"]["readdirSync"](_sd)["length"]===0)b3["default"]["rmdirSync"](_sd),g4?.("pruned empty scope dir "+_sd)}catch{}}}}catch{}},_cleanPrevSiblings=p=>{let _ag=typeof litePortableCliDir=="function"?litePortableCliDir(b10["id"]):null;if(!_ag||!_eq(p,_ag))return;let _par=uje["default"]["dirname"](_ag),_pfx=(uje["default"]["basename"](_ag)+".prev-")["toLowerCase"]();try{for(let _ent of b3["default"]["readdirSync"](_par)){if(_ent["toLowerCase"]()["startsWith"](_pfx)){let _full=uje["default"]["join"](_par,_ent);_rmSafe(_full),g4?.("removed "+_full)}}}catch{}},_cleanOrphanKept=()=>{if(typeof KE!="string"||!KE||(typeof cR=="function"&&cR(b10)))return;let _kd=uje["default"]["join"](KE,b10["id"]);if(b3["default"]["existsSync"](_kd))try{_rmSafe(_kd),g4?.("removed orphaned kept-agent "+_kd)}catch(_ke){g4?.("could not remove orphaned kept-agent "+_kd+": "+(_ke?.["message"]||_ke))}},k5=b10["bin"]??b10["id"],m10=j10["pinnedBy"]??"`"+b10["binEnv"]+"`";if(!Er(b10))return _cleanNpmLeftovers(),b10["bin"]&&Ffs(b10["bin"]),_cleanOrphanKept(),GB(),{"ok":true,"output":k5+" is not installed."};let q5=HB(b10["id"]);if(!q5)return{"ok":false,"output":Uj(b10["id"])};let v10=[];try{for(let y4=0;y4<Msl;y4++){let z6=Ufs(b10);if(!z6)break;if(z6["mode"]!=="run")return{"ok":false,"output":(v10["length"]?"Removed "+v10["join"](", ")+"; another copy is still installed. ":"")+Osl(b10,z6,m10)};let A10=Wp(z6["bin"]);g4?.("$ "+z6["human"]["split"]("\\n")["join"](" && "));try{if(z6["files"]){for(let D2 of z6["files"])_rmSafe(D2),_cleanPrevSiblings(D2),g4?.("removed "+D2)}else{let _ev={},_pi=z6["cmd"]==="npm"?z6["args"]["indexOf"]("--prefix"):-1,_pfx=_pi>=0?z6["args"][_pi+1]:null;if(_pfx){_ev["npm_config_prefix"]=_pfx,_ev["NPM_CONFIG_PREFIX"]=_pfx;if(typeof xm=="string"&&xm&&_eq(_pfx,xm)&&typeof liteCliRoot=="function"){let _nc=uje["default"]["join"](liteCliRoot(),"npm-cache");try{b3["default"]["mkdirSync"](_nc,{"recursive":true})}catch{}_ev["npm_config_cache"]=_nc,_ev["NPM_CONFIG_CACHE"]=_nc}}if(z6["cmd"]==="npm"&&typeof Ad=="function"&&!Ad("npm")&&typeof g3=="function"&&g3()&&typeof K2e=="function"){let _node=await K2e(g4);await Sf(_node["node"],[_node["npmCli"],...z6["args"]],g4,Psl,_ev)}else await Sf(z6["cmd"],z6["args"],g4,Psl,_ev)}}catch(E5){let F10=E5,G10=F10["code"]==="ENOENT"&&z6["cmd"]?"`"+z6["cmd"]+"` is not on this machine":F10["message"]["split"]("\\n")[0]??"failed";return{"ok":false,"output":"`"+z6["human"]+"` failed: "+G10+"\\n\\n"+F10["message"]}}finally{_cleanNpmLeftovers(),b10["bin"]&&Ffs(b10["bin"]),GB()}let B2=Er(b10);if(B2&&_eq(Wp(B2),A10))return{"ok":false,"output":"`"+z6["human"]+"` ran, but "+k5+" is still at "+z6["bin"]+"."};v10["push"](A10)}}finally{q5()}let x5=Er(b10);if(!x5)_cleanNpmLeftovers(),b10["bin"]&&Ffs(b10["bin"]),_cleanOrphanKept(),GB();return x5?{"ok":false,"output":"Removed "+v10["join"](", ")+", but "+k5+" still resolves to "+x5+"."}:{"ok":true,"output":"removed "+k5+" ("+v10["join"](", ")+")"}}';
+  r = replaceAnchor(
+    src,
+    'r_n() resilient Windows uninstall, bundled Node fallback, complete leftover cleanup',
+    rnOld,
+    rnPatched,
+    (s) => s.includes(rnPatched),
+  );
+  src = r.src;
+  report.cliUninstallRn = r.status;
+
+  // 6ac-11) liveAgentIds() and warmAgentSessionCount(): include vibeDriver
+  const liveAgentIdsOld =
+    '(this["antigravityDriver"]?.["parkedProcessCount"]()??0)>0&&a10["add"]("antigravity");for(let c10 of this["terminals"]["liveAgentKeys"]())';
+  const liveAgentIdsPatched =
+    '(this["antigravityDriver"]?.["parkedProcessCount"]()??0)>0&&a10["add"]("antigravity"),(this["vibeDriver"]?.["parkedProcessCount"]()??0)>0&&a10["add"]("vibe");for(let c10 of this["terminals"]["liveAgentKeys"]())';
+  r = replaceAnchor(
+    src,
+    'host.liveAgentIds() include vibeDriver',
+    liveAgentIdsOld,
+    liveAgentIdsPatched,
+    (s) => s.includes(liveAgentIdsPatched),
+  );
+  src = r.src;
+  report.cliUninstallLiveAgentIdsVibe = r.status;
+
+  const warmCountOld =
+    '["warmAgentSessionCount"](){return(this["claudeDriver"]?.["warmPoolSize"]()??0)+(this["codexDriver"]?.["warmSessionCount"]()??0)+(this["kimiDriver"]?.["parkedProcessCount"]()??0)+(this["antigravityDriver"]?.["parkedProcessCount"]()??0)}';
+  const warmCountPatched =
+    '["warmAgentSessionCount"](){return(this["claudeDriver"]?.["warmPoolSize"]()??0)+(this["codexDriver"]?.["warmSessionCount"]()??0)+(this["kimiDriver"]?.["parkedProcessCount"]()??0)+(this["antigravityDriver"]?.["parkedProcessCount"]()??0)+(this["vibeDriver"]?.["parkedProcessCount"]()??0)}';
+  r = replaceAnchor(
+    src,
+    'host.warmAgentSessionCount() include vibeDriver',
+    warmCountOld,
+    warmCountPatched,
+    (s) => s.includes(warmCountPatched),
+  );
+  src = r.src;
+  report.cliUninstallWarmCountVibe = r.status;
+
+  // 6ac-12) host.uninstallCli() & TVi(): safe teardown mirroring Q5c() + real KE path
+  const hostUninstallOld =
+    '["uninstallCli"](a10,b10){return TVi(a10,b10,{"liveTurns":()=>this["liveTurns"](),"republish":()=>this["republishAgentInventory"](),"keptDropped":c10=>this["turnTelemetry"]["observeKeptDrop"](c10,"uninstall")})}';
+  const hostUninstallPatched =
+    '["uninstallCli"](a10,b10){return TVi(a10,b10,{"liveTurns":()=>this["liveTurns"](),"terminalKeys":()=>this["terminals"]["liveAgentKeys"](),"releaseIdleWarm":c10=>this["releaseIdleWarm"](c10),"busyAgentIds":()=>this["busyAgentIds"](),"republish":()=>this["republishAgentInventory"](),"keptDropped":c10=>this["turnTelemetry"]["observeKeptDrop"](c10,"uninstall")})}';
+  r = replaceAnchor(
+    src,
+    'host.uninstallCli() forward terminalKeys/releaseIdleWarm/busyAgentIds',
+    hostUninstallOld,
+    hostUninstallPatched,
+    (s) => s.includes(hostUninstallPatched),
+  );
+  src = r.src;
+  report.cliUninstallHostDeps = r.status;
+
+  const tviOld =
+    'async function TVi(a10,b10,c10){let d10=TPe("uninstall",a10,b10),f10=ln(a10);if(!f10){d10("error","unknown agent: "+a10);return}if(zV(a10,Er(f10))){d10("error",f10["label"]+" ships with Jay and cannot be uninstalled.");return}if(c10["liveTurns"]()["some"](h10=>ot(h10["sessionKey"])["agent"]===a10)){d10("error",f10["label"]+" is running a turn right now. Stop it (or let it finish), then uninstall.");return}if(d10("updating"),cR(f10)&&(mje(f10),await f_n(f10),c10["keptDropped"]?.(a10),d10("progress","removed the copy Jay kept under ~/.jay/kept-agents/"+a10),!Er(f10))){try{await c10["republish"]()}finally{d10("done")}return}let g4=await r_n(f10,h10=>d10("progress",h10),{"pinnedBy":sTt(f10)});jB(a10);try{await c10["republish"]()}finally{d10(g4["ok"]?"done":"error",g4["ok"]?void 0:g4["output"])}}';
+  const tviPatched =
+    'async function TVi(a10,b10,c10){let d10=TPe("uninstall",a10,b10),f10=ln(a10);if(!f10){d10("error","unknown agent: "+a10);return}if(zV(a10,Er(f10))){d10("error",f10["label"]+" ships with Jay and cannot be uninstalled.");return}if(GE(a10)||(a10==="vibe"&&typeof liteVibeInstallBusy=="boolean"&&liteVibeInstallBusy)){d10("error",Uj(a10),void 0,"busy");return}let _cnt=k5=>k5["filter"](m10=>ot(m10)["agent"]===a10)["length"],_turns=_cnt(c10["liveTurns"]()["map"](k5=>k5["sessionKey"])),_terms=c10["terminalKeys"]?_cnt(c10["terminalKeys"]()):0;if(!_turns&&!_terms){await c10["releaseIdleWarm"]?.(a10)?.["catch"]?.(()=>{})}let _busy=!_turns&&!_terms&&c10["busyAgentIds"]?(await c10["busyAgentIds"]())["has"](a10):false;if(_turns||_terms||_busy){let _why=[];_turns&&_why["push"](_turns+" turn"+(_turns===1?" is":"s are")+" running");_terms&&_why["push"](_terms+" terminal pane"+(_terms===1?" has":"s have")+" it open");_why["length"]||_why["push"]("background work, or a turn in another Jay window, is still running");d10("error",f10["label"]+" is in use: "+_why["join"](" and ")+". Stop it (or let it finish), then uninstall.",void 0,"in-use");return}if(d10("updating"),cR(f10)&&(mje(f10),await f_n(f10),c10["keptDropped"]?.(a10),d10("progress","removed the copy Jay kept under "+(typeof KE=="string"&&KE?require("node:path")["join"](KE,a10):"~/.jay/kept-agents/"+a10)),!Er(f10))){try{await c10["republish"]()}finally{d10("done")}return}let g4=await r_n(f10,h10=>d10("progress",h10),{"pinnedBy":sTt(f10)});jB(a10);try{await c10["republish"]()}finally{d10(g4["ok"]?"done":"error",g4["ok"]?void 0:g4["output"])}}';
+  r = replaceAnchor(
+    src,
+    'TVi() safe teardown mirroring Q5c() and real kept-agents path',
+    tviOld,
+    tviPatched,
+    (s) => s.includes(tviPatched),
+  );
+  src = r.src;
+  report.cliUninstallTVi = r.status;
+
+  // 6ac-13) case "uninstallCli": forward (phase, message, needs, reason)
+  const wsUninstallOld =
+    'case"uninstallCli":this["host"]["uninstallCli"](c10["id"],(A10,B2)=>b10["client"]["send"]({"type":"cliStatus","id":c10["id"],"phase":A10,"message":B2}));break;';
+  const wsUninstallPatched =
+    'case"uninstallCli":this["host"]["uninstallCli"](c10["id"],(A10,B2,D2,E5)=>b10["client"]["send"]({"type":"cliStatus","id":c10["id"],"phase":A10,"message":B2,"needs":D2,"reason":E5}));break;';
+  r = replaceAnchor(
+    src,
+    'WS case uninstallCli forward needs and reason',
+    wsUninstallOld,
+    wsUninstallPatched,
+    (s) => s.includes(wsUninstallPatched),
+  );
+  src = r.src;
+  report.cliUninstallWsForward = r.status;
+
+  // 6ad) Make upstream bundled skills opt-in (default off) so Kitsune does not auto-seed
+  //      eval / jay-* skills into ~/.jay/skills on startup. When _1n() returns false,
+  //      eii(dir, { install: false }) calls Jsi() to remove unmodified .jay-skill.json-stamped
+  //      bundled skill directories while leaving user-modified or custom skills untouched.
+  const bundledSkillsOld = 'function _1n(){return me()["bundledSkills"]!==false}';
+  const bundledSkillsPatched = 'function _1n(){return me()["bundledSkills"]===true}';
+  r = replaceAnchor(
+    src,
+    'bundled skills opt-in guard _1n',
+    bundledSkillsOld,
+    bundledSkillsPatched,
+    (s) => s.includes(bundledSkillsPatched),
+  );
+  src = r.src;
+  report.bundledSkillsOptIn = r.status;
+
+  // 6ae) Global /kswarm host slash command hooks (coexists with AGY native /swarm,
+  //      zero startup overhead, zero async overhead for normal prompts, leaves X3n/Z3n/xli/YDt
+  //      untouched, and guarantees Turn-1 sessionKey creation + activation before MCP/driver launch).
+  const kswarmEliOld =
+    'function Eli(a10){return X3n["filter"](b10=>!b10["agents"]||b10["agents"]["includes"](a10))["map"](b10=>({"name":b10["name"],"description":b10["description"],"source":"host"}))}';
+  const kswarmEliPatched =
+    'function Eli(a10){let _b=X3n["filter"](b10=>!b10["agents"]||b10["agents"]["includes"](a10))["map"](b10=>({"name":b10["name"],"description":b10["description"],"source":"host"})),_e;try{_e=globalThis["__kitsuneAgentDispatch"]?.["getHostCommands"]?.(a10)}catch{}if(!Array["isArray"](_e)||!_e["length"])return _b;let _s=new Set(_b["map"](c10=>c10?.["name"]));for(let c10 of _e)c10&&c10["name"]&&!_s["has"](c10["name"])&&(_s["add"](c10["name"]),_b["push"](c10));return _b}';
+  r = replaceAnchor(
+    src,
+    'kswarm host slash command registration Eli',
+    kswarmEliOld,
+    kswarmEliPatched,
+    (s) => s.includes(kswarmEliPatched),
+  );
+  src = r.src;
+  report.kswarmHostCommandsEli = r.status;
+
+  const kswarmSubmitOld =
+    'let H10=Z3n(b10);if(H10)return await xli(H10,D2,{"fork":ci=>this["forkSession"]({...ci,"by":b10["author"]??null}),"ask":ci=>this["loom"]["io"]["sideQuestion"](ci),"askByFork":ci=>pDi(this,{...ci,"by":b10["author"]??null,...b10["author"]?{"author":b10["author"]}:{},"log":this["opts"]["log"]})});';
+  const kswarmSubmitPatched =
+    kswarmSubmitOld +
+    'let _ksAct=false;if(!b10["noQueue"]&&!b10["controlPrompt"]&&typeof b10["prompt"]=="string"&&/^\\/kswarm(?:\\s|$)/i["test"](b10["prompt"])){let _ka=b10["agent"]?String(b10["agent"]):D2?String(D2)["split"](":")[0]:String(this["defaultAgentId"]||""),_kr=await globalThis["__kitsuneAgentDispatch"]?.["expandSwarmPrompt"]?.(_ka,D2,b10["prompt"]);if(_kr?.["error"])throw new ks(_kr["error"]);_kr?.["handled"]&&_kr?.["prompt"]&&(b10={...b10,"prompt":_kr["prompt"]}),_kr?.["activate"]&&(_ksAct=true)}';
+  r = replaceAnchor(
+    src,
+    'kswarm submitPrompt expansion hook',
+    kswarmSubmitOld,
+    kswarmSubmitPatched,
+    (s) => s.includes(kswarmSubmitPatched),
+  );
+  src = r.src;
+  report.kswarmSubmitPromptHook = r.status;
+
+  const kswarmNewSessionIdOld =
+    'let aG=!az&&!aE&&!al?this["prewarms"]["claim"](b10["prewarmId"],X,ak):null,aM=!az&&!aE?k5?.["presetSessionId"]??aG??(XIe(b10["prompt"])["length"]||b10["route"]!==void 0||b10["ephemeralRoute"]||b10["userToken"]||b10["gitToken"]||zD(b10)?(0,ipr["randomUUID"])():null):null,aN=az??(aM?an(X,aM):null);';
+  const kswarmNewSessionIdPatched =
+    'let aG=!az&&!aE&&!al?this["prewarms"]["claim"](b10["prewarmId"],X,ak):null,aM=!az&&!aE?k5?.["presetSessionId"]??aG??(_ksAct||XIe(b10["prompt"])["length"]||b10["route"]!==void 0||b10["ephemeralRoute"]||b10["userToken"]||b10["gitToken"]||zD(b10)?(0,ipr["randomUUID"])():null):null,aN=az??(aM?an(X,aM):null);';
+  r = replaceAnchor(
+    src,
+    'kswarm Turn-1 newSessionId allocation',
+    kswarmNewSessionIdOld,
+    kswarmNewSessionIdPatched,
+    (s) => s.includes(kswarmNewSessionIdPatched),
+  );
+  src = r.src;
+  report.kswarmNewSessionId = r.status;
+
+  const kswarmActivateOld =
+    'by=aM??bk?.["sessionId"]??(aE&&!b0&&(b10["userToken"]||b10["gitToken"]||zD(b10)||this["carriesThread"](aE)||bu)?(0,ipr["randomUUID"])():null),bz=az??b0?.["sessionKey"]??(by?an(X,by):null);';
+  const kswarmActivatePatched =
+    'by=aM??bk?.["sessionId"]??(aE&&!b0&&(_ksAct||b10["userToken"]||b10["gitToken"]||zD(b10)||this["carriesThread"](aE)||bu)?(0,ipr["randomUUID"])():null),bz=az??b0?.["sessionKey"]??(by?an(X,by):null);if(_ksAct&&bz&&bz!==D2)globalThis["__kitsuneAgentDispatch"]?.["activateSwarmSession"]?.(bz);';
+  r = replaceAnchor(
+    src,
+    'kswarm Turn-1 activateSwarmSession hook',
+    kswarmActivateOld,
+    kswarmActivatePatched,
+    (s) => s.includes(kswarmActivatePatched),
+  );
+  src = r.src;
+  report.kswarmActivateSession = r.status;
+
+  // 6af) Unlock readAgySwarmBoard for /kswarm on ALL CLIs (falls through unchanged to native AGY),
+  //      project live/settled /kswarm subAgents onto parent turns (so built-in gSe Swarm card renders
+  //      on Claude/Codex/DeepSeek/Vibe/AGY/etc.), and expose pushKswarmSnapshot for live updates.
+  const kswarmReadBoardOld =
+    'async["readAgySwarmBoard"](b10,c10,d10){let{agent:f10}=ot(b10);if(f10!=="antigravity")return null;';
+  const kswarmReadBoardPatched =
+    'async["readAgySwarmBoard"](b10,c10,d10){let _kb;try{_kb=globalThis["__kitsuneAgentDispatch"]?.["readKswarmBoard"]?.(b10,c10,Math["max"](0,Number(d10)||0))}catch{}if(_kb)return _kb;let{agent:f10}=ot(b10);if(f10!=="antigravity")return null;';
+  r = replaceAnchor(
+    src,
+    'kswarm readAgySwarmBoard non-AGY unlock hook',
+    kswarmReadBoardOld,
+    kswarmReadBoardPatched,
+    (s) => s.includes(kswarmReadBoardPatched),
+  );
+  src = r.src;
+  report.kswarmReadBoard = r.status;
+
+  const kswarmProjectSnapOld =
+    '["projectShownSnapshot"](a10,b10){return b10=this["codexQuestions"]["project"](a10,b10),!Jk["isStandIn"](b10)&&!UHt(b10)?b10:Jk["overlay"](b10,{"prompt":c10=>LHt(c10["prompt"]),"text":c10=>FHt(c10["text"])})}';
+  const kswarmProjectSnapV1 =
+    '["projectShownSnapshot"](a10,b10){b10=this["codexQuestions"]["project"](a10,b10);let _ks;try{_ks=globalThis["__kitsuneAgentDispatch"]?.["getKswarmSubAgents"]?.(a10,b10)}catch{}if(Array["isArray"](_ks)&&_ks["length"]>0){let _ex=Array["isArray"](b10?.["subAgents"])?b10["subAgents"]:[],_by=new Map(_ex["map"](x=>[x?.["id"],x]));for(let x of _ks)x&&x["id"]&&_by["set"](x["id"],x);b10={...b10,"subAgents":[..._by["values"]()]}}return!Jk["isStandIn"](b10)&&!UHt(b10)?b10:Jk["overlay"](b10,{"prompt":c10=>LHt(c10["prompt"]),"text":c10=>FHt(c10["text"])})}["pushKswarmSnapshot"](a10){let b10=this["snapByKey"]["get"](a10);if(!b10)return;let c10=this["projectShownSnapshot"](a10,b10["snap"]);this["sessionEmitter"]["emit"](a10,++b10["seq"],{"set":{"subAgents":c10["subAgents"]??[]}})}';
+  const kswarmProjectSnapPatched =
+    '["projectShownSnapshot"](a10,b10){b10=this["codexQuestions"]["project"](a10,b10);let _ks;try{_ks=globalThis["__kitsuneAgentDispatch"]?.["getKswarmSubAgents"]?.(a10,b10)}catch{}if(Array["isArray"](_ks)&&_ks["length"]>0){let _ex=Array["isArray"](b10?.["subAgents"])?b10["subAgents"]:[],_by=new Map(_ex["map"](x=>[x?.["id"],x]));/*kitsune-kswarm-project-snap-v2*/for(let x of _ks){if(!x||!x["id"])continue;let _p=_by["get"](x["id"]);_by["set"](x["id"],{...x,...x["textAt"]===void 0&&_p?.["textAt"]!==void 0?{"textAt":_p["textAt"]}:{},...x["backAt"]===void 0&&_p?.["backAt"]!==void 0?{"backAt":_p["backAt"]}:{}})}b10={...b10,"subAgents":[..._by["values"]()]}}return!Jk["isStandIn"](b10)&&!UHt(b10)?b10:Jk["overlay"](b10,{"prompt":c10=>LHt(c10["prompt"]),"text":c10=>FHt(c10["text"])})}["pushKswarmSnapshot"](a10){let b10=this["snapByKey"]["get"](a10);if(!b10)return;let c10=this["projectShownSnapshot"](a10,b10["snap"]);this["sessionEmitter"]["emit"](a10,++b10["seq"],{"set":{"subAgents":c10["subAgents"]??[]}})}';
+  r = replaceAnyAnchor(
+    src,
+    'kswarm Host.projectShownSnapshot & pushKswarmSnapshot hook (v2 textAt/backAt preserve)',
+    [kswarmProjectSnapV1, kswarmProjectSnapOld],
+    kswarmProjectSnapPatched,
+    (s) => s.includes(kswarmProjectSnapPatched),
+  );
+  src = r.src;
+  report.kswarmProjectSnapshot = r.status;
+
+  const kswarmDecorateHistOld =
+    'this["store"]instanceof $v&&this["store"]["touchTurns"](k5,m10),{...D2,"turns":[...D2["turns"]]}}';
+  const kswarmDecorateHistPatched =
+    'this["store"]instanceof $v&&this["store"]["touchTurns"](k5,m10),{...D2,"turns":(()=>{let _kt=[...D2["turns"]];try{let _kr=globalThis["__kitsuneAgentDispatch"]?.["decorateHistoryTurns"]?.(b10,_kt);if(Array["isArray"](_kr))return _kr}catch{}return _kt})()}}';
+  r = replaceAnchor(
+    src,
+    'kswarm Host.composeHistory decorateHistoryTurns hook',
+    kswarmDecorateHistOld,
+    kswarmDecorateHistPatched,
+    (s) => s.includes(kswarmDecorateHistPatched),
+  );
+  src = r.src;
+  report.kswarmDecorateHistory = r.status;
+
+  // 6ag) KSwarm universal in-flight turn-hold, mid-swarm auto-steer, and native history folding:
+  //      - Hub.dispatchTurn: wrap $Zr(n10) via wrapKswarmDriver(sessionKey, taskId, driver)
+  //      - Host.enqueuePrompt: unlock CMi & capabilities.steer for active KSwarm sessions/holds across all 12 CLIs
+  //      - QTi: fold <kswarm-wakeup> continuation rounds into Turn 1 while keeping interleaved steers intact
+  //      - Host.composeFrom: strip leading <agent-dispatch> policy prefix from native transcript turns so Turn 1
+  //        aligns cleanly in QTi/JTi/Usr across non-Claude CLIs (Codex/DeepSeek/OpenCode/Qwen/Pi/etc.)
+  const kswarmDriverWrapOld =
+    'this["settleTurn"](b10,W,j10["run"]($Zr(n10),W,k5["prompt"],M2,K6,U,V),S5)';
+  const kswarmDriverWrapPatched =
+    'this["settleTurn"](b10,W,j10["run"](/*kitsune-kswarm-driver-wrap-v1*/((_kd)=>globalThis["__kitsuneAgentDispatch"]?.["wrapKswarmDriver"]?.(z6,b10["taskId"],_kd)??_kd)($Zr(n10)),W,k5["prompt"],M2,K6,U,V),S5)';
+  r = replaceAnchor(
+    src,
+    'kswarm Hub.dispatchTurn driver turn-hold wrapper',
+    kswarmDriverWrapOld,
+    kswarmDriverWrapPatched,
+    (s) => s.includes('/*kitsune-kswarm-driver-wrap-v1*/'),
+  );
+  src = r.src;
+  report.kswarmDriverWrap = r.status;
+
+  const kswarmEnqueueSteerOld =
+    'let E5=N6t(j10),F10=E5&&CMi(n10,j10["prompt"])?this["loom"]["io"]["getSnapshot"](k5)?.["snapshot"]:void 0,G10=F10?.["taskId"]&&j10["author"]?.["userId"]===this["collab"]["authorOf"](k5,F10["taskId"])?.["userId"]?F10:null,H10=VTe(G10),I5=(!!j10["steer"]||H10||E5&&this["turnAwaitsAsk"](k5))&&mn(x5)&&!j10["controlPrompt"]&&!!this["agentCards"]["find"](J9=>J9["id"]===n10)?.["capabilities"]?.["steer"];';
+  const kswarmEnqueueSteerPatched =
+    '/*kitsune-kswarm-enqueue-steer-v1*/let E5=N6t(j10),F10=E5&&(CMi(n10,j10["prompt"])||(!!globalThis["__kitsuneAgentDispatch"]?.["isKswarmSession"]?.(k5)&&!/^\\s*\\/[\\w:-]+(?:\\s|$)/["test"](j10["prompt"])))?this["loom"]["io"]["getSnapshot"](k5)?.["snapshot"]:void 0,G10=F10?.["taskId"]&&j10["author"]?.["userId"]===this["collab"]["authorOf"](k5,F10["taskId"])?.["userId"]?F10:null,H10=VTe(G10),I5=(!!j10["steer"]||H10||E5&&this["turnAwaitsAsk"](k5))&&mn(x5)&&!j10["controlPrompt"]&&(!!this["agentCards"]["find"](J9=>J9["id"]===n10)?.["capabilities"]?.["steer"]||((H10||!!j10["steer"])&&!!globalThis["__kitsuneAgentDispatch"]?.["hasKswarmHold"]?.(k5)));';
+  r = replaceAnchor(
+    src,
+    'kswarm Host.enqueuePrompt auto-steer unlock hook',
+    kswarmEnqueueSteerOld,
+    kswarmEnqueueSteerPatched,
+    (s) => s.includes('/*kitsune-kswarm-enqueue-steer-v1*/'),
+  );
+  src = r.src;
+  report.kswarmEnqueueSteer = r.status;
+
+  const kswarmQtiFoldOld =
+    'function QTi(b10,f10,g4=[]){let h10=f10["map"](q5=>({"prompt":q5["prompt"]??"","steers":DTi(q5["steers"]),"consumed":0,"bound":false,"healable":false}))["filter"](q5=>q5["steers"]["length"]>0&&(q5["prompt"]??"")["trim"]()["length"]>0);if(h10["length"]===0||b10["length"]===0)return b10;let j10=new Set;for(let q5 of g4)q5["taskId"]&&q5["anchor"]&&!DTi(q5["steers"])["length"]&&j10["add"](q5["anchor"]);let k5=[],m10=null,p10=false;for(let v10 of b10){let x5=k5[k5["length"]-1];if(x5&&m10&&!v10["taskId"]&&!(v10["anchor"]&&j10["has"](v10["anchor"]))){';
+  const kswarmQtiFoldPatched =
+    'function QTi(b10,f10,g4=[]){/*kitsune-kswarm-qti-fold-v1*/let h10=f10["map"](q5=>({"prompt":q5["prompt"]??"","steers":DTi(q5["steers"]),"consumed":0,"bound":false,"healable":false}))["filter"](q5=>q5["steers"]["length"]>0&&(q5["prompt"]??"")["trim"]()["length"]>0),_hasKw=b10["some"](q5=>typeof q5?.["prompt"]=="string"&&q5["prompt"]["trimStart"]()["startsWith"]("<kswarm-wakeup>"));if((h10["length"]===0&&!_hasKw)||b10["length"]===0)return b10;let j10=new Set;for(let q5 of g4)q5["taskId"]&&q5["anchor"]&&!DTi(q5["steers"])["length"]&&j10["add"](q5["anchor"]);let k5=[],m10=null,p10=false;for(let v10 of b10){let x5=k5[k5["length"]-1];if(x5&&!v10["taskId"]&&typeof v10["prompt"]=="string"&&v10["prompt"]["trimStart"]()["startsWith"]("<kswarm-wakeup>")){m10&&(m10["healable"]=false),k5[k5["length"]-1]=LTi(x5,v10,null),p10=true;continue}if(x5&&m10&&!v10["taskId"]&&!(v10["anchor"]&&j10["has"](v10["anchor"]))){';
+  r = replaceAnchor(
+    src,
+    'kswarm QTi native wakeup history folding hook',
+    kswarmQtiFoldOld,
+    kswarmQtiFoldPatched,
+    (s) => s.includes('/*kitsune-kswarm-qti-fold-v1*/'),
+  );
+  src = r.src;
+  report.kswarmQtiFold = r.status;
+
+  const kswarmComposeStripOld =
+    'let M2=n10["seededRows"]&&x5["length"]>0?n10["turns"]["slice"](n10["seededRows"]):n10["turns"],N2=QTi(M2,UTi(x5,v10,q5),x5),';
+  const kswarmComposeStripPatched =
+    'let _m2r=n10["seededRows"]&&x5["length"]>0?n10["turns"]["slice"](n10["seededRows"]):n10["turns"],M2=/*kitsune-kswarm-compose-strip-dispatch-v1*/_m2r["some"](_t=>typeof _t?.["prompt"]=="string"&&_t["prompt"]["trimStart"]()["startsWith"]("<agent-dispatch "))?_m2r["map"](_t=>{if(typeof _t?.["prompt"]!="string")return _t;let _s=_t["prompt"]["replace"](/^\\s*<agent-dispatch\\s+mode="(?:active|disabled)">[\\s\\S]*?<\\/agent-dispatch>\\s*/,"");return _s&&_s!==_t["prompt"]?{..._t,"prompt":_s}:_t}):_m2r,N2=QTi(M2,UTi(x5,v10,q5),x5),';
+  r = replaceAnchor(
+    src,
+    'kswarm Host.composeFrom leading agent-dispatch strip hook',
+    kswarmComposeStripOld,
+    kswarmComposeStripPatched,
+    (s) => s.includes('/*kitsune-kswarm-compose-strip-dispatch-v1*/'),
+  );
+  src = r.src;
+  report.kswarmComposeStripDispatch = r.status;
+
   // 7) Strip email URI scheme from app linkifiers and safeHref (prefiltered single pass)
   const mailScheme = ['mail', 'to:'].join('');
   let mailStripped = 0;

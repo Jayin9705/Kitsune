@@ -9,7 +9,9 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const vendorDir = path.join(root, 'vendor');
+const vendorDir = process.env.KITSUNE_VENDOR_DIR
+  ? path.resolve(process.env.KITSUNE_VENDOR_DIR)
+  : path.join(root, 'vendor');
 const rendererDir = path.join(vendorDir, 'renderer');
 const assetsDir = path.join(rendererDir, 'assets');
 const verifyAll = process.argv.includes('--verify');
@@ -1367,6 +1369,41 @@ editFile('assets/back-link-CjrrYOzb.js', (s, f) => {
       'const v=Qd({agent:e,model:n??null,catalog:c,relay:u,sessionRoute:i,t:l,inSpace:p});if(a&&v?.leg==="direct"&&!v.provider&&u?.agentAccountPerSession?.includes(e)||b===null&&!v?.word)return null;const g=(!a&&v?.leg==="direct"&&!v.provider?null:v?.word)??l(p?"hub.localRouteTagSpace":"hub.localRouteTag");',
     already:
       'const g=(!a&&v?.leg==="direct"&&!v.provider?null:v?.word)??l(p?"hub.localRouteTagSpace":"hub.localRouteTag");',
+  });
+
+  // Remove dead cloud quota options ("Kitsune 额度" / "未开通" / "未开启") in local mode
+  // and collapse single non-CTA option rows to a non-clickable pill.
+  s = patchUnique(s, f, {
+    label: 'IL omit unavailable personal/space cloud quota options',
+    find: 'h=[{value:"personal",label:e.personalWord,group:u,icon:kr.personal,disabled:!e.servable,...e.servable?{}:{meta:c("未开通","Off","未有効")}}];return e.spaceOffered&&h.push({value:"space",label:e.spaceWord,group:u,icon:kr.space,disabled:!e.spaceAllowed,...e.spaceAllowed?{}:{meta:c("未开启","Off","オフ")}}),',
+    replace:
+      'h=[];return e.servable&&h.push({value:"personal",label:e.personalWord,group:u,icon:kr.personal}),e.spaceOffered&&e.spaceAllowed&&h.push({value:"space",label:e.spaceWord,group:u,icon:kr.space}),',
+    already:
+      'h=[];return e.servable&&h.push({value:"personal",label:e.personalWord,group:u,icon:kr.personal}),e.spaceOffered&&e.spaceAllowed&&h.push({value:"space",label:e.spaceWord,group:u,icon:kr.space}),',
+  });
+  s = patchUnique(s, f, {
+    label: 'iRe collapse single non-CTA quota option and guard empty fallback label',
+    find: 'leading:kr[o.value],menuMinWidth:184,collapseWhenSingle:!1,ariaLabel:s?"额度来源":r?"支払い元":"Paying with"})',
+    replace:
+      'leading:kr[o.value],menuMinWidth:184,placeholder:hy(n,o.value),collapseWhenSingle:i.length<=1&&i[0]?.value!=="key-add",ariaLabel:s?"额度来源":r?"支払い元":"Paying with"})',
+    already:
+      'leading:kr[o.value],menuMinWidth:184,placeholder:hy(n,o.value),collapseWhenSingle:i.length<=1&&i[0]?.value!=="key-add",ariaLabel:s?"额度来源":r?"支払い元":"Paying with"})',
+  });
+  s = patchUnique(s, f, {
+    label: 'KNe omit unavailable personal/space bulk quota options',
+    find: 'l=[{value:"personal",group:r,word:e.personalWord,label:i(e.personalWord),icon:kr.personal,disabled:!e.servable,...e.servable?{}:{hint:s?"未开通":a?"未有効":"Off"}}];return e.spaceOffered&&l.push({value:"space",group:r,word:e.spaceWord,label:i(e.spaceWord),icon:kr.space,disabled:!e.spaceAllowed,...e.spaceAllowed?{}:{hint:s?"未开启":a?"オフ":"Off"}}),',
+    replace:
+      'l=[];return e.servable&&l.push({value:"personal",group:r,word:e.personalWord,label:i(e.personalWord),icon:kr.personal}),e.spaceOffered&&e.spaceAllowed&&l.push({value:"space",group:r,word:e.spaceWord,label:i(e.spaceWord),icon:kr.space}),',
+    already:
+      'l=[];return e.servable&&l.push({value:"personal",group:r,word:e.personalWord,label:i(e.personalWord),icon:kr.personal}),e.spaceOffered&&e.spaceAllowed&&l.push({value:"space",group:r,word:e.spaceWord,label:i(e.spaceWord),icon:kr.space}),',
+  });
+  s = patchUnique(s, f, {
+    label: 'qNe collapse single non-CTA quota option and guard empty fallback label',
+    find: 'options:h,align:"end",menuMinWidth:184,collapseWhenSingle:!1,ariaLabel:`${Nt(e).label} · ${o?"额度来源":i?"支払い元":"Paying with"}`,onChange:v=>{v==="key-add"?n.keyAdd?.():n.choose(e,v,"card-agent")}',
+    replace:
+      'options:h,align:"end",menuMinWidth:184,placeholder:s5(n,l.value,r),collapseWhenSingle:h.length<=1&&h[0]?.value!=="key-add",ariaLabel:`${Nt(e).label} · ${o?"额度来源":i?"支払い元":"Paying with"}`,onChange:v=>{v==="key-add"?n.keyAdd?.():n.choose(e,v,"card-agent")}',
+    already:
+      'options:h,align:"end",menuMinWidth:184,placeholder:s5(n,l.value,r),collapseWhenSingle:h.length<=1&&h[0]?.value!=="key-add",ariaLabel:`${Nt(e).label} · ${o?"额度来源":i?"支払い元":"Paying with"}`,onChange:v=>{v==="key-add"?n.keyAdd?.():n.choose(e,v,"card-agent")}',
   });
 
   return s;

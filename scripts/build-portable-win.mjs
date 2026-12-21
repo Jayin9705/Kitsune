@@ -425,6 +425,74 @@ function verifyInputs() {
       'Mistral Vibe quota resetAt & resetAfterSeconds normalization (liteFetchVibeUsage)',
       'const resetAfterSeconds = resetAt !== null ? Math.max(0, Math.round((validResetMs - Date.now()) / 1e3)) : null;',
     ],
+    [
+      'CLI uninstall adopted & legacy portable .cmd shim resolution (LB)',
+      'let _m=_lines[1]["match"](/^(?:call\\s+)?"%~dp0[\\\\\\/]?(\\.\\.[\\\\\\/](?:npm[\\\\\\/][^"\\r\\n]+|agents[\\\\\\/][a-zA-Z0-9._-]+[\\\\\\/][^"\\r\\n]+))"(?:\\s+%\\*)?$/i);',
+    ],
+    [
+      'CLI uninstall shim header & self-ref guard (KB/esl)',
+      'const _hdr="REM "+(typeof Ips==="string"?Ips:"jay-adopted-shim:")+" "+_target+"\\r\\n";',
+    ],
+    [
+      'CLI uninstall portable agent ownership & npm prefix guards (YEn/y3/Tsl/rwe)',
+      'if(_qa&&_eq(_dir,_qa))return _xm||null;',
+    ],
+    [
+      'CLI uninstall case-insensitive shim cleanup & win32 r_n teardown (Ffs/r_n)',
+      'locked leftover moved aside to "+_aside+',
+    ],
+    [
+      'CLI uninstall vibeDriver warm accounting & TVi safe teardown',
+      'a10==="vibe"&&typeof liteVibeInstallBusy=="boolean"&&liteVibeInstallBusy',
+    ],
+    [
+      'CLI uninstall WS forwarding needs/reason (case "uninstallCli")',
+      'case"uninstallCli":this["host"]["uninstallCli"](c10["id"],(A10,B2,D2,E5)=>b10["client"]["send"]({"type":"cliStatus","id":c10["id"],"phase":A10,"message":B2,"needs":D2,"reason":E5}));break;',
+    ],
+    [
+      'bundled skills opt-in guard (_1n)',
+      'function _1n(){return me()["bundledSkills"]===true}',
+    ],
+    [
+      'kswarm host slash command registration (Eli)',
+      'globalThis["__kitsuneAgentDispatch"]?.["getHostCommands"]?.(a10)',
+    ],
+    [
+      'kswarm submitPrompt slash expansion & Turn-1 activation',
+      'globalThis["__kitsuneAgentDispatch"]?.["expandSwarmPrompt"]?.(_ka,D2,b10["prompt"])',
+    ],
+    [
+      'kswarm readAgySwarmBoard non-AGY unlock hook',
+      'globalThis["__kitsuneAgentDispatch"]?.["readKswarmBoard"]?.(b10,c10,Math["max"](0,Number(d10)||0))',
+    ],
+    [
+      'kswarm Host.projectShownSnapshot & pushKswarmSnapshot hook',
+      'globalThis["__kitsuneAgentDispatch"]?.["getKswarmSubAgents"]?.(a10,b10)',
+    ],
+    [
+      'kswarm Host.composeHistory decorateHistoryTurns hook',
+      'globalThis["__kitsuneAgentDispatch"]?.["decorateHistoryTurns"]?.(b10,_kt)',
+    ],
+    [
+      'kswarm Hub.dispatchTurn driver turn-hold wrapper',
+      '/*kitsune-kswarm-driver-wrap-v1*/',
+    ],
+    [
+      'kswarm Host.enqueuePrompt auto-steer unlock hook',
+      '/*kitsune-kswarm-enqueue-steer-v1*/',
+    ],
+    [
+      'kswarm QTi native wakeup history folding hook',
+      '/*kitsune-kswarm-qti-fold-v1*/',
+    ],
+    [
+      'kswarm Host.composeFrom leading agent-dispatch strip hook',
+      '/*kitsune-kswarm-compose-strip-dispatch-v1*/',
+    ],
+    [
+      'kswarm Host.projectShownSnapshot textAt/backAt preserve v2',
+      '/*kitsune-kswarm-project-snap-v2*/',
+    ],
   ];
   for (const [label, needle] of requiredServerPatches) {
     if (!vendorServerSrc.includes(needle)) {

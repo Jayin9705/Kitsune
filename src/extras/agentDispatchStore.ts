@@ -715,6 +715,13 @@ export function normalizeDispatchProgress(raw: unknown, fallbackParentKey: strin
       ? Math.round(obj.pendingReportCount)
       : undefined;
   const missionActive = typeof obj.missionActive === 'boolean' ? obj.missionActive : undefined;
+  const isSwarm = typeof obj.isSwarm === 'boolean' ? obj.isSwarm : undefined;
+  const swarmId =
+    obj.swarmId === null
+      ? null
+      : typeof obj.swarmId === 'string' && obj.swarmId.trim()
+        ? obj.swarmId.trim()
+        : undefined;
 
   return {
     ok: true,
@@ -732,6 +739,8 @@ export function normalizeDispatchProgress(raw: unknown, fallbackParentKey: strin
     ...(pendingDagCount !== undefined ? { pendingDagCount } : {}),
     ...(pendingReportCount !== undefined ? { pendingReportCount } : {}),
     ...(missionActive !== undefined ? { missionActive } : {}),
+    ...(isSwarm !== undefined ? { isSwarm } : {}),
+    ...(swarmId !== undefined ? { swarmId } : {}),
   };
 }
 

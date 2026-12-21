@@ -416,9 +416,34 @@ function stripFencedCodeHeaders(raw: string): string {
   return out;
 }
 
-function findRawTaskLine(raw: string): string {
-  const sanitized = stripFencedCodeHeaders(raw);
+const ROLE_PREAMBLE_METADATA_LINE_RE =
+  /^(?:(?:当前)?工作目录|项目目录|仓库目录|目录|working\s+dir(?:ectory)?|work\s+dir|cwd|repo(?:sitory)?\s*(?:root|dir|path)?|workspace)\s*[:：][^\n]*(?:\n+|$)/i;
+
+const ROLE_PREAMBLE_SENTENCE_RE =
+  /^(?:(?:你是|你的角色是|你负责|角色\s*[:：]|约束\s*[:：]|注意\s*[:：]|请只读)[^。！？!?\n]*(?:[。！？!?]+\s*|\n+|$)|(?:you\s+are|you're|your\s+role\s+is|act\s+as|role\s*[:：])[^.!?\n]*(?:[.!?]+(?=\s|$)\s*|\n+|$))/i;
+
+function stripLeadingRolePreamble(text: string): string {
+  let rest = text.trimStart();
+  for (let i = 0; i < 6; i += 1) {
+    if (!rest) break;
+    const prev = rest;
+    const metaMatch = ROLE_PREAMBLE_METADATA_LINE_RE.exec(rest);
+    if (metaMatch) {
+      rest = rest.slice(metaMatch[0].length).trimStart();
+    } else {
+      const roleMatch = ROLE_PREAMBLE_SENTENCE_RE.exec(rest);
+      if (roleMatch) {
+        rest = rest.slice(roleMatch[0].length).trimStart();
+      }
+    }
+    if (rest === prev) break;
+  }
+  return rest.trim();
+}
+
+function collectCleanTaskLines(sanitized: string): string[] {
   let inFence = false;
+  const lines: string[] = [];
   for (const rawLine of sanitized.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (/^(```|~~~)/.test(line)) {
@@ -433,10 +458,19 @@ function findRawTaskLine(raw: string): string {
         .replace(/(?:```|~~~)[A-Za-z0-9_+#.-]*/g, ' ')
         .replace(/[*_`~]/g, ''),
     ).replace(/\s+/g, ' ');
-    if (/^[|:\-\s]+$/.test(cleaned)) continue;
-    if (cleaned) return cleaned;
+    if (!cleaned || /^[|:\-\s]+$/.test(cleaned)) continue;
+    lines.push(cleaned);
   }
-  return '';
+  return lines;
+}
+
+function findRawTaskLine(raw: string): string {
+  const sanitized = stripFencedCodeHeaders(raw);
+  const lines = collectCleanTaskLines(sanitized);
+  if (lines.length === 0) return '';
+  const stripped = stripLeadingRolePreamble(lines.join('\n'));
+  const firstAfterStrip = stripped.split('\n').map((l) => l.trim()).find(Boolean);
+  return firstAfterStrip || lines[0];
 }
 
 function clampTaskTitle(raw: string, maxLen = DEFAULT_TASK_TITLE_LEN): string {
@@ -1326,6 +1360,7 @@ export function AgentDispatchLiveBanner({
   const [missionActive, setMissionActive] = useState<boolean | undefined>(
     () => initialProgress?.missionActive,
   );
+  const [isSwarm, setIsSwarm] = useState<boolean>(() => Boolean(initialProgress?.isSwarm));
   const [expanded, setExpanded] = useState(true);
   const [dismissed, setDismissed] = useState(false);
   const [activeTab, setActiveTab] = useState<'workers' | 'board' | 'notes'>(initialTab ?? 'workers');
@@ -1336,6 +1371,8 @@ export function AgentDispatchLiveBanner({
   const [workerFeedback, setWorkerFeedback] = useState<Record<string, { ok: boolean; text: string }>>({});
   const [steerOpenKeys, setSteerOpenKeys] = useState<Record<string, boolean>>({});
   const [detailsOpenKeys, setDetailsOpenKeys] = useState<Record<string, boolean>>({});
+  const [lastExpandedKey, setLastExpandedKey] = useState<string | null>(null);
+  const detailElsRef = useRef<Map<string, HTMLDivElement>>(new Map());
   const [openDiffKey, setOpenDiffKey] = useState<string | null>(null);
   const [diffByKey, setDiffByKey] = useState<Record<string, DispatchDiffResponse | null>>({});
   const [diffLoadingKey, setDiffLoadingKey] = useState<string | null>(null);
@@ -1409,6 +1446,7 @@ export function AgentDispatchLiveBanner({
     setHasServerPendingDag(hasPendingDag);
     setPendingReportCount(nextPendingReports);
     setMissionActive(nextMissionActive);
+    setIsSwarm(Boolean(res.isSwarm));
 
     // Automatically re-open whenever a new dispatch wave starts or mission becomes active again.
     const missionReopened = !prevMissionActiveRef.current && nextMissionActive;
@@ -1441,6 +1479,7 @@ export function AgentDispatchLiveBanner({
       setHasServerPendingDag(false);
       setPendingReportCount(0);
       setMissionActive(false);
+      setIsSwarm(false);
       setDismissed(false);
       prevMissionActiveRef.current = false;
     }
@@ -1498,7 +1537,7 @@ export function AgentDispatchLiveBanner({
 
   // Proactively sync mission board while panel is visible so Overview briefs, progress bar & tab counts stay live.
   useEffect(() => {
-    if (!cleanKey) return;
+    if (!cleanKey || isSwarm) return;
     const hasActiveOrPending =
       activeWorkers.length > 0 ||
       pendingDagCount > 0 ||
@@ -1515,6 +1554,7 @@ export function AgentDispatchLiveBanner({
     expanded,
     activeTab,
     cleanKey,
+    isSwarm,
     loadBoard,
     activeWorkers.length,
     recentWorkers.length,
@@ -1524,6 +1564,49 @@ export function AgentDispatchLiveBanner({
     parentBusy,
     missionActive,
   ]);
+
+  const toggleWorkerDetails = useCallback((workerKey: string, nextOpen: boolean) => {
+    setDetailsOpenKeys((prev) => ({ ...prev, [workerKey]: nextOpen }));
+    setLastExpandedKey(nextOpen ? workerKey : null);
+  }, []);
+
+  useEffect(() => {
+    if (!lastExpandedKey || !detailsOpenKeys[lastExpandedKey]) return;
+    const el = detailElsRef.current.get(lastExpandedKey);
+    if (!el) return;
+    const scrollFn = () => {
+      const container =
+        typeof el.closest === 'function' ? el.closest<HTMLElement>('.ad-live-scroll-area') : null;
+      if (
+        container &&
+        typeof container.scrollTop === 'number' &&
+        typeof el.getBoundingClientRect === 'function' &&
+        typeof container.getBoundingClientRect === 'function'
+      ) {
+        const elRect = el.getBoundingClientRect();
+        const cRect = container.getBoundingClientRect();
+        const bottomMargin = 8;
+        const deltaDown = elRect.bottom - (cRect.bottom - bottomMargin);
+        const maxDown = elRect.top - (cRect.top + bottomMargin);
+        if (deltaDown > 0 && maxDown > 0) {
+          container.scrollTop += Math.min(deltaDown, maxDown);
+        } else if (elRect.top < cRect.top + bottomMargin) {
+          container.scrollTop -= cRect.top + bottomMargin - elRect.top;
+        }
+        return;
+      }
+      if (typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView({ block: 'nearest', behavior: 'auto' });
+      }
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      const rafId = requestAnimationFrame(scrollFn);
+      return () => {
+        if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId);
+      };
+    }
+    scrollFn();
+  }, [lastExpandedKey, detailsOpenKeys]);
 
   const handleStopWorker = useCallback(
     async (worker: DispatchWorkerLiveProgress) => {
@@ -1747,6 +1830,10 @@ export function AgentDispatchLiveBanner({
     [boardTasks],
   );
   const effectivePendingDagCount = hasServerPendingDag ? pendingDagCount : boardPendingDagCount;
+
+  if (isSwarm) return null;
+
+  if (!dispatchEnabled) return null;
 
   const isVisible = shouldShowDispatchLiveBanner({
     hasSessionKey: Boolean(cleanKey),
@@ -2166,9 +2253,7 @@ export function AgentDispatchLiveBanner({
                           className="ad-live-row-trigger"
                           aria-expanded={isDetailsOpen}
                           data-dispatch-details-toggle={w.workerSessionKey}
-                          onClick={() =>
-                            setDetailsOpenKeys((prev) => ({ ...prev, [w.workerSessionKey]: !isDetailsOpen }))
-                          }
+                          onClick={() => toggleWorkerDetails(w.workerSessionKey, !isDetailsOpen)}
                         >
                           <span className={`ad-live-avatar is-agent-${avatarTone}`} aria-hidden="true">
                             {BrandIcon ? (
@@ -2232,9 +2317,7 @@ export function AgentDispatchLiveBanner({
                             className="ad-live-row-chev"
                             aria-expanded={isDetailsOpen}
                             aria-label={isDetailsOpen ? copy.detailsHide : copy.detailsShow}
-                            onClick={() =>
-                              setDetailsOpenKeys((prev) => ({ ...prev, [w.workerSessionKey]: !isDetailsOpen }))
-                            }
+                            onClick={() => toggleWorkerDetails(w.workerSessionKey, !isDetailsOpen)}
                           >
                             <ChevronIcon expanded={isDetailsOpen} />
                           </button>
@@ -2243,7 +2326,14 @@ export function AgentDispatchLiveBanner({
 
                       {/* Expandable inline action & detail sub-panel */}
                       {isDetailsOpen && (
-                        <div className="ad-worker-details" data-dispatch-worker-details={w.workerSessionKey}>
+                        <div
+                          ref={(el) => {
+                            if (el) detailElsRef.current.set(w.workerSessionKey, el);
+                            else detailElsRef.current.delete(w.workerSessionKey);
+                          }}
+                          className="ad-worker-details"
+                          data-dispatch-worker-details={w.workerSessionKey}
+                        >
                           <div className="ad-worker-detail-bar">
                             <div className="ad-live-row-acts">
                               {isRunning && (
@@ -2360,15 +2450,20 @@ export function AgentDispatchLiveBanner({
 
                           {recentTools.length > 0 && (
                             <div className="ad-live-tools">
-                              {recentTools.slice(-6).map((tool, idx) => (
-                                <span
-                                  key={`${tool.name}-${idx}`}
-                                  className={`ad-live-tool-pill is-${tool.status}`}
-                                  title={tool.summary ? `${tool.name}: ${tool.summary}` : tool.name}
-                                >
-                                  {formatShortToolName(tool.name)}
-                                </span>
-                              ))}
+                              {recentTools.slice(-8).map((tool, idx) => {
+                                const shortName = formatShortToolName(tool.name);
+                                const toolSummary = cleanSingleLine(tool.summary, 64);
+                                return (
+                                  <span
+                                    key={`${tool.name}-${idx}`}
+                                    className={`ad-live-tool-pill is-${tool.status}`}
+                                    title={tool.summary ? `${tool.name}: ${tool.summary}` : tool.name}
+                                  >
+                                    <span className="ad-live-tool-verb">{shortName}</span>
+                                    {toolSummary && <span className="ad-live-tool-sum">{toolSummary}</span>}
+                                  </span>
+                                );
+                              })}
                             </div>
                           )}
 

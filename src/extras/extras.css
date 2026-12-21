@@ -4612,7 +4612,7 @@
 .ad-live-scroll-area,
 .ad-board-list,
 .ad-notes-list {
-  max-height: min(320px, 42vh);
+  max-height: min(460px, 55vh);
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
@@ -5141,10 +5141,14 @@
 
 .ad-worker-detail-note {
   min-width: 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  word-break: break-word;
   font-size: 11px;
+  line-height: 1.45;
   color: var(--th-fg-4);
 }
 
@@ -5201,10 +5205,11 @@
 }
 
 .ad-live-tool-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   max-width: 100%;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   padding: 1px 6px;
   border-radius: 4px;
   font-family: var(--font-mono, ui-monospace, monospace);
@@ -5212,6 +5217,20 @@
   color: var(--th-fg-4);
   background: var(--surface-1);
   border: 1px solid var(--edge-subtle);
+}
+
+.ad-live-tool-verb {
+  font-weight: 600;
+  color: var(--th-fg-3);
+  flex-shrink: 0;
+}
+
+.ad-live-tool-sum {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--th-fg-4);
 }
 
 .ad-live-tool-pill.is-running {
@@ -5226,7 +5245,7 @@
 }
 
 .ad-live-tail {
-  max-height: 112px;
+  max-height: 180px;
   overflow-y: auto;
   padding: 6px 8px;
   border-radius: 6px;
@@ -7784,46 +7803,54 @@
   background: var(--th-err, #ef4444);
 }
 
-/* Composer toolbar 28px pill */
+/* Composer footer 24px pill (matches .kitsune-pill / .kitsune-left-quota) */
 .kx-pq-pill {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 28px;
-  max-width: 220px;
-  padding: 0 9px;
-  border-radius: 8px;
-  border: 1px solid var(--edge-subtle, rgba(255, 255, 255, 0.08));
-  background: transparent;
-  color: var(--th-fg-2, var(--th-fg, #d4d4d8));
-  font-size: 12px;
+  gap: 5px;
+  height: 24px;
+  min-height: 24px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid var(--edge-default);
+  background: color-mix(in oklab, var(--th-control-bg) 62%, transparent);
+  color: var(--th-fg-3);
+  font-size: 11px;
   font-weight: 500;
   line-height: 1;
   white-space: nowrap;
   cursor: pointer;
-  flex-shrink: 0;
+  flex-shrink: 1;
   user-select: none;
   font-variant-numeric: tabular-nums;
-  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 
 .kx-pq-pill:hover,
 .kx-pq-pill.is-open {
-  background: var(--surface-2, rgba(255, 255, 255, 0.06));
-  border-color: var(--edge-strong, rgba(255, 255, 255, 0.16));
-  color: var(--th-fg-1, var(--th-fg, #f4f4f5));
+  background: var(--layer-hover);
+  border-color: var(--edge-strong);
+  color: var(--th-fg-2);
 }
 
 .kx-pq-pill.is-warn {
-  border-color: color-mix(in oklab, var(--th-warn, #f59e0b) 34%, transparent);
+  border-color: var(--th-badge-warn-border);
+  background: var(--th-badge-warn-bg);
 }
 
 .kx-pq-pill.is-err {
-  border-color: color-mix(in oklab, var(--th-err, #ef4444) 38%, transparent);
-  color: var(--th-err, #ef4444);
+  border-color: var(--th-badge-err-border);
+  background: var(--th-badge-err-bg);
+  color: var(--th-badge-err-text, var(--th-err));
 }
 
-.kx-pq-pill:focus-visible,
+.kx-pq-pill:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--focus-ring);
+}
+
 .kx-pq-icon-btn:focus-visible,
 .kx-pq-checkin-btn:focus-visible,
 .kx-pq-row-btn:focus-visible,
@@ -7834,9 +7861,28 @@
 }
 
 .kx-pq-pill-text {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+@container session-pane (max-width: 1039px) {
+  .kitsune-foot-left .kx-pq-pill {
+    max-width: 160px;
+  }
+}
+
+@container session-pane (max-width: 759px) {
+  .kitsune-foot-left .kx-pq-pill {
+    max-width: 128px;
+  }
+}
+
+@container session-pane (max-width: 539px) {
+  .kitsune-foot-left .kx-pq-pill {
+    max-width: 96px;
+  }
 }
 
 /* Model picker inline right-aligned badge */

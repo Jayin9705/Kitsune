@@ -3749,10 +3749,16 @@ describe('Agent Dispatch v1.3.0 Upgrades: Persistent Queue, State Machine, Watch
       const { workerSessionKey, taskId } = JSON.parse(disp.message);
       mock.emitSettled(workerSessionKey, taskId, { text: 'All done.' });
 
-      await new Promise((r) => setTimeout(r, 350));
-      const reportCall = mock.promptCalls.find(
+      const deadline = Date.now() + 3000;
+      let reportCall = mock.promptCalls.find(
         (c) => c.req.sessionKey === parentKey && String(c.req.prompt).includes('<dispatch-result'),
       );
+      while (!reportCall && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 50));
+        reportCall = mock.promptCalls.find(
+          (c) => c.req.sessionKey === parentKey && String(c.req.prompt).includes('<dispatch-result'),
+        );
+      }
       expect(reportCall).toBeDefined();
       expect(String(reportCall!.req.prompt)).toContain('verify="passed"');
       expect(String(reportCall!.req.prompt)).toContain('VERIFY_OK_123');

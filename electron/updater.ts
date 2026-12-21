@@ -1570,6 +1570,68 @@ export class PortableUpdater {
     let downloadedBytes = 0;
     let lastEmitAt = 0;
     let lastPct = -1;
+    let streamError: Error | null = null;
+    let activeReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+    let rejectStreamError: ((err: Error) => void) | null = null;
+    let streamErrorSettled = false;
+
+    const streamErrorPromise = new Promise<never>((_resolve, reject) => {
+      rejectStreamError = reject;
+    });
+    // Prevent unhandled rejection when the download completes without stream errors.
+    streamErrorPromise.catch(() => undefined);
+
+    const cancelResponseBody = () => {
+      try {
+        if (activeReader) {
+          activeReader.cancel().catch(() => undefined);
+        } else if (res.body && typeof res.body.cancel === 'function' && !res.body.locked) {
+          res.body.cancel().catch(() => undefined);
+        }
+      } catch {
+        /* ignore cancel error */
+      }
+    };
+
+    const failStream = (err: unknown) => {
+      const normalized = err instanceof Error ? err : new Error(String(err));
+      if (!streamError) {
+        streamError = normalized;
+      }
+      if (!out.destroyed) {
+        out.destroy();
+      }
+      cancelResponseBody();
+      if (!streamErrorSettled) {
+        streamErrorSettled = true;
+        rejectStreamError?.(streamError);
+      }
+    };
+
+    // Keep an error listener attached for the full lifetime of `out` so async
+    // open/write/destroy errors (e.g. ENOSPC, EBUSY, AV lock) never go unhandled
+    // and crash the Electron main process.
+    out.on('error', failStream);
+
+    const waitForCloseBestEffort = () =>
+      new Promise<void>((resolve) => {
+        if (out.closed || typeof out.once !== 'function') {
+          resolve();
+          return;
+        }
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          resolve();
+        };
+        const timer = setTimeout(finish, 250);
+        if (typeof timer.unref === 'function') {
+          timer.unref();
+        }
+        out.once('close', finish);
+      });
 
     const emitProgress = (force: boolean) => {
       const now = Date.now();
@@ -1591,54 +1653,130 @@ export class PortableUpdater {
     };
 
     const writeChunk = async (buf: Uint8Array): Promise<void> => {
+      if (streamError) throw streamError;
+      if (out.destroyed) throw new Error('Download write stream closed unexpectedly.');
       if (buf.byteLength === 0) return;
       hash.update(buf);
       downloadedBytes += buf.byteLength;
       if (!out.write(buf)) {
         await new Promise<void>((resolve, reject) => {
-          const onDrain = () => {
+          if (streamError) {
+            reject(streamError);
+            return;
+          }
+          if (out.destroyed) {
+            reject(new Error('Download write stream closed unexpectedly.'));
+            return;
+          }
+          let done = false;
+          const cleanup = () => {
+            out.off('drain', onDrain);
             out.off('error', onError);
+            out.off('close', onClose);
+          };
+          const onDrain = () => {
+            if (done) return;
+            done = true;
+            cleanup();
             resolve();
           };
           const onError = (err: Error) => {
-            out.off('drain', onDrain);
-            reject(err);
+            if (done) return;
+            done = true;
+            cleanup();
+            reject(streamError ?? err);
+          };
+          const onClose = () => {
+            if (done) return;
+            done = true;
+            cleanup();
+            reject(streamError ?? new Error('Download write stream closed unexpectedly.'));
           };
           out.once('drain', onDrain);
           out.once('error', onError);
+          out.once('close', onClose);
         });
       }
+      if (streamError) throw streamError;
       emitProgress(false);
     };
 
     try {
       emitProgress(true);
+      if (streamError) throw streamError;
       if (res.body && typeof res.body.getReader === 'function') {
         const reader = res.body.getReader();
+        activeReader = reader;
         try {
           while (true) {
+            if (streamError) throw streamError;
             if (signal.aborted) {
               await reader.cancel().catch(() => undefined);
               throw new Error('Download cancelled.');
             }
-            const { done, value } = await reader.read();
+            const { done, value } = await Promise.race([reader.read(), streamErrorPromise]);
+            if (streamError) throw streamError;
             if (done) break;
             if (value) await writeChunk(value);
           }
         } finally {
-          reader.releaseLock();
+          activeReader = null;
+          try {
+            reader.releaseLock();
+          } catch {
+            /* ignore if stream already errored/cancelled */
+          }
         }
       } else {
-        const ab = await res.arrayBuffer();
+        const ab = await Promise.race([res.arrayBuffer(), streamErrorPromise]);
+        if (streamError) throw streamError;
         if (signal.aborted) throw new Error('Download cancelled.');
         await writeChunk(new Uint8Array(ab));
       }
 
+      if (streamError) throw streamError;
+
       await new Promise<void>((resolve, reject) => {
-        out.once('finish', resolve);
-        out.once('error', reject);
+        if (streamError) {
+          reject(streamError);
+          return;
+        }
+        if (out.destroyed) {
+          reject(new Error('Download write stream closed unexpectedly.'));
+          return;
+        }
+        let done = false;
+        const cleanup = () => {
+          out.off('finish', onFinish);
+          out.off('error', onError);
+          out.off('close', onClose);
+        };
+        const onFinish = () => {
+          if (done) return;
+          done = true;
+          cleanup();
+          if (streamError) reject(streamError);
+          else resolve();
+        };
+        const onError = (err: Error) => {
+          if (done) return;
+          done = true;
+          cleanup();
+          reject(streamError ?? err);
+        };
+        const onClose = () => {
+          if (done) return;
+          done = true;
+          cleanup();
+          reject(streamError ?? new Error('Download write stream closed unexpectedly.'));
+        };
+        out.once('finish', onFinish);
+        out.once('error', onError);
+        out.once('close', onClose);
         out.end();
       });
+
+      if (streamError) throw streamError;
 
       emitProgress(true);
       return {
@@ -1647,13 +1785,14 @@ export class PortableUpdater {
         totalBytes: totalBytes ?? downloadedBytes,
       };
     } catch (err) {
-      out.destroy();
+      failStream(streamError ?? err);
+      await waitForCloseBestEffort();
       try {
         fs.rmSync(destPath, { force: true });
       } catch {
         /* ignore cleanup error */
       }
-      throw err;
+      throw streamError ?? err;
     }
   }
 

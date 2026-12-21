@@ -435,18 +435,39 @@ export function runVerificationGate(
   return new Promise<DispatchVerifyResult>((resolve) => {
     const isWin = process.platform === 'win32';
     const shellBin = isWin ? 'cmd.exe' : '/bin/sh';
-    const shellArgs = isWin ? ['/d', '/s', '/c', trimmedCommand] : ['-c', trimmedCommand];
+    const shellArgs = isWin ? ['/d', '/s', '/c', `"${trimmedCommand}"`] : ['-c', trimmedCommand];
 
     let output = '';
+    const rawChunks: Buffer[] = [];
+    let rawBytes = 0;
     let settled = false;
     let timedOut = false;
 
+    const decodeVerifyBuffer = (buf: Buffer): string => {
+      const utf8 = buf.toString('utf8');
+      if (!isWin || !utf8.includes('\uFFFD')) return utf8;
+      try {
+        return new TextDecoder('gbk').decode(buf);
+      } catch {
+        return utf8;
+      }
+    };
+
     const appendOutput = (chunk: Buffer | string) => {
-      const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
-      if (!text) return;
-      output += text;
-      if (output.length > MAX_VERIFY_CAPTURE_CHARS) {
-        output = output.slice(output.length - MAX_VERIFY_CAPTURE_CHARS);
+      if (typeof chunk === 'string') {
+        if (!chunk) return;
+        output += chunk;
+        if (output.length > MAX_VERIFY_CAPTURE_CHARS) {
+          output = output.slice(output.length - MAX_VERIFY_CAPTURE_CHARS);
+        }
+        return;
+      }
+      if (!chunk || chunk.length === 0) return;
+      rawChunks.push(chunk);
+      rawBytes += chunk.length;
+      while (rawBytes > MAX_VERIFY_CAPTURE_CHARS * 4 && rawChunks.length > 1) {
+        const dropped = rawChunks.shift()!;
+        rawBytes -= dropped.length;
       }
     };
 
@@ -454,10 +475,12 @@ export function runVerificationGate(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      const merged =
+        rawChunks.length > 0 ? decodeVerifyBuffer(Buffer.concat(rawChunks)) + output : output;
       const tail =
-        output.length > MAX_VERIFY_OUTPUT_TAIL_CHARS
-          ? output.slice(output.length - MAX_VERIFY_OUTPUT_TAIL_CHARS)
-          : output;
+        merged.length > MAX_VERIFY_OUTPUT_TAIL_CHARS
+          ? merged.slice(merged.length - MAX_VERIFY_OUTPUT_TAIL_CHARS)
+          : merged;
       resolve({
         status: !timedOut && exitCode === 0 ? 'passed' : 'failed',
         command: trimmedCommand,
@@ -473,6 +496,7 @@ export function runVerificationGate(
         cwd: workdir,
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
+        ...(isWin ? { windowsVerbatimArguments: true } : {}),
       });
     } catch (err) {
       appendOutput(err instanceof Error ? err.message : String(err));

@@ -280,6 +280,77 @@ export interface DispatchProgressResponse {
   pendingReportCount?: number;
   /** Server-authoritative flag: true while a dispatch mission is still active; false once Brain settles idle. */
   missionActive?: boolean;
+  /** True when parentSessionKey is a `/kswarm` session (active or settled run). */
+  isSwarm?: boolean;
+  /** Latest `/kswarm` run ID for parentSessionKey when `isSwarm` is true. */
+  swarmId?: string | null;
+}
+
+export interface KswarmBoardPost {
+  seq: number;
+  agent: string;
+  text: string;
+  time: string | null;
+  brief?: true;
+  at?: number;
+}
+
+export interface KswarmBoardMember {
+  name: string;
+  killed: boolean;
+  helper: boolean;
+}
+
+export interface KswarmBoardPlanThread {
+  id: string;
+  title: string;
+  goal: string | null;
+  tasks: string[];
+}
+
+export interface KswarmBoardPlan {
+  goal: { title: string; line: string | null } | null;
+  tasks: Record<string, string>;
+  threads: KswarmBoardPlanThread[];
+}
+
+export interface KswarmBoardPayload {
+  title: string | null;
+  posts: KswarmBoardPost[];
+  members: KswarmBoardMember[];
+  plan: KswarmBoardPlan | null;
+  truncated: boolean;
+  /** Optional live sub-agent snapshots included by `/kswarm` so the inline card updates every poll. */
+  subAgents?: KswarmSubAgent[];
+}
+
+export interface KswarmSubAgentTool {
+  id: string;
+  name: string;
+  status: string;
+  summary?: string;
+}
+
+export interface KswarmSubAgent {
+  id: string;
+  kind: 'kswarm';
+  description: string;
+  model: string | null;
+  status: 'running' | 'done' | 'failed';
+  durationMs?: number;
+  startedAt?: number;
+  totalTokens?: number;
+  tools: KswarmSubAgentTool[];
+  prompt?: string;
+  report?: string;
+  unfinished?: boolean;
+  swarm: {
+    id: string;
+    member: string;
+    title?: string;
+    waiting?: boolean;
+    done?: boolean;
+  };
 }
 
 export interface DispatchDiffFile {
@@ -338,7 +409,23 @@ export interface DispatchBoardNote {
   kind: DispatchBoardNoteKind;
   text: string;
   files?: string[];
+  toAliases?: string[];
+  all?: boolean;
   createdAt: number;
+}
+
+export interface KswarmHostCommand {
+  name: string;
+  description: string;
+  source: 'host';
+}
+
+export interface KswarmExpandResult {
+  handled: boolean;
+  prompt?: string;
+  error?: string;
+  activate?: boolean;
+  sessionKey?: string | null;
 }
 
 export interface DispatchMissionBoardResponse {

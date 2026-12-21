@@ -1,12 +1,12 @@
 /**
  * Kitsune Live Plugin Account & Quota HUD:
- *   1. `PluginPackComposerQuotaPill`  — Compact 28px pill in the chat composer toolbar showing
+ *   1. `PluginPackComposerQuotaPill`  — Compact 24px pill in the chat composer footer left row showing
  *                                       the active plugin account + remaining credits for the
  *                                       currently selected model, with a portaled upward popover
  *                                       for package breakdown, daily check-in, quick account
  *                                       switching, and jumping straight to the plugin panel modal.
- *                                       Always mounts `PluginPackPanelModalHost` when `client`
- *                                       is available (single-owner singleton, `null` when closed).
+ *                                       Mounts `PluginPackPanelModalHost` when `client` is available
+ *                                       and `renderModalHost !== false` (single-owner singleton).
  *   2. `PluginPackPickerQuotaBadge`   — Sleek right-aligned inline pill inside the model picker's
  *                                       custom provider group header.
  *
@@ -52,6 +52,7 @@ export interface PluginPackComposerQuotaPillProps {
   locale?: string;
   client?: unknown;
   toast?: (msg: string, ok?: boolean) => void;
+  renderModalHost?: boolean;
 }
 
 export interface PluginPackPickerQuotaBadgeProps {
@@ -979,7 +980,7 @@ interface PopoverPosition {
 export function PluginPackComposerQuotaPill(
   props: PluginPackComposerQuotaPillProps,
 ): React.ReactElement | null {
-  const { modelId, models, routeLabel, busy, locale, client, toast } = props;
+  const { modelId, models, routeLabel, busy, locale, client, toast, renderModalHost = true } = props;
   const loc = normalizeLocale(locale);
   const copy = getCopy(loc);
 
@@ -1134,13 +1135,14 @@ export function PluginPackComposerQuotaPill(
     });
   }, [matched]);
 
-  const modalHost = client ? (
-    <PluginPackPanelModalHost
-      client={client as NonNullable<Parameters<typeof PluginPackPanelModalHost>[0]>['client']}
-      locale={locale}
-      toast={toast}
-    />
-  ) : null;
+  const modalHost =
+    renderModalHost && client ? (
+      <PluginPackPanelModalHost
+        client={client as NonNullable<Parameters<typeof PluginPackPanelModalHost>[0]>['client']}
+        locale={locale}
+        toast={toast}
+      />
+    ) : null;
 
   if (!matched || !snapshot) {
     return modalHost;

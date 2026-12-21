@@ -47,13 +47,26 @@ import {
   type DispatchWorkerBinding,
   type DispatchWorkerLiveProgress,
   type DispatchWorkersResponse,
+  type KswarmBoardPayload,
+  type KswarmExpandResult,
+  type KswarmHostCommand,
+  type KswarmSubAgent,
+  type KswarmSubAgentTool,
   type PermissionTier,
 } from '../shared/dispatch-types';
 import {
   DispatchBlackboard,
   DispatchTaskGraph,
+  KswarmRunStore,
   PersistentReportQueue,
 } from './agent-dispatch-graph';
+import {
+  KSWARM_HOST_COMMAND,
+  buildKswarmCoordinatorPrompt,
+  buildKswarmUsageMessage,
+  mergeSwarmWorkerPool,
+  parseKswarmCommand,
+} from './swarm-command';
 import {
   collectGitChangedFiles,
   collectWorkerGitDiff,
@@ -222,6 +235,7 @@ export interface DispatchToolCallLike {
 export interface DispatchTurnSnapshotLike {
   taskId?: string;
   phase?: string;
+  startedAt?: number;
   text?: string;
   error?: string | null;
   incomplete?: boolean;
@@ -301,6 +315,7 @@ export interface AgentDispatchHostLike {
   scheduleSessionsChanged?: () => void;
   stopSession?: (sessionKey: string) => void | Promise<void>;
   deleteSession?: (sessionKey: string) => Promise<void>;
+  pushKswarmSnapshot?: (sessionKey: string) => void;
   interact?: (promptId: string, action: string) => void | Promise<void>;
   respondInteraction?: (args: {
     sessionKey: string;
@@ -388,6 +403,55 @@ export interface DispatchBackgroundJob {
   };
 }
 
+export interface KswarmDriverRunInput {
+  prompt: string;
+  attachments?: unknown[];
+  sessionId?: string | null;
+  kernelSessionId?: string | null;
+  fork?: unknown;
+  rewind?: unknown;
+  [key: string]: unknown;
+}
+
+export interface KswarmDriverEvent {
+  type: string;
+  [key: string]: unknown;
+}
+
+export type KswarmSteerFn = (
+  text: string,
+  attachments?: unknown[],
+) => boolean | 'queued' | Promise<boolean | 'queued'>;
+
+export interface KswarmDriverRunContext {
+  signal: AbortSignal;
+  emit: (event: KswarmDriverEvent) => void;
+  askUser?: (prompt: unknown) => Promise<unknown>;
+  registerSteer?: (fn: KswarmSteerFn) => void;
+  [key: string]: unknown;
+}
+
+export interface KswarmDriverRunResult {
+  ok: boolean;
+  text?: string;
+  reasoning?: string;
+  sessionId?: string | null;
+  anchor?: unknown;
+  usage?: Record<string, unknown> | null;
+  heldMs?: number;
+  error?: string | null;
+  stopReason?: string;
+  detached?: string[];
+  unconsumedSteers?: string[];
+  rewound?: boolean;
+  [key: string]: unknown;
+}
+
+export interface KswarmDriverLike {
+  run: (input: KswarmDriverRunInput, ctx: KswarmDriverRunContext) => Promise<KswarmDriverRunResult>;
+  [key: string]: unknown;
+}
+
 export interface AgentDispatchRuntimeBridge {
   isDelegatedWorker: (sessionKey: string | null | undefined) => boolean;
   getPermissionTier: (agent: string, sessionId: string | null | undefined) => PermissionTier | null;
@@ -413,6 +477,33 @@ export interface AgentDispatchRuntimeBridge {
     parentSessionKey: string | null | undefined,
   ) => DispatchBackgroundJob[] | null;
   onParentStopped: (sessionKey: string | null | undefined) => boolean;
+  getHostCommands: (agent: string) => KswarmHostCommand[];
+  expandSwarmPrompt: (
+    agent: string,
+    sessionKey: string | null | undefined,
+    prompt: string,
+  ) => Promise<KswarmExpandResult>;
+  activateSwarmSession: (sessionKey: string | null | undefined) => void;
+  isKswarmSession: (sessionKey: string | null | undefined) => boolean;
+  hasKswarmHold: (sessionKey: string | null | undefined) => boolean;
+  wrapKswarmDriver: (
+    sessionKey: string | null | undefined,
+    taskId: string | null | undefined,
+    driver: KswarmDriverLike,
+  ) => KswarmDriverLike;
+  readKswarmBoard: (
+    sessionKey: string | null | undefined,
+    swarmId: string | null | undefined,
+    afterSeq?: number,
+  ) => KswarmBoardPayload | null;
+  getKswarmSubAgents: (
+    sessionKey: string | null | undefined,
+    snapshot?: DispatchTurnSnapshotLike | null,
+  ) => KswarmSubAgent[] | null;
+  decorateHistoryTurns: (
+    sessionKey: string | null | undefined,
+    turns: unknown[],
+  ) => unknown[];
 }
 
 declare global {
@@ -1411,12 +1502,24 @@ export function extractChangedFilesFromToolCalls(
   return [...byPath.values()];
 }
 
-function summarizeUsage(raw: Record<string, unknown> | null | undefined): Record<string, number> | undefined {
+export function summarizeUsage(
+  raw: Record<string, unknown> | null | undefined,
+): Record<string, number> | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
   const out: Record<string, number> = {};
   const totals = (raw.sessionTotals && typeof raw.sessionTotals === 'object'
     ? raw.sessionTotals
     : raw) as Record<string, unknown>;
+  const readNum = (obj: Record<string, unknown> | null | undefined, ...keys: string[]): number | undefined => {
+    if (!obj) return undefined;
+    for (const k of keys) {
+      const v = obj[k];
+      if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
+        return Math.floor(v);
+      }
+    }
+    return undefined;
+  };
   const pick = (dest: string, ...keys: string[]) => {
     for (const k of keys) {
       const v = totals[k] ?? raw[k];
@@ -1429,8 +1532,132 @@ function summarizeUsage(raw: Record<string, unknown> | null | undefined): Record
   pick('inputTokens', 'input', 'inputTokens', 'promptTokens');
   pick('outputTokens', 'output', 'outputTokens', 'completionTokens');
   pick('cachedInputTokens', 'cachedInput', 'cachedInputTokens', 'cacheReadTokens', 'cachedTokens');
-  pick('totalTokens', 'sessionTokenTotal', 'totalTokens');
+
+  // Match native AGY `Sne.stamp()` and Claude subagents:
+  // `totalTokens = (contextUsedTokens || (input + cached + cacheWrite)) + (turnOutputTokens || output)`
+  // instead of preferring Vibe's inflated multi-step cumulative `sessionTokenTotal`.
+  const contextUsed = readNum(raw, 'contextUsedTokens');
+  let contextTokens = contextUsed && contextUsed > 0 ? contextUsed : 0;
+  if (contextTokens === 0) {
+    const rawInput = readNum(raw, 'inputTokens', 'input', 'promptTokens');
+    const rawCached = readNum(raw, 'cachedInputTokens', 'cachedInput', 'cacheReadTokens', 'cachedTokens');
+    const rawCacheWrite = readNum(raw, 'cacheWriteTokens', 'cacheCreationTokens', 'cacheWrite') ?? 0;
+    const input = rawInput ?? out.inputTokens ?? 0;
+    const cached = rawCached ?? out.cachedInputTokens ?? 0;
+    const cachedIncluded =
+      raw.cachedInputIncluded === true ||
+      (rawInput === undefined &&
+        raw.sessionTotals != null &&
+        typeof raw.sessionTotals === 'object' &&
+        (raw.sessionTotals as Record<string, unknown>).cachedIncluded === true);
+    contextTokens = cachedIncluded
+      ? (input > 0 ? input : cached) + rawCacheWrite
+      : input + cached + rawCacheWrite;
+  }
+
+  const turnOutput = readNum(raw, 'turnOutputTokens');
+  const rawOutput = readNum(raw, 'outputTokens', 'output', 'completionTokens');
+  const outputForTotal =
+    turnOutput && turnOutput > 0
+      ? turnOutput
+      : rawOutput && rawOutput > 0
+        ? rawOutput
+        : out.outputTokens ?? 0;
+
+  const computedTotal = contextTokens + outputForTotal;
+  if (computedTotal > 0) {
+    out.totalTokens = Math.floor(computedTotal);
+  } else {
+    pick('totalTokens', 'totalTokens', 'sessionTokenTotal');
+  }
+
   return Object.keys(out).length > 0 ? out : undefined;
+}
+
+const CONTEXT_PRESERVE_NON_NULL_KEYS = new Set([
+  'contextUsedTokens',
+  'contextPercent',
+  'contextWindowTokens',
+  'contextWindow',
+]);
+
+function mergeWithinRoundUsage(
+  prev: Record<string, unknown> | null,
+  next: Record<string, unknown>,
+): Record<string, unknown> {
+  if (!prev) return { ...next };
+  const merged: Record<string, unknown> = { ...prev };
+  for (const [k, v] of Object.entries(next)) {
+    if (v === undefined) continue;
+    if (v === null && CONTEXT_PRESERVE_NON_NULL_KEYS.has(k) && prev[k] != null) continue;
+    merged[k] = v;
+  }
+  return merged;
+}
+
+function sumNullableNums(a: unknown, b: unknown): number | undefined {
+  const aValid = typeof a === 'number' && Number.isFinite(a);
+  const bValid = typeof b === 'number' && Number.isFinite(b);
+  if (!aValid && !bValid) return undefined;
+  return (aValid ? a : 0) + (bValid ? b : 0);
+}
+
+function combineAcrossRoundsUsage(
+  priorRounds: Record<string, unknown> | undefined,
+  currentRound: Record<string, unknown> | null | undefined,
+): Record<string, unknown> | undefined {
+  if (!priorRounds && !currentRound) return undefined;
+  if (!priorRounds) return currentRound ? { ...currentRound } : undefined;
+  if (!currentRound) return { ...priorRounds };
+
+  const merged = mergeWithinRoundUsage(priorRounds, currentRound);
+
+  for (const sumKey of ['turnOutputTokens', 'usageDeltaTokens', 'modelMs', 'reasoningTokens'] as const) {
+    const summed = sumNullableNums(priorRounds[sumKey], currentRound[sumKey]);
+    if (summed !== undefined) {
+      merged[sumKey] = summed;
+    }
+  }
+
+  const prevTotals =
+    priorRounds.turnTotals && typeof priorRounds.turnTotals === 'object' && !Array.isArray(priorRounds.turnTotals)
+      ? (priorRounds.turnTotals as Record<string, unknown>)
+      : null;
+  const currTotals =
+    currentRound.turnTotals &&
+    typeof currentRound.turnTotals === 'object' &&
+    !Array.isArray(currentRound.turnTotals)
+      ? (currentRound.turnTotals as Record<string, unknown>)
+      : null;
+
+  if (prevTotals && currTotals) {
+    const summedTotals: Record<string, unknown> = { ...prevTotals, ...currTotals };
+    const allKeys = new Set([...Object.keys(prevTotals), ...Object.keys(currTotals)]);
+    for (const k of allKeys) {
+      const pv = prevTotals[k];
+      const cv = currTotals[k];
+      if (
+        (typeof pv === 'number' && Number.isFinite(pv)) ||
+        (typeof cv === 'number' && Number.isFinite(cv))
+      ) {
+        summedTotals[k] =
+          (typeof pv === 'number' && Number.isFinite(pv) ? pv : 0) +
+          (typeof cv === 'number' && Number.isFinite(cv) ? cv : 0);
+      }
+    }
+    merged.turnTotals = summedTotals;
+  } else if (prevTotals || currTotals) {
+    merged.turnTotals = { ...(currTotals ?? prevTotals) };
+  }
+
+  return merged;
+}
+
+function computeParagraphSeparator(existing: string, incoming: string): string {
+  if (!existing || !incoming) return '';
+  if (existing.endsWith('\n\n') || incoming.startsWith('\n\n')) return '';
+  if (existing.endsWith('\n') || incoming.startsWith('\n')) return '\n';
+  return '\n\n';
 }
 
 // ============================================================================
@@ -1512,6 +1739,9 @@ interface InflightDispatch {
   lastAlertDetail: string | null;
   settled: boolean;
   cancelled?: boolean;
+  isKswarm?: boolean;
+  swarmId?: string;
+  swarmMember?: string;
 }
 
 interface PendingDispatchCheck {
@@ -1675,7 +1905,7 @@ function summarizeLiveTools(
     if (!activeTool && (status === 'running' || status === 'pending' || status === 'in_progress')) {
       activeTool = item;
     }
-    if (recent.length < 4) {
+    if (recent.length < 8) {
       recent.push(item);
     }
   }
@@ -1919,9 +2149,34 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
   const parentSettleSeq = new Map<string, number>();
   // Persistent buffered worker completion reports + dead-letter queue (keyed by parentSessionKey).
   const reportQueue = new PersistentReportQueue<PendingDispatchReport>(homeDir);
+  // AGY-compatible per-run `/kswarm` store under `<homeDir>/kswarms/<safeParentKey>/<swarmId>/`.
+  const kswarmStore = new KswarmRunStore(homeDir);
+  // Sessions where the user explicitly invoked `/kswarm` (restored from kswarms/ on startup, cleaned up on parent delete).
+  const swarmSessions = new Set<string>();
+  const activeSwarmIdByParent = new Map<string, string>();
+  const kswarmWorkerMeta = new Map<string, { parentSessionKey: string; swarmId: string; member: string }>();
+  const ephemeralWorkerKeys = new Set<string>();
+  const cleaningEphemeralWorkers = new Set<string>();
+  let pendingTurn1SwarmGoal: string | null = null;
+  // Universal in-flight KSwarm turn holds (parentSessionKey -> active Runner hold).
+  type KswarmHoldWakeAction =
+    | { kind: 'steer' }
+    | { kind: 'wakeup' }
+    | { kind: 'aborted' }
+    | { kind: 'done' };
+  interface KswarmTurnHold {
+    sessionKey: string;
+    taskId: string;
+    state: 'running_round' | 'holding';
+    emit: (event: KswarmDriverEvent) => void;
+    signal: AbortSignal;
+    pendingSteers: Array<{ text: string; attachments?: unknown[] }>;
+    resolveHold: ((action: KswarmHoldWakeAction) => void) | null;
+  }
+  const activeKswarmHolds = new Map<string, KswarmTurnHold>();
   // DAG task dependency graph & shared blackboard notes per parentSessionKey.
   const taskGraph = new DispatchTaskGraph();
-  const blackboard = new DispatchBlackboard();
+  const blackboard = new DispatchBlackboard({ homeDir });
   // Stored launch arguments for blocked/pending DAG tasks awaiting dependencies.
   const pendingDagPayloads = new Map<
     string,
@@ -2113,6 +2368,7 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     if (!cleanKey || disposed) return null;
 
     const now = Date.now();
+    const hasKswarmTurnHold = activeKswarmHolds.has(cleanKey);
     const jobs: DispatchBackgroundJob[] = [];
     const seenWorkerKeys = new Set<string>();
     const tasks = taskGraph.getTasks(cleanKey);
@@ -2123,6 +2379,10 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
 
     for (const entry of inflightDispatches.values()) {
       if (entry.parentSessionKey !== cleanKey || entry.settled || entry.cancelled) continue;
+      if (hasKswarmTurnHold && entry.isKswarm) {
+        seenWorkerKeys.add(entry.workerSessionKey);
+        continue;
+      }
       seenWorkerKeys.add(entry.workerSessionKey);
       const snap = host?.snapshotFor?.(entry.workerSessionKey)?.snapshot ?? null;
       const { activeTool } = summarizeLiveTools(snap?.toolCalls);
@@ -2165,6 +2425,13 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
       if (binding.parentSessionKey !== cleanKey) continue;
       if (binding.status !== 'running' && binding.status !== 'stopping') continue;
       if (seenWorkerKeys.has(binding.workerSessionKey)) continue;
+      if (
+        hasKswarmTurnHold &&
+        (ephemeralWorkerKeys.has(binding.workerSessionKey) ||
+          kswarmWorkerMeta.has(binding.workerSessionKey))
+      ) {
+        continue;
+      }
       seenWorkerKeys.add(binding.workerSessionKey);
       const dagTask = taskByWorker.get(binding.workerSessionKey) ?? null;
       const brief = cleanBackgroundJobBrief(dagTask?.task);
@@ -2182,31 +2449,33 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
       });
     }
 
-    for (const node of tasks) {
-      if (node.status !== 'pending' && node.status !== 'blocked') continue;
-      const brief = cleanBackgroundJobBrief(node.task);
-      const alias = node.targetAlias || node.taskId;
-      jobs.push({
-        id: `dispatch-dag:${node.taskId}`,
-        description: brief ? `${alias} · ${brief}` : alias,
-        kind: 'local_agent',
-        status: 'running',
-        detail: null,
-        endedAt: null,
-        startedAt: node.createdAt || now,
-        toolUseId: null,
-        progress: {
-          toolUses: 0,
-          lastTool: null,
-          summary: node.status === 'blocked' ? 'Waiting on dependency' : 'Queued',
-        },
-      });
+    if (!(hasKswarmTurnHold && swarmSessions.has(cleanKey))) {
+      for (const node of tasks) {
+        if (node.status !== 'pending' && node.status !== 'blocked') continue;
+        const brief = cleanBackgroundJobBrief(node.task);
+        const alias = node.targetAlias || node.taskId;
+        jobs.push({
+          id: `dispatch-dag:${node.taskId}`,
+          description: brief ? `${alias} · ${brief}` : alias,
+          kind: 'local_agent',
+          status: 'running',
+          detail: null,
+          endedAt: null,
+          startedAt: node.createdAt || now,
+          toolUseId: null,
+          progress: {
+            toolUses: 0,
+            lastTool: null,
+            summary: node.status === 'blocked' ? 'Waiting on dependency' : 'Queued',
+          },
+        });
+      }
     }
 
     // Flicker-free handoff job while workers are settling/verifying or reports are about to wake
-    // an idle Brain session. Once Brain itself becomes busy (streaming synthesis), Brain's own
-    // live turn owns the active UI state, so no synthetic handoff job is needed.
-    if (jobs.length === 0 && !isParentBusy(cleanKey)) {
+    // an idle Brain session. Once Brain itself becomes busy (streaming synthesis) or owns a live
+    // KSwarm turn hold, Brain's own live turn owns the active UI state.
+    if (jobs.length === 0 && !hasKswarmTurnHold && !isParentBusy(cleanKey)) {
       const awaiting = awaitingBrainAfterReport.get(cleanKey);
       const awaitingFresh = Boolean(awaiting && now - awaiting.wokenAt < 15_000);
       const hasHandoffWork =
@@ -2294,7 +2563,9 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
       .getTasks(cleanKey)
       .filter((n) => n.status === 'pending' || n.status === 'blocked' || n.status === 'running');
     const pendingReports = reportQueue.getPending(cleanKey);
+    const activeHold = activeKswarmHolds.get(cleanKey);
     const hasActiveState =
+      Boolean(activeHold) ||
       matchingInflight.length > 0 ||
       matchingRunningBindings.length > 0 ||
       activeDagNodes.length > 0 ||
@@ -2312,6 +2583,7 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     let stoppedWorkers = 0;
     let cancelledDag = 0;
     let workersMutated = false;
+    let hadKswarmStopped = false;
     try {
       parentStopEpoch.set(cleanKey, (parentStopEpoch.get(cleanKey) ?? 0) + 1);
       clearParentDeliveryTimer(cleanKey);
@@ -2346,12 +2618,37 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
         entry.binding.lastUsedAt = Date.now();
         workersMutated = true;
         recordRecentWorker(cleanKey, liveProgress, 'stopped', 'Stopped by user');
+        if (entry.isKswarm && entry.swarmId && entry.swarmMember) {
+          hadKswarmStopped = true;
+          kswarmStore.settleWorker({
+            parentSessionKey: cleanKey,
+            swarmId: entry.swarmId,
+            member: entry.swarmMember,
+            status: 'killed',
+            unfinished: true,
+            error: 'Stopped by user',
+            durationMs: Math.max(0, Date.now() - entry.startedAt),
+            tools: toKswarmTools(host?.snapshotFor?.(entry.workerSessionKey)?.snapshot?.toolCalls),
+            postText: '@coordinator [stopped] Stopped by user',
+          });
+          void cleanupEphemeralWorkerSession(entry.workerSessionKey);
+        }
         stoppedWorkers += 1;
         try {
           host?.stopSession?.(entry.workerSessionKey);
         } catch {
           // ignore
         }
+      }
+
+      if (hadKswarmStopped || (activeHold && kswarmStore.hasRuns(cleanKey))) {
+        notifyKswarmSnapshot(cleanKey);
+      }
+
+      if (activeHold?.resolveHold) {
+        const wake = activeHold.resolveHold;
+        activeHold.resolveHold = null;
+        wake({ kind: 'aborted' });
       }
 
       for (const binding of matchingRunningBindings) {
@@ -2611,9 +2908,12 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
   function persistWorkersToDisk(): void {
     const now = Date.now();
     const cutoff = now - MAX_WORKER_IDLE_AGE_MS;
-    // Only persist currently bound reusable slots (plus running/stopping workers, excluding ephemeral ones once settled).
+    // Only persist currently bound reusable slots (plus running/stopping workers, excluding ephemeral `/kswarm` workers).
     const all = [...workerByKey.values()]
       .filter((w) => {
+        if (ephemeralWorkerKeys.has(w.workerSessionKey) || kswarmWorkerMeta.has(w.workerSessionKey)) {
+          return false;
+        }
         if (w.status === 'running' || w.status === 'stopping') return true;
         if (w.lastUsedAt < cutoff) return false;
         const idxKey = slotIndexKey(w.parentSessionKey, w.slotKey);
@@ -2922,6 +3222,62 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     return out;
   }
 
+  function getAvailableAgentsSync(): DispatchAgentOption[] {
+    const runnableSet = getRunnableAgentIds();
+    const byId = new Map<string, { installed: boolean; label: string; capabilitiesKnown: boolean }>();
+
+    for (const card of host?.agentCards || host?.agents || []) {
+      if (!card || card.hidden || card.id === 'gui') continue;
+      byId.set(card.id, {
+        installed: Boolean(card.installed),
+        label: card.label?.trim() || getAgentDisplayLabel(card.id, host),
+        capabilitiesKnown: card.capabilities !== undefined ? card.capabilities != null : true,
+      });
+    }
+
+    for (const row of cachedCliRows?.rows || []) {
+      if (!row?.id || row.id === 'gui') continue;
+      const prev = byId.get(row.id);
+      byId.set(row.id, {
+        installed: Boolean(row.installed ?? prev?.installed),
+        label: row.label?.trim() || prev?.label || getAgentDisplayLabel(row.id, host),
+        capabilitiesKnown: prev?.capabilitiesKnown ?? true,
+      });
+    }
+
+    const orderedIds: string[] = [];
+    for (const id of RUNNABLE_DISPATCH_AGENT_IDS) {
+      if (runnableSet.has(id)) orderedIds.push(id);
+    }
+    for (const id of runnableSet) {
+      if (!orderedIds.includes(id)) orderedIds.push(id);
+    }
+
+    const out: DispatchAgentOption[] = [];
+    for (const id of orderedIds) {
+      const entry = byId.get(id);
+      if (!entry || !entry.installed || !entry.capabilitiesKnown) continue;
+      let signedIn = false;
+      try {
+        const pool = host?.accountPool?.(id);
+        signedIn = Array.isArray(pool) && pool.length > 0;
+      } catch {
+        signedIn = false;
+      }
+      const ctx = readLivePermissionContext(id, null);
+      const currentPermissionTier = inferBrainPermissionTier({ agent: id, ...ctx });
+      out.push({
+        id,
+        label: entry.label || getAgentDisplayLabel(id, host),
+        installed: true,
+        signedIn,
+        runnable: true,
+        currentPermissionTier,
+      });
+    }
+    return out;
+  }
+
   function listWorkers(parentSessionKey?: string): DispatchWorkerBinding[] {
     const filterKey = typeof parentSessionKey === 'string' && parentSessionKey.trim() ? parentSessionKey.trim() : null;
     const out: DispatchWorkerBinding[] = [];
@@ -3063,6 +3419,10 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     const pendingDagCount = filterKey ? countPendingDagTasks(filterKey) : undefined;
     const pendingReportCount = filterKey ? countPendingReports(filterKey) : undefined;
     const missionActive = filterKey ? syncMissionActive(filterKey) : undefined;
+    const swarmId = filterKey
+      ? (activeSwarmIdByParent.get(filterKey) ?? kswarmStore.getLatestSwarmId(filterKey))
+      : null;
+    const isSwarm = Boolean(filterKey && (swarmSessions.has(filterKey) || swarmId !== null));
 
     return {
       ok: true,
@@ -3077,6 +3437,7 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
       ...(pendingDagCount !== undefined ? { pendingDagCount } : {}),
       ...(pendingReportCount !== undefined ? { pendingReportCount } : {}),
       ...(missionActive !== undefined ? { missionActive } : {}),
+      ...(isSwarm ? { isSwarm: true, swarmId } : {}),
     };
   }
 
@@ -3109,8 +3470,18 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     if (disposed) return;
     const byWorker = pendingChecksByParent.get(parentSessionKey);
     if (!byWorker || byWorker.size === 0) return;
-    if (deliveringParents.has(parentSessionKey) || isParentBusy(parentSessionKey)) return;
     if (reportQueue.getPending(parentSessionKey).length > 0) return;
+    // Check activeKswarmHolds BEFORE isParentBusy so in-flight KSwarm turns receive checks cleanly.
+    const kswarmHold = activeKswarmHolds.get(parentSessionKey);
+    if (kswarmHold && !kswarmHold.signal.aborted) {
+      if (kswarmHold.state === 'holding' && kswarmHold.resolveHold) {
+        const wake = kswarmHold.resolveHold;
+        kswarmHold.resolveHold = null;
+        wake({ kind: 'wakeup' });
+      }
+      return;
+    }
+    if (deliveringParents.has(parentSessionKey) || isParentBusy(parentSessionKey)) return;
     const checks = [...byWorker.values()];
     pendingChecksByParent.delete(parentSessionKey);
     void deliverChecksToParent(parentSessionKey, checks);
@@ -3195,6 +3566,7 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     const now = Date.now();
     const checksByParent = new Map<string, PendingDispatchCheck[]>();
     const parentsWithAlertChange = new Set<string>();
+    const kswarmParentsToNotify = new Set<string>();
 
     for (const entry of inflightDispatches.values()) {
       if (entry.settled || entry.cancelled) continue;
@@ -3204,6 +3576,21 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
         entry.lastProgressFingerprint = fp;
         entry.lastActivityAt = now;
         syncParentBackgroundJobs(entry.parentSessionKey);
+        if (entry.isKswarm && entry.swarmId && entry.swarmMember) {
+          const usageSummary = summarizeUsage(snap?.usage);
+          kswarmStore.recordWorkerProgress({
+            parentSessionKey: entry.parentSessionKey,
+            swarmId: entry.swarmId,
+            member: entry.swarmMember,
+            tools: toKswarmTools(snap?.toolCalls),
+            durationMs: Math.max(0, now - entry.startedAt),
+            ...(usageSummary?.totalTokens !== undefined ? { totalTokens: usageSummary.totalTokens } : {}),
+          });
+          kswarmParentsToNotify.add(entry.parentSessionKey);
+        }
+      } else if (entry.isKswarm && activeKswarmHolds.has(entry.parentSessionKey)) {
+        // Periodic kernel subagent heartbeat keeps `lastPatchAt` fresh so UI stall warning stays hidden.
+        kswarmParentsToNotify.add(entry.parentSessionKey);
       }
 
       const cliCfg = getCliConfig(entry.binding.parentAgent);
@@ -3282,8 +3669,12 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
         textPreview: extractTextPreview(snap?.text),
       };
 
-      // Coalesce pending checks when parent is currently busy instead of dropping them!
-      if (isParentBusy(entry.parentSessionKey) || deliveringParents.has(entry.parentSessionKey)) {
+      // Coalesce pending checks when parent is currently busy or held in KSwarm instead of dropping them!
+      if (
+        activeKswarmHolds.has(entry.parentSessionKey) ||
+        isParentBusy(entry.parentSessionKey) ||
+        deliveringParents.has(entry.parentSessionKey)
+      ) {
         queuePendingCheck(entry.parentSessionKey, check);
         continue;
       }
@@ -3292,6 +3683,10 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
       const list = checksByParent.get(entry.parentSessionKey) ?? [];
       list.push(check);
       checksByParent.set(entry.parentSessionKey, list);
+    }
+
+    for (const pKey of kswarmParentsToNotify) {
+      notifyKswarmSnapshot(pKey);
     }
 
     for (const pKey of parentsWithAlertChange) {
@@ -3378,17 +3773,35 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
       // Keep reusable slot intact so worker context/history is preserved for inspection or follow-up.
       inflight.binding.status = 'idle';
       inflight.binding.lastUsedAt = Date.now();
-      recordRecentWorker(
-        inflight.parentSessionKey,
-        progressBefore,
-        'stopped',
-        typeof raw.reason === 'string' && raw.reason.trim() ? raw.reason.trim() : 'Stopped',
-      );
+      const stopReason =
+        typeof raw.reason === 'string' && raw.reason.trim() ? raw.reason.trim() : 'Stopped';
+      recordRecentWorker(inflight.parentSessionKey, progressBefore, 'stopped', stopReason);
+      if (inflight.isKswarm && inflight.swarmId && inflight.swarmMember) {
+        kswarmStore.settleWorker({
+          parentSessionKey: inflight.parentSessionKey,
+          swarmId: inflight.swarmId,
+          member: inflight.swarmMember,
+          status: 'killed',
+          unfinished: true,
+          error: stopReason,
+          durationMs: Math.max(0, Date.now() - inflight.startedAt),
+          tools: toKswarmTools(host?.snapshotFor?.(wKey)?.snapshot?.toolCalls),
+          postText: `@coordinator [stopped] ${stopReason}`,
+        });
+        notifyKswarmSnapshot(inflight.parentSessionKey);
+        void cleanupEphemeralWorkerSession(wKey);
+      }
       if (inflight.dagTaskId) {
         taskGraph.markSettled(inflight.parentSessionKey, inflight.dagTaskId, {
           status: 'stopped',
-          error: typeof raw.reason === 'string' && raw.reason.trim() ? raw.reason.trim() : 'Stopped',
+          error: stopReason,
         });
+        // Drop queued payloads for any downstream nodes cascaded to `stopped`.
+        for (const node of taskGraph.getTasks(inflight.parentSessionKey)) {
+          if (node.status === 'stopped') {
+            pendingDagPayloads.delete(dagPayloadKey(inflight.parentSessionKey, node.taskId));
+          }
+        }
         emitSseEvent('board', inflight.parentSessionKey);
       }
     }
@@ -3407,6 +3820,7 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
       ) {
         scheduleParentDelivery(pKey, PARENT_DELIVERY_SETTLE_DELAY_MS);
       }
+      wakeKswarmHoldIfReady(pKey);
       syncMissionActive(pKey);
       if (stopped > 0) {
         emitSseEvent('progress', pKey);
@@ -3783,7 +4197,29 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     const cleanKey = typeof sessionKey === 'string' ? sessionKey.trim() : '';
     if (!cleanKey) return;
 
+    // Intentional ephemeral `/kswarm` worker cleanup after snapshot & wakeup enqueue:
+    // keep anti-recursion `knownWorkerKeys`, pending reports, and kswarm run history intact.
+    if (cleaningEphemeralWorkers.has(cleanKey)) {
+      const binding = workerByKey.get(cleanKey);
+      if (binding) {
+        workerByKey.delete(cleanKey);
+        const idxKey = slotIndexKey(binding.parentSessionKey, binding.slotKey);
+        if (slotToWorkerKey.get(idxKey) === cleanKey) slotToWorkerKey.delete(idxKey);
+      }
+      inflightDispatches.delete(cleanKey);
+      return;
+    }
+
     sessionPolicySig.delete(cleanKey);
+    swarmSessions.delete(cleanKey);
+    activeSwarmIdByParent.delete(cleanKey);
+    kswarmStore.deleteParent(cleanKey);
+    const deletedParentHold = activeKswarmHolds.get(cleanKey);
+    if (deletedParentHold?.resolveHold) {
+      const wake = deletedParentHold.resolveHold;
+      deletedParentHold.resolveHold = null;
+      wake({ kind: 'aborted' });
+    }
 
     const affectedParents = new Set<string>();
     const removedWorkerKeys = new Set<string>();
@@ -3884,6 +4320,7 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
       ) {
         scheduleParentDelivery(pKey, PARENT_DELIVERY_SETTLE_DELAY_MS);
       }
+      wakeKswarmHoldIfReady(pKey);
       syncMissionActive(pKey);
       emitSseEvent('progress', pKey);
     }
@@ -3941,15 +4378,890 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     return false;
   }
 
+  function getHostCommands(agent: string): KswarmHostCommand[] {
+    const cleanAgent = sanitizeIdToken(agent, 48).toLowerCase();
+    if (!cleanAgent || !RUNNABLE_DISPATCH_AGENT_SET.has(cleanAgent)) {
+      return [];
+    }
+    return [{ ...KSWARM_HOST_COMMAND }];
+  }
+
+  function toKswarmTools(toolCalls: DispatchTurnSnapshotLike['toolCalls']): KswarmSubAgentTool[] {
+    if (!Array.isArray(toolCalls) || toolCalls.length === 0) return [];
+    const out: KswarmSubAgentTool[] = [];
+    for (let i = 0; i < toolCalls.length; i += 1) {
+      const tc = toolCalls[i];
+      if (!tc || typeof tc !== 'object') continue;
+      const name = typeof tc.name === 'string' && tc.name.trim() ? tc.name.trim() : 'tool';
+      const status = typeof tc.status === 'string' && tc.status.trim() ? tc.status.trim() : 'done';
+      const summary =
+        typeof tc.summary === 'string' && tc.summary.trim()
+          ? tc.summary.trim().slice(0, 140)
+          : undefined;
+      const id =
+        typeof tc.id === 'string' && tc.id.trim()
+          ? tc.id.trim()
+          : `${name}-${i}`;
+      out.push({ id, name, status, ...(summary ? { summary } : {}) });
+    }
+    return out;
+  }
+
+  function notifyKswarmSnapshot(parentSessionKey: string): void {
+    const cleanKey = typeof parentSessionKey === 'string' ? parentSessionKey.trim() : '';
+    if (!cleanKey || disposed) return;
+    const hold = activeKswarmHolds.get(cleanKey);
+    if (hold) {
+      const subs = getKswarmSubAgents(cleanKey, { taskId: hold.taskId });
+      if (subs && subs.length > 0) {
+        for (const subagent of subs) {
+          try {
+            hold.emit({ type: 'subagent', subagent });
+          } catch {
+            // ignore emit errors
+          }
+        }
+      }
+      return;
+    }
+    try {
+      host?.pushKswarmSnapshot?.(cleanKey);
+    } catch {
+      // ignore snapshot push errors
+    }
+  }
+
+  async function cleanupEphemeralWorkerSession(workerSessionKey: string): Promise<void> {
+    if (!workerSessionKey) return;
+    if (typeof host?.deleteSession !== 'function') {
+      // Keep hidden in oneShotSessions when host cannot delete ephemeral sessions.
+      return;
+    }
+    cleaningEphemeralWorkers.add(workerSessionKey);
+    try {
+      await host.deleteSession(workerSessionKey);
+      host.oneShotSessions?.delete(workerSessionKey);
+    } catch {
+      // On delete failure, leave in oneShotSessions so worker never leaks into sidebar.
+    } finally {
+      cleaningEphemeralWorkers.delete(workerSessionKey);
+    }
+  }
+
+  function readKswarmBoard(
+    sessionKey: string | null | undefined,
+    swarmId: string | null | undefined,
+    afterSeq = 0,
+  ): KswarmBoardPayload | null {
+    const cleanKey = typeof sessionKey === 'string' ? sessionKey.trim() : '';
+    const cleanId = typeof swarmId === 'string' ? swarmId.trim() : '';
+    if (!cleanKey || !cleanId) return null;
+    const board = kswarmStore.readBoard(cleanKey, cleanId, afterSeq);
+    if (!board) return null;
+    const liveResolver = buildLiveMemberResolver(cleanKey);
+    const subAgents = kswarmStore.buildSubAgentsForRun(cleanKey, cleanId, liveResolver);
+    return subAgents.length > 0 ? { ...board, subAgents } : board;
+  }
+
+  function buildLiveMemberResolver(parentSessionKey: string) {
+    return (conversationId: string) => {
+      const inflight = inflightDispatches.get(conversationId);
+      if (inflight && inflight.parentSessionKey === parentSessionKey && !inflight.settled && !inflight.cancelled) {
+        const snap = host?.snapshotFor?.(conversationId)?.snapshot ?? null;
+        const usageSummary = summarizeUsage(snap?.usage);
+        return {
+          status: 'running' as const,
+          waiting: false,
+          tools: toKswarmTools(snap?.toolCalls),
+          durationMs: Math.max(0, Date.now() - inflight.startedAt),
+          ...(usageSummary?.totalTokens !== undefined ? { totalTokens: usageSummary.totalTokens } : {}),
+        };
+      }
+      return null;
+    };
+  }
+
+  function getKswarmSubAgents(
+    sessionKey: string | null | undefined,
+    snapshot?: DispatchTurnSnapshotLike | null,
+  ): KswarmSubAgent[] | null {
+    const cleanKey = typeof sessionKey === 'string' ? sessionKey.trim() : '';
+    if (!cleanKey || disposed) return null;
+    const runs = kswarmStore.listRuns(cleanKey);
+    if (runs.length === 0) return null;
+
+    const snapTaskId =
+      typeof snapshot?.taskId === 'string' && snapshot.taskId.trim() ? snapshot.taskId.trim() : null;
+    const snapStartedAt =
+      typeof snapshot?.startedAt === 'number' && Number.isFinite(snapshot.startedAt)
+        ? snapshot.startedAt
+        : null;
+
+    const matched = runs.filter((r) => {
+      if (snapTaskId && r.triggerTaskId) return r.triggerTaskId === snapTaskId;
+      if (!snapTaskId) return true;
+      if (snapStartedAt !== null) return r.createdAtMs >= snapStartedAt - 2000;
+      return activeSwarmIdByParent.get(cleanKey) === r.swarmId;
+    });
+    if (matched.length === 0) return null;
+
+    const liveResolver = buildLiveMemberResolver(cleanKey);
+    const out: KswarmSubAgent[] = [];
+    for (const run of matched) {
+      out.push(...kswarmStore.buildSubAgentsForRun(cleanKey, run.swarmId, liveResolver));
+    }
+    return out.length > 0 ? out : null;
+  }
+
+  function decorateHistoryTurns(
+    sessionKey: string | null | undefined,
+    turns: unknown[],
+  ): unknown[] {
+    const cleanKey = typeof sessionKey === 'string' ? sessionKey.trim() : '';
+    if (!cleanKey || !Array.isArray(turns) || turns.length === 0) return turns;
+    const runs = kswarmStore.listRuns(cleanKey);
+    if (runs.length === 0) return turns;
+
+    const liveResolver = buildLiveMemberResolver(cleanKey);
+    const nextTurns = turns.slice();
+    const touchedIdx = new Map<number, Record<string, unknown>>();
+
+    for (const run of runs) {
+      const subs = kswarmStore.buildSubAgentsForRun(cleanKey, run.swarmId, liveResolver);
+      if (subs.length === 0) continue;
+
+      let targetIdx = -1;
+      if (run.triggerTaskId) {
+        targetIdx = nextTurns.findIndex(
+          (t) => t && typeof t === 'object' && (t as Record<string, unknown>).taskId === run.triggerTaskId,
+        );
+      }
+      if (targetIdx < 0) {
+        let bestIdx = -1;
+        for (let i = 0; i < nextTurns.length; i += 1) {
+          const rec = nextTurns[i] as Record<string, unknown> | null;
+          if (!rec || typeof rec !== 'object') continue;
+          const started = typeof rec.startedAt === 'number' ? rec.startedAt : 0;
+          const updated = typeof rec.updatedAt === 'number' ? rec.updatedAt : started;
+          if (started > 0 && run.createdAtMs >= started - 5000 && run.createdAtMs <= updated + 60_000) {
+            targetIdx = i;
+            break;
+          }
+          if (started > 0 && started <= run.createdAtMs) {
+            bestIdx = i;
+          }
+        }
+        if (targetIdx < 0) targetIdx = bestIdx >= 0 ? bestIdx : nextTurns.length - 1;
+      }
+      if (targetIdx < 0) continue;
+
+      const base = touchedIdx.get(targetIdx) ?? { ...(nextTurns[targetIdx] as Record<string, unknown>) };
+      const existingSubs = Array.isArray(base.subAgents) ? (base.subAgents as Array<Record<string, unknown>>) : [];
+      const byId = new Map<string, Record<string, unknown>>();
+      for (const s of existingSubs) {
+        if (s && typeof s.id === 'string') byId.set(s.id, s);
+      }
+      const addedIds: string[] = [];
+      for (const s of subs) {
+        const prev = byId.get(s.id);
+        if (!prev) addedIds.push(s.id);
+        byId.set(s.id, {
+          ...(prev && prev.textAt !== undefined ? { textAt: prev.textAt } : {}),
+          ...(prev && prev.backAt !== undefined ? { backAt: prev.backAt } : {}),
+          ...(s as unknown as Record<string, unknown>),
+        });
+      }
+      base.subAgents = [...byId.values()];
+      if (addedIds.length > 0 && Array.isArray(base.segments)) {
+        const existingSegments = base.segments as Array<Record<string, unknown>>;
+        const alreadyListedIds = new Set<string>();
+        for (const seg of existingSegments) {
+          if (seg && typeof seg === 'object' && seg.kind === 'agents' && Array.isArray(seg.ids)) {
+            for (const id of seg.ids) {
+              if (typeof id === 'string') alreadyListedIds.add(id);
+            }
+          }
+        }
+        const missingIds = addedIds.filter((id) => !alreadyListedIds.has(id));
+        if (missingIds.length > 0) {
+          const existingAgentsSegIdx = existingSegments.findIndex(
+            (seg) =>
+              seg &&
+              typeof seg === 'object' &&
+              seg.kind === 'agents' &&
+              Array.isArray(seg.ids) &&
+              (seg.ids as unknown[]).some(
+                (id) => typeof id === 'string' && id.startsWith(`kswarm:${run.swarmId}:`),
+              ),
+          );
+          if (existingAgentsSegIdx >= 0) {
+            base.segments = existingSegments.map((seg, idx) =>
+              idx === existingAgentsSegIdx
+                ? { ...seg, ids: [...(seg.ids as string[]), ...missingIds] }
+                : seg,
+            );
+          } else {
+            base.segments = [...existingSegments, { kind: 'agents', ids: missingIds }];
+          }
+        }
+      }
+      touchedIdx.set(targetIdx, base);
+      nextTurns[targetIdx] = base;
+    }
+
+    return nextTurns;
+  }
+
+  function getActiveParentTaskId(sessionKey: string): string | null {
+    const hold = activeKswarmHolds.get(sessionKey);
+    if (hold) return hold.taskId;
+    const snap = host?.snapshotFor?.(sessionKey)?.snapshot;
+    if (
+      snap &&
+      typeof snap.taskId === 'string' &&
+      snap.taskId.trim() &&
+      (snap.phase === 'streaming' || snap.phase === 'queued' || snap.phase === 'running')
+    ) {
+      return snap.taskId.trim();
+    }
+    return null;
+  }
+
+  function activateSwarmSession(sessionKey: string | null | undefined): void {
+    const cleanKey = typeof sessionKey === 'string' ? sessionKey.trim() : '';
+    if (!cleanKey) return;
+    if (isDelegatedWorker(cleanKey)) return;
+    const parsed = splitSessionKey(cleanKey);
+    if (parsed && isInternalBackgroundSession(parsed.agent, cleanKey)) return;
+    swarmSessions.add(cleanKey);
+    if (pendingTurn1SwarmGoal !== null) {
+      const goal = pendingTurn1SwarmGoal;
+      pendingTurn1SwarmGoal = null;
+      const run = kswarmStore.createRun({
+        parentSessionKey: cleanKey,
+        goal,
+        coordinatorAgent: parsed?.agent,
+        triggerTaskId: getActiveParentTaskId(cleanKey),
+      });
+      activeSwarmIdByParent.set(cleanKey, run.swarmId);
+    }
+  }
+
+  function isKswarmSession(sessionKey: string | null | undefined): boolean {
+    const cleanKey = typeof sessionKey === 'string' ? sessionKey.trim() : '';
+    if (!cleanKey || disposed || isDelegatedWorker(cleanKey)) return false;
+    return swarmSessions.has(cleanKey);
+  }
+
+  function hasKswarmHold(sessionKey: string | null | undefined): boolean {
+    const cleanKey = typeof sessionKey === 'string' ? sessionKey.trim() : '';
+    if (!cleanKey || disposed) return false;
+    const hold = activeKswarmHolds.get(cleanKey);
+    return Boolean(hold && !hold.signal.aborted);
+  }
+
+  function hasActiveKswarmWork(parentSessionKey: string): boolean {
+    if (countRunningWorkersForParent(parentSessionKey) > 0) return true;
+    if ((pendingLaunchCountByParent.get(parentSessionKey) ?? 0) > 0) return true;
+    if ((settlingWorkerCountByParent.get(parentSessionKey) ?? 0) > 0) return true;
+    if (taskGraph.getReadyTasks(parentSessionKey).length > 0) return true;
+    return false;
+  }
+
+  function tryDrainKswarmWakeup(parentSessionKey: string): string | null {
+    const queuedItems = reportQueue.getPending(parentSessionKey);
+    if (queuedItems.length > 0) {
+      const runningSiblings = countRunningWorkersForParent(parentSessionKey);
+      const launchingSiblings = pendingLaunchCountByParent.get(parentSessionKey) ?? 0;
+      const settlingSiblings = settlingWorkerCountByParent.get(parentSessionKey) ?? 0;
+      const hasErrorReport = queuedItems.some((item) => item.payload.status === 'error');
+      if ((runningSiblings > 0 || launchingSiblings > 0 || settlingSiblings > 0) && !hasErrorReport) {
+        return null;
+      }
+      clearParentDeliveryTimer(parentSessionKey);
+      parentRetryCounts.delete(parentSessionKey);
+      const batch = queuedItems.map((item) => item.payload);
+      const stillRunning = countRunningWorkersForParent(parentSessionKey);
+      for (const item of queuedItems) {
+        reportQueue.ack(parentSessionKey, item.id);
+      }
+      emitSseEvent('progress', parentSessionKey);
+      return formatDispatchWakeupPrompt(batch, stillRunning);
+    }
+
+    const byWorker = pendingChecksByParent.get(parentSessionKey);
+    if (byWorker && byWorker.size > 0) {
+      const checks = [...byWorker.values()];
+      pendingChecksByParent.delete(parentSessionKey);
+      const now = Date.now();
+      for (const c of checks) {
+        const inflight = inflightDispatches.get(c.workerSessionKey);
+        if (inflight) {
+          inflight.lastCheckSentAt = now;
+        }
+      }
+      return formatDispatchCheckPrompt(checks);
+    }
+
+    return null;
+  }
+
+  function wakeKswarmHoldIfReady(parentSessionKey: string): void {
+    const hold = activeKswarmHolds.get(parentSessionKey);
+    if (!hold || hold.signal.aborted || hold.state !== 'holding' || !hold.resolveHold) {
+      return;
+    }
+    const pendingReports = reportQueue.getPending(parentSessionKey);
+    if (pendingReports.length > 0) {
+      const running = countRunningWorkersForParent(parentSessionKey);
+      const launching = pendingLaunchCountByParent.get(parentSessionKey) ?? 0;
+      const settling = settlingWorkerCountByParent.get(parentSessionKey) ?? 0;
+      const hasErr = pendingReports.some((item) => item.payload.status === 'error');
+      if (hasErr || (running === 0 && launching === 0 && settling === 0)) {
+        const wake = hold.resolveHold;
+        hold.resolveHold = null;
+        wake({ kind: 'wakeup' });
+      }
+      return;
+    }
+    if ((pendingChecksByParent.get(parentSessionKey)?.size ?? 0) > 0) {
+      const wake = hold.resolveHold;
+      hold.resolveHold = null;
+      wake({ kind: 'wakeup' });
+      return;
+    }
+    if (!hasActiveKswarmWork(parentSessionKey)) {
+      const wake = hold.resolveHold;
+      hold.resolveHold = null;
+      wake({ kind: 'done' });
+    }
+  }
+
+  function wrapKswarmDriver(
+    sessionKey: string | null | undefined,
+    taskId: string | null | undefined,
+    driver: KswarmDriverLike,
+  ): KswarmDriverLike {
+    const cleanKey = typeof sessionKey === 'string' ? sessionKey.trim() : '';
+    if (!cleanKey || disposed || !driver || typeof driver.run !== 'function') return driver;
+    if (isDelegatedWorker(cleanKey) || !swarmSessions.has(cleanKey)) return driver;
+
+    const cleanTaskId =
+      typeof taskId === 'string' && taskId.trim() ? taskId.trim() : `kswarm-${crypto.randomUUID()}`;
+
+    const wrappedRun = async (
+      initialInput: KswarmDriverRunInput,
+      ctx: KswarmDriverRunContext,
+    ): Promise<KswarmDriverRunResult> => {
+      if (disposed || isDelegatedWorker(cleanKey) || !swarmSessions.has(cleanKey)) {
+        return driver.run(initialInput, ctx);
+      }
+
+      const existingSwarmId = activeSwarmIdByParent.get(cleanKey);
+      if (existingSwarmId) {
+        kswarmStore.setTriggerTaskId(cleanKey, existingSwarmId, cleanTaskId);
+      }
+
+      const hold: KswarmTurnHold = {
+        sessionKey: cleanKey,
+        taskId: cleanTaskId,
+        state: 'running_round',
+        emit: (ev) => ctx.emit(ev),
+        signal: ctx.signal,
+        pendingSteers: [],
+        resolveHold: null,
+      };
+      activeKswarmHolds.set(cleanKey, hold);
+
+      let round = 0;
+      let driverSteerFn: KswarmSteerFn | null = null;
+      let lastSessionId: string | null =
+        typeof initialInput.sessionId === 'string' && initialInput.sessionId.trim()
+          ? initialInput.sessionId.trim()
+          : null;
+      let lastAnchor: unknown = undefined;
+      let accumulatedText = '';
+      let accumulatedReasoning = '';
+      let completedRoundsUsage: Record<string, unknown> | undefined = undefined;
+      let totalHeldMs = 0;
+      let sawTextDone = false;
+      let sawReasoningDone = false;
+      let lastRes: KswarmDriverRunResult = { ok: true, text: '' };
+      let abortedByHold = false;
+      const prevRoundToolIds = new Set<string>();
+
+      const unifiedSteerFn: KswarmSteerFn = async (text, attachments) => {
+        if (disposed || ctx.signal.aborted || activeKswarmHolds.get(cleanKey) !== hold) {
+          return false;
+        }
+        if (hold.state === 'running_round' && driverSteerFn) {
+          try {
+            const delegated = await driverSteerFn(text, attachments);
+            if (delegated !== false) {
+              return delegated;
+            }
+          } catch {
+            // Fall through to queue steer if native mid-round steer fails at round boundary.
+          }
+          if (disposed || ctx.signal.aborted || activeKswarmHolds.get(cleanKey) !== hold) {
+            return false;
+          }
+        }
+        hold.pendingSteers.push({
+          text,
+          ...(Array.isArray(attachments) && attachments.length > 0
+            ? { attachments: [...attachments] }
+            : {}),
+        });
+        if (hold.state === 'holding' && hold.resolveHold) {
+          const wake = hold.resolveHold;
+          hold.resolveHold = null;
+          wake({ kind: 'steer' });
+        }
+        return 'queued';
+      };
+
+      ctx.registerSteer?.(unifiedSteerFn);
+
+      const waitForHoldWake = (): Promise<KswarmHoldWakeAction> => {
+        if (ctx.signal.aborted || disposed) {
+          return Promise.resolve({ kind: 'aborted' });
+        }
+        return new Promise<KswarmHoldWakeAction>((resolve) => {
+          let settled = false;
+          const finish = (action: KswarmHoldWakeAction) => {
+            if (settled) return;
+            settled = true;
+            if (hold.resolveHold === finish) {
+              hold.resolveHold = null;
+            }
+            ctx.signal.removeEventListener('abort', onAbort);
+            resolve(action);
+          };
+          const onAbort = () => finish({ kind: 'aborted' });
+          hold.resolveHold = finish;
+          ctx.signal.addEventListener('abort', onAbort, { once: true });
+        });
+      };
+
+      const executeRound = async (roundInput: KswarmDriverRunInput): Promise<KswarmDriverRunResult> => {
+        round += 1;
+        hold.state = 'running_round';
+        driverSteerFn = null;
+
+        let roundEmittedText = false;
+        let roundEmittedReasoning = false;
+        let currentRoundUsage: Record<string, unknown> | null = null;
+        const currentRoundToolIdMap = new Map<string, string>();
+
+        const roundCtx: KswarmDriverRunContext = {
+          ...ctx,
+          registerSteer: (fn: KswarmSteerFn) => {
+            driverSteerFn = fn;
+          },
+          emit: (ev: KswarmDriverEvent) => {
+            if (!ev || typeof ev !== 'object') return;
+            switch (ev.type) {
+              case 'session': {
+                if (typeof ev.sessionId === 'string' && ev.sessionId.trim()) {
+                  lastSessionId = ev.sessionId.trim();
+                }
+                ctx.emit(ev);
+                return;
+              }
+              case 'text':
+              case 'textDelta': {
+                const rawDelta = typeof ev.delta === 'string' ? ev.delta : '';
+                if (rawDelta.length > 0) {
+                  let delta = rawDelta;
+                  if (round >= 2 && !roundEmittedText && accumulatedText.length > 0) {
+                    delta = computeParagraphSeparator(accumulatedText, delta) + delta;
+                  }
+                  roundEmittedText = true;
+                  accumulatedText += delta;
+                  ctx.emit(delta === rawDelta && ev.type === 'text' ? ev : { ...ev, type: 'text', delta });
+                } else {
+                  ctx.emit(ev.type === 'text' ? ev : { ...ev, type: 'text' });
+                }
+                return;
+              }
+              case 'reasoning':
+              case 'reasoningDelta': {
+                const rawDelta = typeof ev.delta === 'string' ? ev.delta : '';
+                if (rawDelta.length > 0) {
+                  let delta = rawDelta;
+                  if (round >= 2 && !roundEmittedReasoning && accumulatedReasoning.length > 0) {
+                    delta = computeParagraphSeparator(accumulatedReasoning, delta) + delta;
+                  }
+                  roundEmittedReasoning = true;
+                  accumulatedReasoning += delta;
+                  ctx.emit(
+                    delta === rawDelta && ev.type === 'reasoning'
+                      ? ev
+                      : { ...ev, type: 'reasoning', delta },
+                  );
+                } else {
+                  ctx.emit(ev.type === 'reasoning' ? ev : { ...ev, type: 'reasoning' });
+                }
+                return;
+              }
+              case 'textDone': {
+                sawTextDone = true;
+                return;
+              }
+              case 'reasoningDone': {
+                sawReasoningDone = true;
+                return;
+              }
+              case 'tool': {
+                const call =
+                  ev.call && typeof ev.call === 'object' ? (ev.call as Record<string, unknown>) : null;
+                if (call && typeof call.id === 'string' && call.id.length > 0) {
+                  const rawId = call.id;
+                  let mappedId = currentRoundToolIdMap.get(rawId);
+                  if (!mappedId) {
+                    if (round >= 2 && prevRoundToolIds.has(rawId)) {
+                      mappedId = `r${round}:${rawId}`;
+                      while (prevRoundToolIds.has(mappedId)) {
+                        mappedId = `r${round}:${mappedId}`;
+                      }
+                    } else {
+                      mappedId = rawId;
+                    }
+                    currentRoundToolIdMap.set(rawId, mappedId);
+                  }
+                  ctx.emit(mappedId === rawId ? ev : { ...ev, call: { ...call, id: mappedId } });
+                } else {
+                  ctx.emit(ev);
+                }
+                return;
+              }
+              case 'usage': {
+                if (ev.usage && typeof ev.usage === 'object' && !Array.isArray(ev.usage)) {
+                  currentRoundUsage = mergeWithinRoundUsage(
+                    currentRoundUsage,
+                    ev.usage as Record<string, unknown>,
+                  );
+                  const combined = combineAcrossRoundsUsage(completedRoundsUsage, currentRoundUsage);
+                  ctx.emit({ ...ev, usage: combined });
+                } else {
+                  ctx.emit(ev);
+                }
+                return;
+              }
+              default: {
+                ctx.emit(ev);
+                return;
+              }
+            }
+          },
+        };
+
+        let res: KswarmDriverRunResult;
+        try {
+          res = await driver.run(roundInput, roundCtx);
+        } finally {
+          driverSteerFn = null;
+        }
+
+        if (typeof res.sessionId === 'string' && res.sessionId.trim()) {
+          lastSessionId = res.sessionId.trim();
+        }
+        if (res.anchor !== undefined && res.anchor !== null) {
+          lastAnchor = res.anchor;
+        }
+        if (!roundEmittedText && typeof res.text === 'string' && res.text.trim().length > 0) {
+          const sep =
+            round >= 2 && accumulatedText.length > 0
+              ? computeParagraphSeparator(accumulatedText, res.text)
+              : '';
+          const delta = sep + res.text;
+          accumulatedText += delta;
+          ctx.emit({ type: 'text', delta });
+        }
+        if (!roundEmittedReasoning && typeof res.reasoning === 'string' && res.reasoning.trim().length > 0) {
+          const sep =
+            round >= 2 && accumulatedReasoning.length > 0
+              ? computeParagraphSeparator(accumulatedReasoning, res.reasoning)
+              : '';
+          const delta = sep + res.reasoning;
+          accumulatedReasoning += delta;
+          ctx.emit({ type: 'reasoning', delta });
+        }
+        if (res.usage && typeof res.usage === 'object' && !Array.isArray(res.usage)) {
+          currentRoundUsage = mergeWithinRoundUsage(
+            currentRoundUsage,
+            res.usage as Record<string, unknown>,
+          );
+        }
+        completedRoundsUsage = combineAcrossRoundsUsage(completedRoundsUsage, currentRoundUsage);
+        if (round >= 2 && completedRoundsUsage) {
+          ctx.emit({ type: 'usage', usage: completedRoundsUsage });
+        }
+        if (typeof res.heldMs === 'number' && Number.isFinite(res.heldMs) && res.heldMs > 0) {
+          totalHeldMs += res.heldMs;
+        }
+
+        let mappedRes = res;
+        if (Array.isArray(res.detached) && res.detached.length > 0 && currentRoundToolIdMap.size > 0) {
+          mappedRes = {
+            ...res,
+            detached: res.detached.map((id) => currentRoundToolIdMap.get(id) ?? id),
+          };
+        }
+        for (const [rawId, mappedId] of currentRoundToolIdMap) {
+          prevRoundToolIds.add(rawId);
+          prevRoundToolIds.add(mappedId);
+        }
+        return mappedRes;
+      };
+
+      try {
+        lastRes = await executeRound(initialInput);
+
+        while (!ctx.signal.aborted && !disposed && lastRes.ok) {
+          // Priority 1: queued user mid-swarm steer -> emit steerTaken and run Steer Round.
+          if (hold.pendingSteers.length > 0) {
+            const steer = hold.pendingSteers.shift()!;
+            ctx.emit({ type: 'steerTaken', text: steer.text, round: true });
+            const effectiveSessionId = lastSessionId || initialInput.sessionId || null;
+            lastRes = await executeRound({
+              ...initialInput,
+              sessionId: effectiveSessionId,
+              fork: null,
+              rewind: null,
+              prompt: steer.text,
+              attachments: steer.attachments ?? [],
+            });
+            continue;
+          }
+
+          // Priority 2: Wait-All barrier satisfied (or error report / watchdog check ready) -> Synthesis Round.
+          const wakeupPrompt = tryDrainKswarmWakeup(cleanKey);
+          if (wakeupPrompt !== null) {
+            const effectiveSessionId = lastSessionId || initialInput.sessionId || null;
+            lastRes = await executeRound({
+              ...initialInput,
+              sessionId: effectiveSessionId,
+              fork: null,
+              rewind: null,
+              prompt: `<kswarm-wakeup>\n${wakeupPrompt}`,
+              attachments: [],
+            });
+            continue;
+          }
+
+          // Priority 3: KSwarm still has active workers / launches / settling / ready DAG tasks -> hold in-flight.
+          if (hasActiveKswarmWork(cleanKey)) {
+            hold.state = 'holding';
+            const holdStart = Date.now();
+            const action = await waitForHoldWake();
+            totalHeldMs += Math.max(0, Date.now() - holdStart);
+            if (action.kind === 'aborted' || ctx.signal.aborted || disposed) {
+              abortedByHold = true;
+              break;
+            }
+            continue;
+          }
+
+          // Priority 4: All workers, reports, checks, and steers finished -> settle unified turn cleanly!
+          break;
+        }
+
+        const isAborted = abortedByHold || ctx.signal.aborted;
+        if (isAborted) {
+          if (!stoppingParents.has(cleanKey)) {
+            onParentStopped(cleanKey);
+          }
+          const unconsumedSteers = [
+            ...(Array.isArray(lastRes.unconsumedSteers) ? lastRes.unconsumedSteers : []),
+            ...hold.pendingSteers.map((s) => s.text),
+          ];
+          const abortReason =
+            typeof ctx.signal.reason === 'string' && ctx.signal.reason.trim()
+              ? ctx.signal.reason.trim()
+              : lastRes.ok
+                ? 'Interrupted by user.'
+                : lastRes.error || 'Interrupted by user.';
+          return {
+            ...lastRes,
+            ok: false,
+            text: accumulatedText,
+            ...(accumulatedReasoning ? { reasoning: accumulatedReasoning } : {}),
+            ...(lastSessionId ? { sessionId: lastSessionId } : {}),
+            ...(lastAnchor !== undefined ? { anchor: lastAnchor } : {}),
+            ...(completedRoundsUsage ? { usage: completedRoundsUsage } : {}),
+            ...(totalHeldMs > 0 ? { heldMs: Math.round(totalHeldMs) } : {}),
+            error: abortReason,
+            stopReason: lastRes.ok ? 'interrupted' : lastRes.stopReason || 'interrupted',
+            ...(unconsumedSteers.length > 0 ? { unconsumedSteers } : {}),
+          };
+        }
+
+        if (!lastRes.ok) {
+          const unconsumedSteers = [
+            ...(Array.isArray(lastRes.unconsumedSteers) ? lastRes.unconsumedSteers : []),
+            ...hold.pendingSteers.map((s) => s.text),
+          ];
+          return {
+            ...lastRes,
+            ok: false,
+            text: accumulatedText,
+            ...(accumulatedReasoning ? { reasoning: accumulatedReasoning } : {}),
+            ...(lastSessionId ? { sessionId: lastSessionId } : {}),
+            ...(lastAnchor !== undefined ? { anchor: lastAnchor } : {}),
+            ...(completedRoundsUsage ? { usage: completedRoundsUsage } : {}),
+            ...(totalHeldMs > 0 ? { heldMs: Math.round(totalHeldMs) } : {}),
+            ...(unconsumedSteers.length > 0 ? { unconsumedSteers } : {}),
+          };
+        }
+
+        if (sawTextDone) {
+          ctx.emit({ type: 'textDone' });
+        }
+        if (sawReasoningDone) {
+          ctx.emit({ type: 'reasoningDone' });
+        }
+
+        return {
+          ...lastRes,
+          ok: true,
+          text: accumulatedText,
+          ...(accumulatedReasoning ? { reasoning: accumulatedReasoning } : {}),
+          ...(lastSessionId ? { sessionId: lastSessionId } : {}),
+          ...(lastAnchor !== undefined ? { anchor: lastAnchor } : {}),
+          ...(completedRoundsUsage ? { usage: completedRoundsUsage } : {}),
+          ...(totalHeldMs > 0 ? { heldMs: Math.round(totalHeldMs) } : {}),
+        };
+      } finally {
+        if (activeKswarmHolds.get(cleanKey) === hold) {
+          activeKswarmHolds.delete(cleanKey);
+        }
+        syncParentBackgroundJobs(cleanKey);
+      }
+    };
+
+    return new Proxy(driver, {
+      get(target, prop) {
+        if (prop === 'run') return wrappedRun;
+        const val = Reflect.get(target, prop);
+        return typeof val === 'function' ? val.bind(target) : val;
+      },
+    });
+  }
+
+  async function expandSwarmPrompt(
+    agent: string,
+    sessionKey: string | null | undefined,
+    prompt: string,
+  ): Promise<KswarmExpandResult> {
+    const parsed = parseKswarmCommand(prompt);
+    if (!parsed.matched) {
+      return { handled: false };
+    }
+
+    const cleanKey = typeof sessionKey === 'string' && sessionKey.trim() ? sessionKey.trim() : null;
+    const keyParsed = cleanKey ? splitSessionKey(cleanKey) : null;
+    const cleanAgent = sanitizeIdToken(keyParsed?.agent || agent, 48).toLowerCase();
+
+    if (
+      cleanKey &&
+      (isDelegatedWorker(cleanKey) ||
+        (!cleanKey.includes(':') && cleanAgent && isDelegatedWorker(`${cleanAgent}:${cleanKey}`)))
+    ) {
+      return {
+        handled: true,
+        error: 'Delegated workers cannot invoke /kswarm recursively.',
+      };
+    }
+
+    if (!cleanAgent || !RUNNABLE_DISPATCH_AGENT_SET.has(cleanAgent)) {
+      return {
+        handled: true,
+        error: `CLI "${cleanAgent || agent}" is not supported for /kswarm orchestration.`,
+      };
+    }
+
+    const cliCfg = getCliConfig(cleanAgent);
+    const runnableIds = getRunnableAgentIds();
+
+    let available = getAvailableAgentsSync();
+    if (available.length === 0 && !cachedCliRows && typeof host?.cliRows === 'function') {
+      available = await detectInstalledRunnableAgents();
+    }
+
+    const pool = mergeSwarmWorkerPool({
+      brainAgent: cleanAgent,
+      configuredTargets: cliCfg.targets,
+      availableAgents: available,
+      runnableIds,
+    });
+
+    if (!parsed.argument.trim()) {
+      return {
+        handled: true,
+        error: buildKswarmUsageMessage(pool),
+      };
+    }
+
+    if (cleanKey) {
+      activateSwarmSession(cleanKey);
+      const run = kswarmStore.createRun({
+        parentSessionKey: cleanKey,
+        goal: parsed.argument,
+        coordinatorAgent: cleanAgent,
+        triggerTaskId: getActiveParentTaskId(cleanKey),
+      });
+      activeSwarmIdByParent.set(cleanKey, run.swarmId);
+    } else {
+      pendingTurn1SwarmGoal = parsed.argument;
+    }
+
+    const maxConcurrency = clampDispatchMaxConcurrency(cliCfg.maxConcurrency);
+    const expanded = buildKswarmCoordinatorPrompt({
+      goal: parsed.argument,
+      brainAgent: cleanAgent,
+      pool,
+      maxConcurrency,
+    });
+
+    return {
+      handled: true,
+      prompt: expanded,
+      activate: true,
+      sessionKey: cleanKey,
+    };
+  }
+
   function getActiveTargetsForBrain(sessionKey: string | null | undefined): {
     parentAgent: string;
     cliCfg: CliDispatchConfig;
     activeTargets: DispatchTargetConfig[];
   } | null {
-    const parsed = splitSessionKey(sessionKey);
+    const cleanKey = typeof sessionKey === 'string' ? sessionKey.trim() : '';
+    const parsed = splitSessionKey(cleanKey);
     if (!parsed) return null;
-    if (isDelegatedWorker(sessionKey)) return null;
-    if (isInternalBackgroundSession(parsed.agent, sessionKey)) return null;
+    if (isDelegatedWorker(cleanKey)) return null;
+    if (isInternalBackgroundSession(parsed.agent, cleanKey)) return null;
+    if (swarmSessions.has(cleanKey)) {
+      const rawCfg = getCliConfig(parsed.agent);
+      const cliCfg: CliDispatchConfig = {
+        ...createDefaultCliDispatchConfig(),
+        ...rawCfg,
+        enabled: true,
+        // `/kswarm` workers are strictly ephemeral one-shot sessions (zero sidebar clutter).
+        reuseSession: false,
+        maxConcurrency: rawCfg.maxConcurrency ?? DEFAULT_MAX_CONCURRENCY,
+      };
+      const activeTargets = mergeSwarmWorkerPool({
+        brainAgent: parsed.agent,
+        configuredTargets: rawCfg.targets,
+        availableAgents: getAvailableAgentsSync(),
+        runnableIds: getRunnableAgentIds(),
+      });
+      if (activeTargets.length === 0) return null;
+      return { parentAgent: parsed.agent, cliCfg, activeTargets };
+    }
     return getActiveTargetsForAgent(parsed.agent);
   }
 
@@ -3993,7 +5305,16 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     const parsed = rawKey ? splitSessionKey(rawKey) : null;
     const effectiveAgent = parsed?.agent || cleanAgent;
     if (!effectiveAgent) return '0';
-    const active = getActiveTargetsForAgent(effectiveAgent);
+    const swarmKey = rawKey
+      ? swarmSessions.has(rawKey)
+        ? rawKey
+        : !rawKey.includes(':') && cleanAgent && swarmSessions.has(`${cleanAgent}:${rawKey}`)
+          ? `${cleanAgent}:${rawKey}`
+          : ''
+      : '';
+    const active = swarmKey
+      ? getActiveTargetsForBrain(swarmKey)
+      : getActiveTargetsForAgent(effectiveAgent);
     if (!active) return '0';
     const sorted = active.activeTargets
       .slice()
@@ -4108,14 +5429,15 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
   function getTools(sessionKey: string | null | undefined): DispatchMcpToolDefinition[] {
     const cleanKey = typeof sessionKey === 'string' ? sessionKey.trim() : '';
     if (!cleanKey) return [];
-    const parsed = splitSessionKey(cleanKey);
-    if (isInternalBackgroundSession(parsed?.agent || '', cleanKey)) return [];
 
-    // Strict anti-recursion: delegated workers ONLY receive shared blackboard tools,
-    // NEVER dispatch_agent / inspect / steer / stop / reset!
+    // Strict anti-recursion: delegated workers (including ephemeral `/kswarm` workers held in
+    // `oneShotSessions`) ONLY receive shared blackboard tools, NEVER dispatch/inspect/steer/stop/reset!
     if (isDelegatedWorker(cleanKey)) {
       return buildBlackboardTools();
     }
+
+    const parsed = splitSessionKey(cleanKey);
+    if (isInternalBackgroundSession(parsed?.agent || '', cleanKey)) return [];
 
     const active = getActiveTargetsForBrain(cleanKey);
     if (!active) return [];
@@ -4464,26 +5786,41 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
   async function deliverReportsToParent(parentSessionKey: string): Promise<void> {
     if (disposed) return;
     if (deliveringParents.has(parentSessionKey)) return;
-    if (typeof host?.prompt !== 'function') return;
 
     const queuedItems = reportQueue.getPending(parentSessionKey);
     if (queuedItems.length === 0) {
       return;
     }
 
-    if (isParentBusy(parentSessionKey)) {
-      // Wait for parent's onTurnSettled to drain buffered reports when idle.
-      return;
-    }
-
-    // Wait-All Batch Barrier: hold completed reports until all in-flight and concurrently
-    // launching sibling workers for this parent finish, EXCEPT when any buffered report
+    // Wait-All Batch Barrier: hold completed reports until all in-flight, launching, and
+    // settling sibling workers for this parent finish, EXCEPT when any buffered report
     // has `status === 'error'` (smart error escape hatch: wake immediately so the brain
     // can handle/retry the error without waiting blindly for slow siblings).
     const runningSiblings = countRunningWorkersForParent(parentSessionKey);
     const launchingSiblings = pendingLaunchCountByParent.get(parentSessionKey) ?? 0;
+    const settlingSiblings = settlingWorkerCountByParent.get(parentSessionKey) ?? 0;
     const hasErrorReport = queuedItems.some((item) => item.payload.status === 'error');
-    if ((runningSiblings > 0 || launchingSiblings > 0) && !hasErrorReport) {
+    if ((runningSiblings > 0 || launchingSiblings > 0 || settlingSiblings > 0) && !hasErrorReport) {
+      return;
+    }
+
+    // CRITICAL: Check activeKswarmHolds BEFORE isParentBusy (an active KSwarm hold keeps
+    // the parent turn in phase === 'streaming', so isParentBusy is always true!).
+    const kswarmHold = activeKswarmHolds.get(parentSessionKey);
+    if (kswarmHold && !kswarmHold.signal.aborted) {
+      if (kswarmHold.state === 'holding' && kswarmHold.resolveHold) {
+        const wake = kswarmHold.resolveHold;
+        kswarmHold.resolveHold = null;
+        wake({ kind: 'wakeup' });
+      }
+      // If state === 'running_round', the hold loop drains immediately when the round ends.
+      return;
+    }
+
+    if (typeof host?.prompt !== 'function') return;
+
+    if (isParentBusy(parentSessionKey)) {
+      // Wait for parent's onTurnSettled to drain buffered reports when idle.
       return;
     }
 
@@ -4723,14 +6060,44 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
 
       if (entry.cancelled || disposed) return;
 
+      const verifyFailed = !rawError && verifyResult?.status === 'failed';
+      const effectiveError =
+        rawError ??
+        (verifyFailed
+          ? `Verification gate failed${verifyResult?.exitCode !== undefined ? ` (exit ${verifyResult.exitCode})` : ''}${verifyResult?.outputTail ? `: ${verifyResult.outputTail.trim().slice(0, 200)}` : ''}`
+          : null);
+
       entry.binding.turns += 1;
       const progressBeforeSettle = buildWorkerLiveProgress(entry.binding, entry);
-      settleBindingForEntry(entry, rawError ? 'error' : 'idle');
+      settleBindingForEntry(entry, effectiveError ? 'error' : 'idle');
 
-      const lastSummary = rawError
-        ? rawError
+      const lastSummary = effectiveError
+        ? effectiveError
         : extractTextPreview(rawReply, 240) ||
           (changedFiles.length > 0 ? `Changed ${changedFiles.length} file(s)` : 'Completed');
+      const endedAt = Date.now();
+      const durationMs = Math.max(0, endedAt - entry.startedAt);
+      const recentOutputLines = extractRecentOutputLines(rawReply);
+
+      if (entry.isKswarm && entry.swarmId && entry.swarmMember) {
+        kswarmStore.settleWorker({
+          parentSessionKey: entry.parentSessionKey,
+          swarmId: entry.swarmId,
+          member: entry.swarmMember,
+          status: effectiveError ? 'failed' : 'done',
+          report: reply || lastSummary,
+          error: effectiveError,
+          durationMs,
+          endedAt,
+          ...(usage?.totalTokens !== undefined ? { totalTokens: usage.totalTokens } : {}),
+          tools: toKswarmTools(finalSnap?.toolCalls),
+          recentOutputLines,
+          changedFiles,
+          verifyResult,
+        });
+        notifyKswarmSnapshot(entry.parentSessionKey);
+      }
+
       recordRecentWorker(
         entry.parentSessionKey,
         {
@@ -4738,17 +6105,17 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
           changedFilesCount: changedFiles.length,
           changedFiles,
           verifyResult,
-          error: rawError,
+          error: effectiveError,
         },
-        rawError ? 'error' : 'completed',
+        effectiveError ? 'error' : 'completed',
         lastSummary,
       );
 
       if (entry.dagTaskId) {
         taskGraph.markSettled(entry.parentSessionKey, entry.dagTaskId, {
-          status: rawError ? 'failed' : 'completed',
+          status: effectiveError ? 'failed' : 'completed',
           summary: lastSummary,
-          error: rawError ?? undefined,
+          error: effectiveError ?? undefined,
           verifyResult,
         });
         emitSseEvent('board', entry.parentSessionKey);
@@ -4766,13 +6133,13 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
         inheritedTier: entry.binding.inheritedTier,
         reused: entry.reused,
         turns: entry.binding.turns,
-        durationMs: Math.max(0, Date.now() - entry.startedAt),
-        status: rawError ? 'error' : 'completed',
+        durationMs,
+        status: effectiveError ? 'error' : 'completed',
         changedFiles,
         ...(verifyResult ? { verifyResult } : {}),
         ...(usage ? { usage } : {}),
         reply,
-        ...(rawError ? { error: rawError } : {}),
+        ...(effectiveError ? { error: effectiveError } : {}),
       };
 
       reportQueue.enqueue(entry.parentSessionKey, {
@@ -4780,10 +6147,28 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
         targetAlias: entry.target.alias,
         payload: report,
       });
+      if (entry.isKswarm) {
+        await cleanupEphemeralWorkerSession(entry.workerSessionKey);
+      }
       emitSseEvent('progress', entry.parentSessionKey);
       scheduleParentDelivery(entry.parentSessionKey, PARENT_DELIVERY_SETTLE_DELAY_MS);
     } finally {
       decSettlingWorker(entry.parentSessionKey);
+      if (!disposed) {
+        wakeKswarmHoldIfReady(entry.parentSessionKey);
+        const pKey = entry.parentSessionKey;
+        const remaining = reportQueue.getPending(pKey);
+        if (
+          remaining.length > 0 &&
+          !parentDeliveryTimers.has(pKey) &&
+          !activeKswarmHolds.has(pKey) &&
+          countRunningWorkersForParent(pKey) === 0 &&
+          (pendingLaunchCountByParent.get(pKey) ?? 0) === 0 &&
+          (settlingWorkerCountByParent.get(pKey) ?? 0) === 0
+        ) {
+          scheduleParentDelivery(pKey, PARENT_DELIVERY_SETTLE_DELAY_MS);
+        }
+      }
     }
   }
 
@@ -5018,7 +6403,9 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
       };
     }
 
+    const isKswarmDispatch = swarmSessions.has(parentSessionKey);
     const canReuse =
+      !isKswarmDispatch &&
       active.cliCfg.reuseSession &&
       !fresh &&
       prevBinding !== null &&
@@ -5028,7 +6415,7 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     let binding: DispatchWorkerBinding;
     let presetSessionId: string | undefined;
     const now = Date.now();
-    const keepReusableSlot = active.cliCfg.reuseSession;
+    const keepReusableSlot = !isKswarmDispatch && active.cliCfg.reuseSession;
     const claimReusableSlot =
       keepReusableSlot &&
       (!prevBinding || (prevBinding.status !== 'running' && prevBinding.status !== 'stopping'));
@@ -5065,12 +6452,17 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
       };
       // Register BEFORE host.prompt so anti-recursion and permission hooks see it immediately!
       rememberKnownWorkerKey(provisionalKey);
+      if (isKswarmDispatch) {
+        ephemeralWorkerKeys.add(provisionalKey);
+      }
       workerByKey.set(provisionalKey, binding);
       if (claimReusableSlot) {
         slotToWorkerKey.set(idxKey, provisionalKey);
       }
     }
-    persistWorkersToDisk();
+    if (!isKswarmDispatch) {
+      persistWorkersToDisk();
+    }
 
     const provisionalWorkerKey = binding.workerSessionKey;
 
@@ -5078,6 +6470,10 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
       nextStatus: 'idle' | 'error',
       dagFailure?: { status: 'failed' | 'stopped'; error?: string },
     ) => {
+      if (isKswarmDispatch) {
+        host?.oneShotSessions?.delete(binding.workerSessionKey);
+        host?.oneShotSessions?.delete(provisionalWorkerKey);
+      }
       if (!canReuse) {
         evictWorkerFromActiveList(binding.workerSessionKey);
       } else {
@@ -5095,7 +6491,9 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
         });
         emitSseEvent('board', parentSessionKey);
       }
-      persistWorkersToDisk();
+      if (!isKswarmDispatch) {
+        persistWorkersToDisk();
+      }
     };
 
     if (signal?.aborted) {
@@ -5154,10 +6552,11 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
         agent: target.agent,
         workdir,
         noQueue: true,
+        ...(isKswarmDispatch ? { background: true } : {}),
       };
       if (canReuse) {
         promptReq.sessionKey = provisionalWorkerKey;
-      } else {
+      } else if (!isKswarmDispatch) {
         // Native two-stage naming: immediate placeholder `workerTitle` + async `queueGeneratedTitle`
         // from clean raw `task` (honoring user's `会话自动起名` setting cleanly without blocking).
         promptReq.naming = { title: workerTitle, opening: task };
@@ -5166,6 +6565,11 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
       if (target.effort) promptReq.effort = target.effort;
       if (target.agent === 'vibe' && policy.mode) {
         promptReq.agentMode = policy.mode;
+      }
+
+      // Hide `/kswarm` workers from sidebar, notifications, Dynamic Island & Task Monitor BEFORE launch.
+      if (isKswarmDispatch) {
+        host.oneShotSessions?.add(provisionalWorkerKey);
       }
 
       const receipt = await host.prompt(
@@ -5221,7 +6625,13 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
         binding.workerSessionKey = actualWorkerKey;
         workerByKey.set(actualWorkerKey, binding);
         rememberKnownWorkerKey(actualWorkerKey);
-        persistWorkersToDisk();
+        if (isKswarmDispatch) {
+          ephemeralWorkerKeys.add(actualWorkerKey);
+          host.oneShotSessions?.add(actualWorkerKey);
+          host.oneShotSessions?.delete(provisionalWorkerKey);
+        } else {
+          persistWorkersToDisk();
+        }
       }
 
       if (!taskId) {
@@ -5270,7 +6680,8 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
           ...(claimedFiles.length > 0 ? { claimedFiles } : {}),
         });
       }
-      const willNotifySpawned = !canReuse && typeof host.noteSpawnedPrompt === 'function';
+      const willNotifySpawned =
+        !isKswarmDispatch && !canReuse && typeof host.noteSpawnedPrompt === 'function';
       if (dagNode) {
         taskGraph.markRunning(
           parentSessionKey,
@@ -5279,6 +6690,36 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
           claimedFiles.length > 0 ? claimedFiles : undefined,
         );
         emitSseEvent('board', parentSessionKey, { skipSessionsSync: willNotifySpawned });
+      }
+      let kswarmReg: { swarmId: string; member: string } | null = null;
+      if (isKswarmDispatch) {
+        const currentRunId = activeSwarmIdByParent.get(parentSessionKey) ?? kswarmStore.getLatestSwarmId(parentSessionKey);
+        const parentSnapTaskId =
+          activeKswarmHolds.get(parentSessionKey)?.taskId ??
+          host?.snapshotFor?.(parentSessionKey)?.snapshot?.taskId ??
+          null;
+        kswarmReg = kswarmStore.registerWorker({
+          parentSessionKey,
+          swarmId: currentRunId,
+          preferredName: dagNode?.taskId || target.alias || target.agent,
+          workerSessionKey: actualWorkerKey,
+          agent: target.agent,
+          model: target.model ?? null,
+          task,
+          taskId: dagNode?.taskId,
+          dependsOn: dependsOn.length > 0 ? dependsOn : undefined,
+          claimedFiles: claimedFiles.length > 0 ? claimedFiles : undefined,
+          startedAt,
+        });
+        activeSwarmIdByParent.set(parentSessionKey, kswarmReg.swarmId);
+        if (parentSnapTaskId) {
+          kswarmStore.setTriggerTaskId(parentSessionKey, kswarmReg.swarmId, parentSnapTaskId);
+        }
+        kswarmWorkerMeta.set(actualWorkerKey, {
+          parentSessionKey,
+          swarmId: kswarmReg.swarmId,
+          member: kswarmReg.member,
+        });
       }
       const inflightEntry: InflightDispatch = {
         workerSessionKey: actualWorkerKey,
@@ -5302,8 +6743,12 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
         lastAlert: null,
         lastAlertDetail: null,
         settled: false,
+        ...(kswarmReg ? { isKswarm: true, swarmId: kswarmReg.swarmId, swarmMember: kswarmReg.member } : {}),
       };
       inflightDispatches.set(actualWorkerKey, inflightEntry);
+      if (kswarmReg) {
+        notifyKswarmSnapshot(parentSessionKey);
+      }
       ensureWatchdogRunning();
       emitSseEvent('progress', parentSessionKey, { skipSessionsSync: willNotifySpawned });
 
@@ -5395,6 +6840,9 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
         !parentDeliveryTimers.has(parentSessionKey)
       ) {
         scheduleParentDelivery(parentSessionKey, PARENT_DELIVERY_SETTLE_DELAY_MS);
+      }
+      if (!disposed) {
+        wakeKswarmHoldIfReady(parentSessionKey);
       }
     }
   }
@@ -5531,6 +6979,8 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
       workerCorrectionRounds.set(binding.workerSessionKey, nextRound);
     }
 
+    const kswarmMeta = kswarmWorkerMeta.get(binding.workerSessionKey) ?? null;
+    const isKswarmSteer = Boolean(kswarmMeta || existingInflight?.isKswarm);
     const inheritedTier = computeLiveBrainTier(parentSessionKey, target.permissionCap);
     const policy = mapTierToDriverPolicy(target.agent, inheritedTier);
     const idxKey = slotIndexKey(parentSessionKey, binding.slotKey);
@@ -5539,7 +6989,9 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     binding.status = 'running';
     binding.lastUsedAt = Date.now();
     workerByKey.set(binding.workerSessionKey, binding);
-    persistWorkersToDisk();
+    if (!isKswarmSteer) {
+      persistWorkersToDisk();
+    }
 
     activeMissionParents.add(parentSessionKey);
     const launchEpoch = parentStopEpoch.get(parentSessionKey) ?? 0;
@@ -5548,7 +7000,7 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
       const workdir = await resolveWorkdirForParent(parentSessionKey);
       if (disposed || (parentStopEpoch.get(parentSessionKey) ?? 0) !== launchEpoch) {
         binding.status = 'idle';
-        persistWorkersToDisk();
+        if (!isKswarmSteer) persistWorkersToDisk();
         return {
           ok: false,
           message: JSON.stringify({
@@ -5575,6 +7027,7 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
         sessionKey: binding.workerSessionKey,
         workdir,
         noQueue: true,
+        ...(isKswarmSteer ? { background: true } : {}),
       };
       if (target.model) promptReq.model = target.model;
       if (target.effort) promptReq.effort = target.effort;
@@ -5656,8 +7109,20 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
         lastAlert: null,
         lastAlertDetail: null,
         settled: false,
+        ...(isKswarmSteer && kswarmMeta
+          ? { isKswarm: true, swarmId: kswarmMeta.swarmId, swarmMember: kswarmMeta.member }
+          : existingInflight?.isKswarm && existingInflight.swarmId && existingInflight.swarmMember
+            ? {
+                isKswarm: true,
+                swarmId: existingInflight.swarmId,
+                swarmMember: existingInflight.swarmMember,
+              }
+            : {}),
       };
       inflightDispatches.set(binding.workerSessionKey, inflightEntry);
+      if (inflightEntry.isKswarm) {
+        notifyKswarmSnapshot(parentSessionKey);
+      }
       ensureWatchdogRunning();
       emitSseEvent('progress', parentSessionKey);
 
@@ -5715,6 +7180,9 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
       };
     } finally {
       decPendingLaunch(parentSessionKey);
+      if (!disposed) {
+        wakeKswarmHoldIfReady(parentSessionKey);
+      }
     }
   }
 
@@ -5722,6 +7190,10 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     parentSessionKey: string;
     author: string;
   } | null {
+    const kmeta = kswarmWorkerMeta.get(callerSessionKey);
+    if (kmeta) {
+      return { parentSessionKey: kmeta.parentSessionKey, author: kmeta.member };
+    }
     if (isDelegatedWorker(callerSessionKey)) {
       const inflight = inflightDispatches.get(callerSessionKey);
       if (inflight) {
@@ -5946,7 +7418,12 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     if (!cleanKey) {
       return { ok: false, message: 'Missing caller session identity.' };
     }
-    if (isInternalBackgroundSession(splitSessionKey(cleanKey)?.agent || '', cleanKey)) {
+    const isWorkerCaller = isDelegatedWorker(cleanKey);
+    const isBoardTool =
+      toolName === POST_BOARD_NOTE_TOOL_NAME || toolName === READ_BOARD_NOTES_TOOL_NAME;
+    // Allow delegated workers (including ephemeral `/kswarm` workers held in `oneShotSessions`)
+    // to access ONLY blackboard tools; still block unrelated internal background sessions.
+    if (!isWorkerCaller && isInternalBackgroundSession(splitSessionKey(cleanKey)?.agent || '', cleanKey)) {
       return {
         ok: false,
         message: 'Internal background sessions cannot use agent dispatch tools.',
@@ -5984,6 +7461,18 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
         text,
         files,
       });
+      const activeSwarmId =
+        activeSwarmIdByParent.get(boardCtx.parentSessionKey) ??
+        kswarmStore.getLatestSwarmId(boardCtx.parentSessionKey);
+      if (activeSwarmId) {
+        kswarmStore.appendBoardPost({
+          parentSessionKey: boardCtx.parentSessionKey,
+          swarmId: activeSwarmId,
+          agent: boardCtx.author,
+          text,
+          timeMs: note.createdAt,
+        });
+      }
       emitSseEvent('board', boardCtx.parentSessionKey);
       return {
         ok: true,
@@ -6007,7 +7496,7 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
       };
     }
 
-    if (isDelegatedWorker(cleanKey)) {
+    if (isWorkerCaller && !isBoardTool) {
       return {
         ok: false,
         message:
@@ -6093,6 +7582,17 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
 
   // Load persisted worker bindings & pending/dead-letter report queue so state survives restarts.
   loadWorkersFromDisk();
+  const reconciledKswarmWorkers = kswarmStore.reconcileInterruptedRuns();
+  if (reconciledKswarmWorkers > 0) {
+    log(`reconciled ${reconciledKswarmWorkers} interrupted KSwarm worker(s) from prior server process`);
+  }
+  for (const pKey of kswarmStore.listParentSessionKeys()) {
+    if (!isDelegatedWorker(pKey)) {
+      swarmSessions.add(pKey);
+      const latestId = kswarmStore.getLatestSwarmId(pKey);
+      if (latestId) activeSwarmIdByParent.set(pKey, latestId);
+    }
+  }
   reportQueue.load();
   for (const pendingParentKey of reportQueue.getPendingParents()) {
     activeMissionParents.add(pendingParentKey);
@@ -6200,6 +7700,15 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     onSessionDeleted,
     getBackgroundJobsForParent,
     onParentStopped,
+    getHostCommands,
+    expandSwarmPrompt,
+    activateSwarmSession,
+    isKswarmSession,
+    hasKswarmHold,
+    wrapKswarmDriver,
+    readKswarmBoard,
+    getKswarmSubAgents,
+    decorateHistoryTurns,
   };
 
   if (options.registerGlobalBridge !== false) {
@@ -6208,9 +7717,23 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
 
   function dispose(): void {
     disposed = true;
+    for (const hold of activeKswarmHolds.values()) {
+      if (hold.resolveHold) {
+        const wake = hold.resolveHold;
+        hold.resolveHold = null;
+        wake({ kind: 'aborted' });
+      }
+    }
+    activeKswarmHolds.clear();
     catalogCache.clear();
     catalogInflight.clear();
     sessionPolicySig.clear();
+    swarmSessions.clear();
+    activeSwarmIdByParent.clear();
+    kswarmWorkerMeta.clear();
+    ephemeralWorkerKeys.clear();
+    cleaningEphemeralWorkers.clear();
+    pendingTurn1SwarmGoal = null;
     if (unsubTurnSettled) {
       try {
         unsubTurnSettled();
@@ -6301,6 +7824,15 @@ export function createAgentDispatchService(options: AgentDispatchServiceOptions)
     onSessionDeleted,
     getBackgroundJobsForParent,
     onParentStopped,
+    getHostCommands,
+    expandSwarmPrompt,
+    activateSwarmSession,
+    isKswarmSession,
+    hasKswarmHold,
+    wrapKswarmDriver,
+    readKswarmBoard,
+    getKswarmSubAgents,
+    decorateHistoryTurns,
     isDelegatedWorker,
     getPermissionTier: getPermissionTierForWorker,
     getDriverPolicy: getDriverPolicyForWorker,
