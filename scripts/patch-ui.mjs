@@ -758,6 +758,12 @@ const INJECTED_HELPERS = [
   't.jsxs("span",{className:`kitsune-hud-seg is-ctx is-tier-${ctxTier}`,children:[t.jsx(Uce,{percent:r,empty:compacted,size:14,pie:!1}),t.jsx("span",{"data-context-pct":"",className:"kitsune-hud-val",style:compacted?void 0:{color:Eh(r)},children:ctxPctBar})]})',
   ']})});',
   '});',
+  'function kitsuneKswarmDisplayText(t){',
+  'if(typeof t!=="string"||!/^<kswarm-session(?:\\s|>)/.test(t.trimStart()))return t;',
+  'const m=/<kswarm-goal>([\\s\\S]*?)<\\/kswarm-goal>/.exec(t);',
+  'const g=m&&m[1]?m[1].trim():"";',
+  'return g?"/kswarm "+g:"/kswarm";',
+  '}',
 ].join('');
 
 // ---------------------------------------------------------------------------
@@ -2107,6 +2113,29 @@ editRendererFile('assets/back-link-CjrrYOzb.js', (s, f) => {
     find: 'q=D&&tu(w).length>0&&zp({snap:T,stopped:$,upstreamNote:k});',
     replace: 'q=D&&tu(w).some(x=>!_isKdJob(x))&&zp({snap:T,stopped:$,upstreamNote:k});',
     already: 'q=D&&tu(w).some(x=>!_isKdJob(x))&&zp({snap:T,stopped:$,upstreamNote:k});',
+  });
+
+  // 3m. Hide the expanded `/kswarm` coordinator playbook from chat bubbles and
+  //     mid-turn guidance notes: show only the user's goal (`/kswarm <goal>`).
+  s = patchOnce(s, f, {
+    label: 'collapse kswarm playbook in mid-turn guidance note (uxe)',
+    find: 'children:t.jsx(Ow,{text:e.origin?Si(e.origin)?MI(e.text,e.origin):Fb(e.text,e.origin,n):e.text})',
+    replace:
+      'children:t.jsx(Ow,{text:kitsuneKswarmDisplayText(e.origin?Si(e.origin)?MI(e.text,e.origin):Fb(e.text,e.origin,n):e.text)})',
+    already: 'children:t.jsx(Ow,{text:kitsuneKswarmDisplayText(e.origin?',
+  });
+  s = patchOnce(s, f, {
+    label: 'collapse kswarm playbook in user message bubble',
+    find: 'children:[t.jsx(Ow,{text:W}),Q&&!X&&t.jsx("span",{className:"text-fg-5",children:"…"})]',
+    replace:
+      'children:[t.jsx(Ow,{text:kitsuneKswarmDisplayText(J)!==J?kitsuneKswarmDisplayText(J):W}),Q&&!X&&kitsuneKswarmDisplayText(J)===J&&t.jsx("span",{className:"text-fg-5",children:"…"})]',
+    already: 'children:[t.jsx(Ow,{text:kitsuneKswarmDisplayText(J)!==J?kitsuneKswarmDisplayText(J):W})',
+  });
+  s = patchOnce(s, f, {
+    label: 'suppress expand toggle for collapsed kswarm bubble',
+    find: 'Q=!!P&&(P.length>Yme||O>Zme),',
+    replace: 'Q=!!P&&kitsuneKswarmDisplayText(J)===J&&(P.length>Yme||O>Zme),',
+    already: 'Q=!!P&&kitsuneKswarmDisplayText(J)===J&&(P.length>Yme||O>Zme),',
   });
 
   return s;

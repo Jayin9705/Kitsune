@@ -460,6 +460,7 @@ function usePluginQuotaData(): {
 interface MatchedPlugin {
   panel: PluginPanelSummary;
   hintModelIds: string[];
+  hintSourceIds: string[];
   hintSourceLabel: string | null;
 }
 
@@ -527,7 +528,7 @@ function matchProviderToPlugin(
       const ids = panel.modelSync?.managedProviderIds;
       if (Array.isArray(ids) && ids.includes(cleanId)) {
         const nameCheck = matchRouteNameAgainstPanel(providerName, panel);
-        return { panel, hintModelIds: [], hintSourceLabel: nameCheck.sourceLabel };
+        return { panel, hintModelIds: [], hintSourceIds: [], hintSourceLabel: nameCheck.sourceLabel };
       }
     }
   }
@@ -535,7 +536,7 @@ function matchProviderToPlugin(
   for (const panel of running) {
     const nameCheck = matchRouteNameAgainstPanel(providerName, panel);
     if (nameCheck.matched) {
-      return { panel, hintModelIds: [], hintSourceLabel: nameCheck.sourceLabel };
+      return { panel, hintModelIds: [], hintSourceIds: [], hintSourceLabel: nameCheck.sourceLabel };
     }
   }
   return null;
@@ -562,6 +563,7 @@ function matchModelToPlugin(
   const profileCandidates = new Set<string>();
   const modelKeyCandidates = new Set<string>();
   const hintModelIds: string[] = [];
+  const hintSourceIds: string[] = [];
 
   if (cleanModelId) {
     hintModelIds.push(cleanModelId);
@@ -579,6 +581,17 @@ function matchModelToPlugin(
     for (const cand of [modelObj.providerId, modelObj.keyId, nestedProvider?.id]) {
       const s = asNonEmptyString(cand);
       if (s) providerIds.add(s);
+    }
+    // Unified profiles carry their pool source explicitly; use it before any
+    // suffix/order guessing (two sources can share the same native model id).
+    for (const cand of [modelObj.sourceId, modelObj.source, modelObj.sourceKey]) {
+      const s = asNonEmptyString(cand);
+      if (s) hintSourceIds.push(s);
+    }
+    const prefixedId = asNonEmptyString(modelObj.prefixedId);
+    if (prefixedId) {
+      const slash = prefixedId.indexOf('/');
+      if (slash > 0) hintSourceIds.push(prefixedId.slice(0, slash));
     }
     for (const cand of [modelObj.profileId, modelObj.id]) {
       const s = asNonEmptyString(cand);
@@ -608,7 +621,7 @@ function matchModelToPlugin(
       const managed = panel.modelSync?.managedProviderIds;
       if (Array.isArray(managed) && managed.some((id) => providerIds.has(id))) {
         const nameCheck = matchRouteNameAgainstPanel(effectiveRouteLabel, panel);
-        return { panel, hintModelIds, hintSourceLabel: nameCheck.sourceLabel };
+        return { panel, hintModelIds, hintSourceIds, hintSourceLabel: nameCheck.sourceLabel };
       }
     }
   }
@@ -619,7 +632,7 @@ function matchModelToPlugin(
       const managed = panel.modelSync?.managedProfileIds;
       if (Array.isArray(managed) && managed.some((id) => profileCandidates.has(id))) {
         const nameCheck = matchRouteNameAgainstPanel(effectiveRouteLabel, panel);
-        return { panel, hintModelIds, hintSourceLabel: nameCheck.sourceLabel };
+        return { panel, hintModelIds, hintSourceIds, hintSourceLabel: nameCheck.sourceLabel };
       }
     }
   }
@@ -637,7 +650,7 @@ function matchModelToPlugin(
       });
       if (hit) {
         const nameCheck = matchRouteNameAgainstPanel(effectiveRouteLabel, panel);
-        return { panel, hintModelIds, hintSourceLabel: nameCheck.sourceLabel };
+        return { panel, hintModelIds, hintSourceIds, hintSourceLabel: nameCheck.sourceLabel };
       }
     }
   }
@@ -648,7 +661,7 @@ function matchModelToPlugin(
     for (const panel of running) {
       const nameCheck = matchRouteNameAgainstPanel(candidateLabel, panel);
       if (nameCheck.matched) {
-        return { panel, hintModelIds, hintSourceLabel: nameCheck.sourceLabel };
+        return { panel, hintModelIds, hintSourceIds, hintSourceLabel: nameCheck.sourceLabel };
       }
     }
   }
@@ -663,6 +676,11 @@ function resolvePreferredSourceId(
   const sourceIds = new Set<string>();
   for (const s of snapshot.sources) sourceIds.add(s.id);
   for (const a of snapshot.accounts) sourceIds.add(a.sourceId);
+
+  // 0. Explicit source hint carried by the model object
+  for (const sid of matched.hintSourceIds) {
+    if (sourceIds.has(sid)) return sid;
+  }
 
   // 1. Prefix from modelId (e.g. `<sourceId>/<model>`)
   for (const raw of matched.hintModelIds) {
@@ -685,7 +703,12 @@ function resolvePreferredSourceId(
   }
 
   // 3. selectedModelKeys prefix matching a model suffix
+  //    Multiple sources can expose the same native model id (e.g. workbuddy-cn
+  //    and workbuddy-global both have deepseek-v4.1-flash). Only trust this step
+  //    when every hit points at the same source; otherwise guessing the first
+  //    key would silently pin the wrong source.
   const keys = matched.panel.modelSync?.selectedModelKeys ?? [];
+  const prefixHits = new Set<string>();
   for (const raw of matched.hintModelIds) {
     const clean = raw.replace(/^(?:profile|custom):/, '');
     for (const key of keys) {
@@ -693,10 +716,11 @@ function resolvePreferredSourceId(
       if (slash <= 0) continue;
       if (key === clean || key.slice(slash + 1) === clean) {
         const prefix = key.slice(0, slash);
-        if (sourceIds.has(prefix)) return prefix;
+        if (sourceIds.has(prefix)) prefixHits.add(prefix);
       }
     }
   }
+  if (prefixHits.size === 1) return [...prefixHits][0];
 
   // 4. Single source or first source with active accounts
   if (snapshot.sources.length === 1) return snapshot.sources[0].id;
@@ -993,10 +1017,14 @@ export function PluginPackComposerQuotaPill(
 
   const snapshot = matched ? accountsState.snapshots[matched.panel.pluginId] ?? null : null;
 
-  const preferredSourceId = useMemo(
-    () => (snapshot && matched ? resolvePreferredSourceId(snapshot, matched) : null),
-    [snapshot, matched],
-  );
+  const [preferredSourceOverride, setPreferredSourceOverride] = useState<string | null>(null);
+  const preferredSourceId = useMemo(() => {
+    if (!snapshot || !matched) return null;
+    if (preferredSourceOverride && snapshot.sources.some((s) => s.id === preferredSourceOverride)) {
+      return preferredSourceOverride;
+    }
+    return resolvePreferredSourceId(snapshot, matched);
+  }, [snapshot, matched, preferredSourceOverride]);
 
   const { source: activeSource, account: activeAccount } = useMemo(() => {
     if (!snapshot) return { source: null, account: null };
@@ -1025,6 +1053,7 @@ export function PluginPackComposerQuotaPill(
   // Close popover when active model changes or plugin disconnects.
   useEffect(() => {
     setOpen(false);
+    setPreferredSourceOverride(null);
   }, [modelId, matched?.panel.pluginId]);
 
   const updatePosition = useCallback(() => {
@@ -1104,6 +1133,9 @@ export function PluginPackComposerQuotaPill(
           await pluginAccountsStore.load({ pluginId: req.pluginId, fresh: true });
         }
         if (res.ok) {
+          if (req.action === 'prefer' && req.sourceId) {
+            setPreferredSourceOverride(req.sourceId);
+          }
           toast?.(res.message || successMsg, true);
         } else {
           toast?.(res.error || failMsg, false);
@@ -1536,6 +1568,13 @@ export function PluginPackPickerQuotaBadge(
   }, [snapshot, matched]);
 
   if (!matched || !snapshot) return null;
+
+  // A unified provider group can hold models from several pool sources (e.g.
+  // workbuddy-cn + workbuddy-global). Showing one account here would falsely
+  // imply every model in the group uses that account; the footer pill already
+  // resolves the account from the selected model's source, so hide the badge.
+  const activeSourceCount = snapshot.sources.filter((s) => s.totalAccounts > 0).length;
+  if (activeSourceCount > 1) return null;
 
   const pluginId = matched.panel.pluginId;
   const panelTitle = snapshot.title || matched.panel.title;

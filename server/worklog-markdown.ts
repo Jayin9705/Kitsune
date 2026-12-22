@@ -1163,13 +1163,25 @@ function countMeaningfulChars(text: string): number {
     .length;
 }
 
+/**
+ * The `/kswarm` command expands its playbook into the submitted prompt. Work log
+ * titles/summaries only need the user's goal, never the injected English
+ * coordinator instructions.
+ */
+function normalizeWorklogUserPrompt(raw: string): string {
+  if (!/^<kswarm-session(?:\s|>)/.test(raw)) return raw;
+  const goalMatch = /<kswarm-goal>([\s\S]*?)<\/kswarm-goal>/.exec(raw);
+  const goal = goalMatch && goalMatch[1] ? goalMatch[1].trim() : '';
+  return goal ? `/kswarm ${goal}` : '/kswarm';
+}
+
 export function analyzeSessionForWorklog(input: AnalyzeSessionInput): SessionWorklogAnalysis {
   const turns = Array.isArray(input.turns) ? input.turns : [];
   const validTurns = turns.filter((t) => !t?.error && !t?.incomplete);
   const workingTurns = validTurns.length > 0 ? validTurns : turns;
 
   const allUserPrompts = workingTurns
-    .map((t) => String(t?.prompt ?? '').trim())
+    .map((t) => normalizeWorklogUserPrompt(String(t?.prompt ?? '').trim()))
     .filter(Boolean);
   const userPrompt = allUserPrompts[allUserPrompts.length - 1] || '';
 
