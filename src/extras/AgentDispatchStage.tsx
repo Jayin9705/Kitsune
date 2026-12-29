@@ -476,6 +476,7 @@ export function applyRoleTemplatePreset(
 }
 
 const AGENT_MONOGRAM: Record<string, { abbr: string; tone: string }> = {
+  kitsune: { abbr: 'KT', tone: 'kitsune' },
   claude: { abbr: 'CL', tone: 'claude' },
   codex: { abbr: 'CX', tone: 'codex' },
   antigravity: { abbr: 'AG', tone: 'antigravity' },

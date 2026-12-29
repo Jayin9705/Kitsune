@@ -1,6 +1,6 @@
 {
   "name": "kitsune-rebuilt",
-  "version": "1.2.11",
+  "version": "1.2.12",
   "private": true,
   "author": "jay",
   "description": "Local-first open-source multi-agent AI desktop workbench (Electron + React + TypeScript).",
@@ -20,6 +20,7 @@
     "build": "node scripts/build.mjs",
     "build:renderer": "vite build",
     "build:electron": "node scripts/build-electron.mjs",
+    "build:kitsune-agent": "node scripts/build-kitsune-agent.mjs",
     "build:server": "node scripts/build-server.mjs",
     "build:portable": "node scripts/build-portable-win.mjs",
     "start": "electron .",

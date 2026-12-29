@@ -8,6 +8,7 @@ const catalogPath = path.join(root, 'shared', 'agents.json');
 const inputDir = process.env.AGENTS_INPUT_DIR ? path.resolve(process.env.AGENTS_INPUT_DIR) : null;
 
 const protocol = {
+  kitsune: 'ACP',
   claude: 'stream-json',
   'claude-science': 'serve',
   codex: 'JSON-RPC (app-server)',
@@ -26,6 +27,7 @@ const protocol = {
 };
 
 const order = [
+  'kitsune',
   'claude',
   'claude-science',
   'codex',
@@ -86,7 +88,16 @@ for (const id of order) {
   const entry =
     pick(main, id) ??
     pick(extra, id) ??
-    (id === 'vibe'
+    (id === 'kitsune'
+      ? {
+          id: 'kitsune',
+          label: 'Kitsune',
+          kind: 'cli',
+          bin: 'kitsune',
+          binEnv: 'JAY_KITSUNE_BIN',
+          protocol: 'ACP',
+        }
+      : id === 'vibe'
       ? {
           id: 'vibe',
           label: 'Vibe',

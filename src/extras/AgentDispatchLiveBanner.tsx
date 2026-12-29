@@ -956,8 +956,11 @@ function getAgentMonogram(agent: string): string {
   return (clean.slice(0, 2) || 'AI').padEnd(2, '·').slice(0, 2);
 }
 
-function resolveAgentAvatarTone(agent: string): 'claude' | 'mistral' | 'codex' | 'gemini' | 'default' {
+function resolveAgentAvatarTone(
+  agent: string,
+): 'claude' | 'mistral' | 'codex' | 'gemini' | 'kitsune' | 'default' {
   const lower = (agent || '').toLowerCase();
+  if (lower.includes('kitsune')) return 'kitsune';
   if (lower.includes('claude')) return 'claude';
   if (lower.includes('vibe') || lower.includes('mistral')) return 'mistral';
   if (lower.includes('codex') || lower.includes('openai')) return 'codex';

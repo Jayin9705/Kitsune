@@ -88,8 +88,9 @@ export class AgentDispatchHttpError extends Error {
   }
 }
 
-/** The 12 runnable drivers registered in Kitsune `pqi`. */
+/** The 13 runnable drivers registered in Kitsune `pqi`. */
 export const RUNNABLE_DISPATCH_AGENT_IDS = [
+  'kitsune',
   'claude',
   'codex',
   'antigravity',
@@ -557,41 +558,56 @@ export function inferBrainPermissionTier(input: BrainPermissionInput): Permissio
 
   // Step 2: Per-agent brain permission inference.
   switch (agent) {
+    case 'kitsune': {
+      const mode = (agentMode || approvalMode || '').toLowerCase();
+      if (mode === 'plan' || mode === 'read-only' || mode === 'readonly') base = 'read-only';
+      else if (mode === 'bypasspermissions' || mode === 'full' || mode === 'yolo' || mode === 'auto-approve') base = 'full-access';
+      // `acceptEdits` (file edits auto inside workspace, shell still asks) is stricter than
+      // kitsune's `workspace` mode (safe shell auto). Never escalate it to `workspace-edit`
+      // (which maps to `workspace`), so downgrade to `ask` for workers.
+      else if (mode === 'acceptedits' || mode === 'accept-edits' || mode === 'auto-edit') base = 'ask';
+      else if (mode === 'workspace' || mode === 'workspace-edit' || mode === '') base = 'workspace-edit';
+      else base = 'ask';
+      break;
+    }
     case 'claude': {
       if (agentMode === 'plan') base = 'read-only';
-      else if (approvalMode === 'bypassPermissions' || approvalMode == null) base = 'full-access';
+      else if (approvalMode === 'bypassPermissions' || approvalMode === 'full' || approvalMode == null) base = 'full-access';
       else if (approvalMode === 'auto') base = 'ask';
-      else if (approvalMode === 'acceptEdits' || approvalMode === 'accept-edits') base = 'workspace-edit';
+      else if (approvalMode === 'workspace' || approvalMode === 'acceptEdits' || approvalMode === 'accept-edits') base = 'workspace-edit';
       else if (approvalMode === 'plan') base = 'read-only';
       else base = 'ask';
       break;
     }
     case 'codex': {
-      if (agentMode === 'plan') base = 'read-only';
-      else if (approvalMode === 'bypassPermissions' || approvalMode == null) base = 'full-access';
-      else if (approvalMode === 'auto') base = 'workspace-edit';
+      if (agentMode === 'plan' || approvalMode === 'plan' || approvalMode === 'read-only') base = 'read-only';
+      else if (approvalMode === 'bypassPermissions' || approvalMode === 'full' || approvalMode == null) base = 'full-access';
+      else if (approvalMode === 'workspace' || approvalMode === 'acceptEdits' || approvalMode === 'accept-edits' || approvalMode === 'auto') base = 'workspace-edit';
       else base = 'ask';
       break;
     }
     case 'vibe': {
-      const mode = agentMode || vibeMode || '';
-      if (mode === 'plan') base = 'read-only';
-      else if (mode === 'default') base = 'ask';
-      else if (mode === 'accept-edits') base = 'workspace-edit';
-      else if (mode === 'auto-approve') base = 'full-access';
+      const mode = (agentMode || vibeMode || approvalMode || '').toLowerCase();
+      if (mode === 'plan' || mode === 'read-only') base = 'read-only';
+      else if (mode === 'default' || mode === 'auto') base = 'ask';
+      else if (mode === 'accept-edits' || mode === 'workspace' || mode === 'acceptedits') base = 'workspace-edit';
+      else if (mode === 'auto-approve' || mode === 'bypasspermissions' || mode === 'full') base = 'full-access';
       else base = 'ask';
       break;
     }
     case 'antigravity': {
-      if (agentMode === 'plan') base = 'read-only';
+      if (agentMode === 'plan' || approvalMode === 'plan' || approvalMode === 'read-only') base = 'read-only';
       else if (agentMode === 'default') base = 'ask';
       else if (agentMode === 'accept-edits') base = 'workspace-edit';
+      else if (approvalMode === 'workspace' || approvalMode === 'acceptEdits' || approvalMode === 'accept-edits') base = 'workspace-edit';
+      else if (approvalMode === 'auto') base = 'ask';
       else base = 'full-access';
       break;
     }
     case 'opencode': {
-      if (agentMode === 'plan') base = 'read-only';
-      else if (approvalMode === 'bypassPermissions' || approvalMode == null) base = 'full-access';
+      if (agentMode === 'plan' || approvalMode === 'plan' || approvalMode === 'read-only') base = 'read-only';
+      else if (approvalMode === 'bypassPermissions' || approvalMode === 'full' || approvalMode == null) base = 'full-access';
+      else if (approvalMode === 'workspace' || approvalMode === 'acceptEdits' || approvalMode === 'accept-edits') base = 'workspace-edit';
       else if (approvalMode === 'auto') base = 'ask';
       else base = 'ask';
       break;
@@ -599,14 +615,21 @@ export function inferBrainPermissionTier(input: BrainPermissionInput): Permissio
     case 'kimi':
     case 'grok':
     case 'zcode': {
-      if (agentMode === 'plan') base = 'read-only';
-      else if (approvalMode === 'bypassPermissions' || approvalMode == null) base = 'full-access';
+      if (agentMode === 'plan' || approvalMode === 'plan' || approvalMode === 'read-only') base = 'read-only';
+      else if (approvalMode === 'bypassPermissions' || approvalMode === 'full' || approvalMode == null) base = 'full-access';
+      else if (approvalMode === 'workspace' || approvalMode === 'acceptEdits' || approvalMode === 'accept-edits') base = 'workspace-edit';
       else if (approvalMode === 'auto') base = 'ask';
       else base = 'ask';
       break;
     }
     case 'qwen':
-    case 'codebuddy':
+    case 'codebuddy': {
+      if (agentMode === 'plan' || approvalMode === 'plan' || approvalMode === 'read-only') base = 'read-only';
+      else if (approvalMode === 'workspace' || approvalMode === 'acceptEdits' || approvalMode === 'accept-edits') base = 'workspace-edit';
+      else if (approvalMode === 'auto') base = 'ask';
+      else base = 'full-access';
+      break;
+    }
     case 'pi':
     case 'dsh': {
       if (agentMode === 'plan') base = 'read-only';
@@ -638,6 +661,24 @@ export function mapTierToDriverPolicy(agentRaw: string, tier: PermissionTier): D
   const safeTier: PermissionTier = isValidPermissionTier(tier) ? tier : 'ask';
 
   switch (agent) {
+    case 'kitsune': {
+      const modeMap: Record<PermissionTier, 'plan' | 'auto' | 'workspace' | 'full'> = {
+        'read-only': 'plan',
+        ask: 'auto',
+        'workspace-edit': 'workspace',
+        'full-access': 'full',
+      };
+      const mode = modeMap[safeTier];
+      return {
+        agent,
+        requestedTier: safeTier,
+        effectiveTier: safeTier,
+        mode,
+        fullAccess: safeTier === 'full-access',
+        extraArgs: ['--perm', mode],
+      };
+    }
+
     case 'claude': {
       const modeMap: Record<PermissionTier, 'plan' | 'default' | 'acceptEdits' | 'bypassPermissions'> = {
         'read-only': 'plan',

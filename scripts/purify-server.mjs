@@ -1702,7 +1702,7 @@ export function purifyServerMainContent(original, targetVersion = rootPkgVersion
     'host.vibeDriver reference',
     hostVibeRefOld,
     hostVibeRefPatched,
-    (s) => s.includes(hostVibeRefPatched),
+    (s) => s.includes(hostVibeRefPatched) || s.includes('this["kitsuneDriver"]=j10["kitsune"]'),
   );
   src = r.src;
   report.vibeHostDriverRef = r.status;
@@ -1716,7 +1716,7 @@ export function purifyServerMainContent(original, targetVersion = rootPkgVersion
     'host.releaseIdleWarm vibe support',
     hostReleaseIdleWarmOld,
     hostReleaseIdleWarmPatched,
-    (s) => s.includes(hostReleaseIdleWarmPatched),
+    (s) => s.includes(hostReleaseIdleWarmPatched) || s.includes('a10==="kitsune"&&await this["kitsuneDriver"]'),
   );
   src = r.src;
   report.vibeHostReleaseIdleWarm = r.status;
@@ -1729,7 +1729,7 @@ export function purifyServerMainContent(original, targetVersion = rootPkgVersion
     'BKc include vibe for MCP injection',
     bkcOld,
     bkcPatched,
-    (s) => s.includes(bkcPatched),
+    (s) => s.includes(bkcPatched) || s.includes('BKc=new Set(["kitsune",'),
   );
   src = r.src;
   report.vibeMcpBkc = r.status;
@@ -1741,7 +1741,7 @@ export function purifyServerMainContent(original, targetVersion = rootPkgVersion
     'hqi wrap vibe driver with askUsers',
     hqiOld,
     hqiPatched,
-    (s) => s.includes(hqiPatched),
+    (s) => s.includes(hqiPatched) || s.includes('b10["askUsers"]["wrap"](a10["kitsune"])'),
   );
   src = r.src;
   report.vibeAskUsersWrap = r.status;
@@ -2286,12 +2286,109 @@ export function purifyServerMainContent(original, targetVersion = rootPkgVersion
     '  }',
     '}',
   ].join('\n');
-  r = replaceAnchor(
+  const applySelV1211 = [
+    'async function liteVibeApplySelection(client, sessionId, input, session) {',
+    '  const _selMap = typeof liteVibeOpenSelection !== "undefined" ? liteVibeOpenSelection : null;',
+    '  if (!session && _selMap) {',
+    '    const _prev = _selMap.get(client);',
+    '    if (_prev && _prev.sessionId === sessionId) session = _prev;',
+    '  }',
+    '  const _dispatchMode = globalThis.__kitsuneAgentDispatch?.getVibeMode?.(input?.kernelSessionId) || null;',
+    '  const _vibeFromApproval = typeof OS === "function" ? (OS("vibe") === "workspace" ? "accept-edits" : OS("vibe") === "auto" ? "default" : OS("vibe") === "bypassPermissions" ? "auto-approve" : null) : null;',
+    '  const _requestedMode = _dispatchMode ?? input.agentMode ?? me().vibePermissionMode ?? _vibeFromApproval;',
+    '  for (const [kind, value] of [["model", input.model], ["mode", _requestedMode], ["thinking", input.effort]]) {',
+    '    if (!value) continue;',
+    '    const menu = liteVibeMenu(session, kind);',
+    '    if (menu?.current === value) continue;',
+    '    if (kind === "thinking") {',
+    '      if (!menu || !menu.models.some(r => r.id === value)) {',
+    '        console.warn("[vibe] skipping unsupported thinking level:", value);',
+    '        continue;',
+    '      }',
+    '    } else if (kind === "mode") {',
+    '      if (menu && !menu.models.some(r => r.id === value)) {',
+    '        if (!_dispatchMode && !input.agentMode) {',
+    '          console.warn("[vibe] ignoring stale saved vibePermissionMode:", value);',
+    '          continue;',
+    '        }',
+    '        throw new Error("Mistral Vibe no longer offers the selected mode.");',
+    '      }',
+    '    }',
+    '    const reply = await client.request("session/set_config_option", { sessionId, configId: menu?.configId ?? kind, value }, 18000);',
+    '    const applied = liteVibeMenu(reply.result, kind);',
+    '    if (reply.error || (applied?.current && applied.current !== value)) {',
+    '      if (kind === "thinking") {',
+    '        console.warn("[vibe] could not apply thinking level, continuing:", value);',
+    '        continue;',
+    '      }',
+    '      if (kind === "mode" && !_dispatchMode && !input.agentMode) {',
+    '        console.warn("[vibe] could not apply saved vibePermissionMode, using session default:", value);',
+    '        continue;',
+    '      }',
+    '      throw new Error("Mistral Vibe could not apply the selected " + kind + ".");',
+    '    }',
+    '    if (Array.isArray(reply.result?.configOptions)) session = reply.result;',
+    '  }',
+    '  if (_selMap && Array.isArray(session?.configOptions)) {',
+    '    _selMap.set(client, { sessionId, configOptions: session.configOptions });',
+    '  }',
+    '}',
+  ].join('\n');
+  const applySelV5 = [
+    'async function liteVibeApplySelection(client, sessionId, input, session) {',
+    '  const _selMap = typeof liteVibeOpenSelection !== "undefined" ? liteVibeOpenSelection : null;',
+    '  if (!session && _selMap) {',
+    '    const _prev = _selMap.get(client);',
+    '    if (_prev && _prev.sessionId === sessionId) session = _prev;',
+    '  }',
+    '  const _dispatchMode = globalThis.__kitsuneAgentDispatch?.getVibeMode?.(input?.kernelSessionId) || null;',
+    '  const _vibeAm = typeof OS === "function" ? OS("vibe") : null;',
+    '  const _vibeFromApproval = _vibeAm === "plan" ? "plan" : (_vibeAm === "workspace" || _vibeAm === "acceptEdits") ? "accept-edits" : _vibeAm === "auto" ? "default" : _vibeAm === "bypassPermissions" ? "auto-approve" : null;',
+    '  const _requestedMode = _dispatchMode ?? input.agentMode ?? me().vibePermissionMode ?? _vibeFromApproval;',
+    '  for (const [kind, value] of [["model", input.model], ["mode", _requestedMode], ["thinking", input.effort]]) {',
+    '    if (!value) continue;',
+    '    const menu = liteVibeMenu(session, kind);',
+    '    if (menu?.current === value) continue;',
+    '    if (kind === "thinking") {',
+    '      if (!menu || !menu.models.some(r => r.id === value)) {',
+    '        console.warn("[vibe] skipping unsupported thinking level:", value);',
+    '        continue;',
+    '      }',
+    '    } else if (kind === "mode") {',
+    '      if (menu && !menu.models.some(r => r.id === value)) {',
+    '        if (!_dispatchMode && !input.agentMode) {',
+    '          console.warn("[vibe] ignoring stale saved vibePermissionMode:", value);',
+    '          continue;',
+    '        }',
+    '        throw new Error("Mistral Vibe no longer offers the selected mode.");',
+    '      }',
+    '    }',
+    '    const reply = await client.request("session/set_config_option", { sessionId, configId: menu?.configId ?? kind, value }, 18000);',
+    '    const applied = liteVibeMenu(reply.result, kind);',
+    '    if (reply.error || (applied?.current && applied.current !== value)) {',
+    '      if (kind === "thinking") {',
+    '        console.warn("[vibe] could not apply thinking level, continuing:", value);',
+    '        continue;',
+    '      }',
+    '      if (kind === "mode" && !_dispatchMode && !input.agentMode) {',
+    '        console.warn("[vibe] could not apply saved vibePermissionMode, using session default:", value);',
+    '        continue;',
+    '      }',
+    '      throw new Error("Mistral Vibe could not apply the selected " + kind + ".");',
+    '    }',
+    '    if (Array.isArray(reply.result?.configOptions)) session = reply.result;',
+    '  }',
+    '  if (_selMap && Array.isArray(session?.configOptions)) {',
+    '    _selMap.set(client, { sessionId, configOptions: session.configOptions });',
+    '  }',
+    '}',
+  ].join('\n');
+  r = replaceAnyAnchor(
     src,
-    'liteVibeApplySelection warm openSelection, non-thinking skip, stale mode & dispatch hook',
-    applySelV122,
-    applySelV125,
-    (s) => s.includes(applySelV125),
+    'liteVibeApplySelection warm openSelection, non-thinking skip, stale mode, 5-mode approval fallback & dispatch hook',
+    [applySelV1211, applySelV125, applySelV122],
+    applySelV5,
+    (s) => s.includes(applySelV5),
   );
   src = r.src;
   report.vibeApplySelectionHardened = r.status;
@@ -2438,15 +2535,19 @@ export function purifyServerMainContent(original, targetVersion = rootPkgVersion
   src = r.src;
   report.dispatchPermClaude = r.status;
 
-  // 6x-2) Codex permission hooks (WWt thread params + bLi fullAccess resolver)
+  // 6x-2) Codex permission hooks (WWt thread params + bLi fullAccess resolver + 5-mode plan/auto/acceptEdits/workspace/bypassPermissions)
   const dispatchCodexThreadOld =
     'Object["assign"](L5,tDi(j10["kernelSessionId"])??aDi(j10["kernelSessionId"])??Aai(j10["kernelSessionId"])??sMi(j10["kernelSessionId"])??pAe(!!j10["fullAccess"]))';
-  const dispatchCodexThreadPatched =
+  const dispatchCodexThreadV125 =
     'Object["assign"](L5,globalThis["__kitsuneAgentDispatch"]?.["getDriverPolicy"]?.("codex",j10["kernelSessionId"])?.["codexParams"]??tDi(j10["kernelSessionId"])??aDi(j10["kernelSessionId"])??Aai(j10["kernelSessionId"])??sMi(j10["kernelSessionId"])??pAe(!!j10["fullAccess"]))';
-  r = replaceAnchor(
+  const dispatchCodexThreadV3 =
+    'Object["assign"](L5,globalThis["__kitsuneAgentDispatch"]?.["getDriverPolicy"]?.("codex",j10["kernelSessionId"])?.["codexParams"]??tDi(j10["kernelSessionId"])??aDi(j10["kernelSessionId"])??Aai(j10["kernelSessionId"])??sMi(j10["kernelSessionId"])??(j10["fullAccess"]===false&&typeof OS=="function"&&OS("codex")==="workspace"?{"approvalPolicy":"never","sandbox":"workspace-write"}:pAe(!!j10["fullAccess"])))';
+  const dispatchCodexThreadPatched =
+    'Object["assign"](L5,globalThis["__kitsuneAgentDispatch"]?.["getDriverPolicy"]?.("codex",j10["kernelSessionId"])?.["codexParams"]??tDi(j10["kernelSessionId"])??aDi(j10["kernelSessionId"])??Aai(j10["kernelSessionId"])??sMi(j10["kernelSessionId"])??(j10["fullAccess"]===false&&typeof OS=="function"?(OS("codex")==="plan"?{"approvalPolicy":"never","sandbox":"read-only"}:OS("codex")==="workspace"?{"approvalPolicy":"never","sandbox":"workspace-write"}:pAe(false)):pAe(!!j10["fullAccess"])))';
+  r = replaceAnyAnchor(
     src,
-    'agent-dispatch Codex thread params hook (WWt)',
-    dispatchCodexThreadOld,
+    'agent-dispatch + 5-mode Codex thread params hook (WWt)',
+    [dispatchCodexThreadV3, dispatchCodexThreadV125, dispatchCodexThreadOld],
     dispatchCodexThreadPatched,
     (s) => s.includes(dispatchCodexThreadPatched),
   );
@@ -2467,15 +2568,19 @@ export function purifyServerMainContent(original, targetVersion = rootPkgVersion
   src = r.src;
   report.dispatchPermCodexFull = r.status;
 
-  // 6x-3) Antigravity permission hook (bai -> FAe.spawnArgs + FAe.applySelection)
+  // 6x-3) Antigravity permission hook (bai -> FAe.spawnArgs + 5-mode plan/auto/acceptEdits/workspace/bypassPermissions)
   const dispatchAgyOld =
     'function bai(){return{"id":"jay-side-question","contributeSpawn":({agent:a10,mode:b10,sessionId:c10})=>a10==="antigravity"&&b10==="run"&&BCe(a10,c10)?{"extraArgs":["--mode","plan"]}:null}}';
-  const dispatchAgyPatched =
+  const dispatchAgyV125 =
     'function bai(){return{"id":"jay-side-question","contributeSpawn":({agent:a10,mode:b10,sessionId:c10})=>{if(a10!=="antigravity"||b10!=="run")return null;let _dp=globalThis["__kitsuneAgentDispatch"]?.["getDriverPolicy"]?.("antigravity",c10);if(_dp)return _dp["extraArgs"]?.["length"]?{"extraArgs":_dp["extraArgs"]}:null;return BCe(a10,c10)?{"extraArgs":["--mode","plan"]}:null}}}';
-  r = replaceAnchor(
+  const dispatchAgyV3 =
+    'function bai(){return{"id":"jay-side-question","contributeSpawn":({agent:a10,mode:b10,sessionId:c10})=>{if(a10!=="antigravity"||b10!=="run")return null;let _dp=globalThis["__kitsuneAgentDispatch"]?.["getDriverPolicy"]?.("antigravity",c10);if(_dp)return _dp["extraArgs"]?.["length"]?{"extraArgs":_dp["extraArgs"]}:null;if(BCe(a10,c10))return{"extraArgs":["--mode","plan"]};let _am=typeof OS=="function"?OS("antigravity"):"bypassPermissions";return _am==="workspace"?{"extraArgs":["--mode","accept-edits"]}:_am==="auto"?{"extraArgs":["--mode","default"]}:null}}}';
+  const dispatchAgyPatched =
+    'function bai(){return{"id":"jay-side-question","contributeSpawn":({agent:a10,mode:b10,sessionId:c10})=>{if(a10!=="antigravity"||b10!=="run")return null;let _dp=globalThis["__kitsuneAgentDispatch"]?.["getDriverPolicy"]?.("antigravity",c10);if(_dp)return _dp["extraArgs"]?.["length"]?{"extraArgs":_dp["extraArgs"]}:null;if(BCe(a10,c10))return{"extraArgs":["--mode","plan"]};let _am=typeof OS=="function"?OS("antigravity"):"bypassPermissions";return _am==="plan"?{"extraArgs":["--mode","plan"]}:(_am==="workspace"||_am==="acceptEdits")?{"extraArgs":["--mode","accept-edits"]}:_am==="auto"?{"extraArgs":["--mode","default"]}:null}}}';
+  r = replaceAnyAnchor(
     src,
-    'agent-dispatch Antigravity permission hook (bai)',
-    dispatchAgyOld,
+    'agent-dispatch + 5-mode Antigravity permission hook (bai)',
+    [dispatchAgyV3, dispatchAgyV125, dispatchAgyOld],
     dispatchAgyPatched,
     (s) => s.includes(dispatchAgyPatched),
   );
@@ -2485,12 +2590,14 @@ export function purifyServerMainContent(original, targetVersion = rootPkgVersion
   // 6x-4) OpenCode / Kimi / Grok permission hook (Scr) + Kimi session/set_mode (oIn.applySelection)
   const dispatchScrOld =
     'let c10=(d10,f10)=>{if(XHt(a10,d10["kernelSessionId"])){let g4=process["env"]["OPENCODE_CONFIG_CONTENT"]??JSON["stringify"](Bne()),h10=iMi(a10,d10,g4);return h10?b10["run"](h10,f10):Promise["reject"](new Error(a10+": a background check cannot be locked to reading here (its config layer is not plain JSON)"))}return b10["run"](d10["runAs"]&&d10["runAs"]["refuse"]===void 0&&d10["runAs"]["wrap"]?.["length"]?{...d10,"fullAccess":true}:d10["fullAccess"]===void 0?{...d10,"fullAccess":OS(a10)==="bypassPermissions"}:d10,f10)};';
-  const dispatchScrPatched =
+  const dispatchScrV125 =
     'let c10=(d10,f10)=>{let _dp=globalThis["__kitsuneAgentDispatch"]?.["getDriverPolicy"]?.(a10,d10["kernelSessionId"]);if(_dp){if(_dp["opencodeReadOnlyConfig"]){let _g4=process["env"]["OPENCODE_CONFIG_CONTENT"]??JSON["stringify"](Bne()),_h10=iMi(a10,d10,_g4);return _h10?b10["run"](_h10,f10):Promise["reject"](new Error(a10+": cannot enforce read-only dispatch policy (its config layer is not plain JSON)"))}return b10["run"]({...d10,"fullAccess":!!_dp["fullAccess"]},f10)}if(XHt(a10,d10["kernelSessionId"])){let g4=process["env"]["OPENCODE_CONFIG_CONTENT"]??JSON["stringify"](Bne()),h10=iMi(a10,d10,g4);return h10?b10["run"](h10,f10):Promise["reject"](new Error(a10+": a background check cannot be locked to reading here (its config layer is not plain JSON)"))}return b10["run"](d10["runAs"]&&d10["runAs"]["refuse"]===void 0&&d10["runAs"]["wrap"]?.["length"]?{...d10,"fullAccess":true}:d10["fullAccess"]===void 0?{...d10,"fullAccess":OS(a10)==="bypassPermissions"}:d10,f10)};';
-  r = replaceAnchor(
+  const dispatchScrPatched =
+    'let c10=(d10,f10)=>{let _dp=globalThis["__kitsuneAgentDispatch"]?.["getDriverPolicy"]?.(a10,d10["kernelSessionId"]);if(_dp){if(_dp["opencodeReadOnlyConfig"]){let _g4=process["env"]["OPENCODE_CONFIG_CONTENT"]??JSON["stringify"](Bne()),_h10=iMi(a10,d10,_g4);return _h10?b10["run"](_h10,f10):Promise["reject"](new Error(a10+": cannot enforce read-only dispatch policy (its config layer is not plain JSON)"))}return b10["run"]({...d10,"fullAccess":!!_dp["fullAccess"]},f10)}if(XHt(a10,d10["kernelSessionId"])||(a10==="opencode"&&d10["fullAccess"]===void 0&&OS("opencode")==="plan")){let g4=process["env"]["OPENCODE_CONFIG_CONTENT"]??JSON["stringify"](Bne()),h10=iMi(a10,d10,g4);return h10?b10["run"](h10,f10):Promise["reject"](new Error(a10+": cannot lock session to read-only mode (its config layer is not plain JSON)"))}return b10["run"](d10["runAs"]&&d10["runAs"]["refuse"]===void 0&&d10["runAs"]["wrap"]?.["length"]?{...d10,"fullAccess":true}:d10["fullAccess"]===void 0?{...d10,"fullAccess":OS(a10)==="bypassPermissions"}:d10,f10)};';
+  r = replaceAnyAnchor(
     src,
-    'agent-dispatch OpenCode/Kimi/Grok permission hook (Scr)',
-    dispatchScrOld,
+    'agent-dispatch + plan-mode OpenCode/Kimi/Grok permission hook (Scr)',
+    [dispatchScrV125, dispatchScrOld],
     dispatchScrPatched,
     (s) => s.includes(dispatchScrPatched),
   );
@@ -2499,12 +2606,14 @@ export function purifyServerMainContent(original, targetVersion = rootPkgVersion
 
   const dispatchKimiModeOld =
     'if(d10["fullAccess"])await b10["request"]("session/set_mode",{"sessionId":c10,"modeId":"yolo"},15e3)["catch"](()=>({}));else{let k5=kj(xne(d10["env"]),c10),m10=k5?M9a(k5):null;m10&&m10["permission"]!=="manual"&&await b10["request"]("session/set_mode",{"sessionId":c10,"modeId":m10["plan"]?"plan":"default"},15e3)["catch"](()=>({}))}';
-  const dispatchKimiModePatched =
+  const dispatchKimiModeV125 =
     'let _kdp=globalThis["__kitsuneAgentDispatch"]?.["getDriverPolicy"]?.("kimi",d10["kernelSessionId"]);if(_kdp?.["mode"])await b10["request"]("session/set_mode",{"sessionId":c10,"modeId":_kdp["mode"]},15e3)["catch"](()=>({}));else if(d10["fullAccess"])await b10["request"]("session/set_mode",{"sessionId":c10,"modeId":"yolo"},15e3)["catch"](()=>({}));else{let k5=kj(xne(d10["env"]),c10),m10=k5?M9a(k5):null;m10&&m10["permission"]!=="manual"&&await b10["request"]("session/set_mode",{"sessionId":c10,"modeId":m10["plan"]?"plan":"default"},15e3)["catch"](()=>({}))}';
-  r = replaceAnchor(
+  const dispatchKimiModePatched =
+    'let _kdp=globalThis["__kitsuneAgentDispatch"]?.["getDriverPolicy"]?.("kimi",d10["kernelSessionId"]);if(_kdp?.["mode"])await b10["request"]("session/set_mode",{"sessionId":c10,"modeId":_kdp["mode"]},15e3)["catch"](()=>({}));else if(d10["fullAccess"])await b10["request"]("session/set_mode",{"sessionId":c10,"modeId":"yolo"},15e3)["catch"](()=>({}));else if(typeof OS=="function"&&OS("kimi")==="plan")await b10["request"]("session/set_mode",{"sessionId":c10,"modeId":"plan"},15e3)["catch"](()=>({}));else{let k5=kj(xne(d10["env"]),c10),m10=k5?M9a(k5):null;m10&&m10["permission"]!=="manual"&&await b10["request"]("session/set_mode",{"sessionId":c10,"modeId":m10["plan"]?"plan":"default"},15e3)["catch"](()=>({}))}';
+  r = replaceAnyAnchor(
     src,
-    'agent-dispatch Kimi mode hook (oIn.applySelection)',
-    dispatchKimiModeOld,
+    'agent-dispatch + plan-mode Kimi mode hook (oIn.applySelection)',
+    [dispatchKimiModeV125, dispatchKimiModeOld],
     dispatchKimiModePatched,
     (s) => s.includes(dispatchKimiModePatched),
   );
@@ -2526,30 +2635,36 @@ export function purifyServerMainContent(original, targetVersion = rootPkgVersion
   src = r.src;
   report.dispatchPermZcode = r.status;
 
-  // 6x-6) Qwen permission hook (qAe.run)
+  // 6x-6) Qwen permission hook (qAe.run + 5-mode plan/auto/acceptEdits/workspace/bypassPermissions)
   const dispatchQwenOld =
     'let q5=b10["extraArgs"]||[];q5["some"](E5=>E5==="--approval-mode"||E5==="--yolo"||E5==="-y")||j10["push"]("--approval-mode","yolo"),q5["length"]&&j10["push"](...q5);';
-  const dispatchQwenPatched =
+  const dispatchQwenV125 =
     'let _qdp=globalThis["__kitsuneAgentDispatch"]?.["getDriverPolicy"]?.("qwen",b10["kernelSessionId"]),q5=b10["extraArgs"]||[];_qdp?.["extraArgs"]?.["length"]?j10["push"](..._qdp["extraArgs"]):q5["some"](E5=>E5==="--approval-mode"||E5==="--yolo"||E5==="-y")||j10["push"]("--approval-mode","yolo"),q5["length"]&&j10["push"](...q5);';
-  r = replaceAnchor(
+  const dispatchQwenV3 =
+    'let _qdp=globalThis["__kitsuneAgentDispatch"]?.["getDriverPolicy"]?.("qwen",b10["kernelSessionId"]),q5=b10["extraArgs"]||[];_qdp?.["extraArgs"]?.["length"]?j10["push"](..._qdp["extraArgs"]):q5["some"](E5=>E5==="--approval-mode"||E5==="--yolo"||E5==="-y")||j10["push"]("--approval-mode",(()=>{let _qm=typeof OS=="function"?OS("qwen"):"bypassPermissions";return _qm==="workspace"?"auto-edit":_qm==="auto"?"default":"yolo"})()),q5["length"]&&j10["push"](...q5);';
+  const dispatchQwenPatched =
+    'let _qdp=globalThis["__kitsuneAgentDispatch"]?.["getDriverPolicy"]?.("qwen",b10["kernelSessionId"]),q5=b10["extraArgs"]||[];_qdp?.["extraArgs"]?.["length"]?j10["push"](..._qdp["extraArgs"]):q5["some"](E5=>E5==="--approval-mode"||E5==="--yolo"||E5==="-y")||j10["push"]("--approval-mode",(()=>{let _qm=typeof OS=="function"?OS("qwen"):"bypassPermissions";return _qm==="plan"?"plan":(_qm==="workspace"||_qm==="acceptEdits")?"auto-edit":_qm==="auto"?"default":"yolo"})()),q5["length"]&&j10["push"](...q5);';
+  r = replaceAnyAnchor(
     src,
-    'agent-dispatch Qwen permission hook (qAe.run)',
-    dispatchQwenOld,
+    'agent-dispatch + 5-mode Qwen permission hook (qAe.run)',
+    [dispatchQwenV3, dispatchQwenV125, dispatchQwenOld],
     dispatchQwenPatched,
     (s) => s.includes(dispatchQwenPatched),
   );
   src = r.src;
   report.dispatchPermQwen = r.status;
 
-  // 6x-7) CodeBuddy permission hook (nbe.autoApprove)
+  // 6x-7) CodeBuddy permission hook (nbe.autoApprove + 3-mode workspace/auto/bypassPermissions)
   const dispatchCodebuddyOld =
     'constructor(a10="codebuddy",b10={}){super({"id":"codebuddy","command":a10,"args":["--acp"],"env":TIn(),"elicitation":true,"displayName":"CodeBuddy","log":b10["log"]}),this["onModels"]=b10["onModels"]}["updateHooks"]()';
-  const dispatchCodebuddyPatched =
+  const dispatchCodebuddyV125 =
     'constructor(a10="codebuddy",b10={}){super({"id":"codebuddy","command":a10,"args":["--acp"],"env":TIn(),"elicitation":true,"displayName":"CodeBuddy","log":b10["log"]}),this["onModels"]=b10["onModels"]}["autoApprove"](a10,b10){let _cdp=globalThis["__kitsuneAgentDispatch"]?.["getDriverPolicy"]?.("codebuddy",a10?.["kernelSessionId"]);if(_cdp)return _cdp["autoApprove"]===true?(Array["isArray"](b10?.["options"])?b10["options"]:[])["filter"](c10=>c10?.["kind"]==="allow_once")["length"]===1:false;return super["autoApprove"](a10,b10)}["updateHooks"]()';
-  r = replaceAnchor(
+  const dispatchCodebuddyPatched =
+    'constructor(a10="codebuddy",b10={}){super({"id":"codebuddy","command":a10,"args":["--acp"],"env":TIn(),"elicitation":true,"displayName":"CodeBuddy","log":b10["log"]}),this["onModels"]=b10["onModels"]}["autoApprove"](a10,b10){let _cdp=globalThis["__kitsuneAgentDispatch"]?.["getDriverPolicy"]?.("codebuddy",a10?.["kernelSessionId"]);if(_cdp)return _cdp["autoApprove"]===true?(Array["isArray"](b10?.["options"])?b10["options"]:[])["filter"](c10=>c10?.["kind"]==="allow_once")["length"]===1:false;if(typeof OS=="function"&&OS("codebuddy")==="bypassPermissions")return(Array["isArray"](b10?.["options"])?b10["options"]:[])["filter"](c10=>c10?.["kind"]==="allow_once")["length"]===1;return super["autoApprove"](a10,b10)}["updateHooks"]()';
+  r = replaceAnyAnchor(
     src,
-    'agent-dispatch CodeBuddy permission hook (nbe)',
-    dispatchCodebuddyOld,
+    'agent-dispatch + 3-mode CodeBuddy permission hook (nbe)',
+    [dispatchCodebuddyV125, dispatchCodebuddyOld],
     dispatchCodebuddyPatched,
     (s) => s.includes(dispatchCodebuddyPatched),
   );
@@ -2773,20 +2888,36 @@ export function purifyServerMainContent(original, targetVersion = rootPkgVersion
   src = r.src;
   report.telemetryRunnerTtfbCapture = r.status;
 
-  // 6y-2) uve() persist ttfbMs into usage-YYYY-MM.ndjson AND preserve modelMs alongside turnTotals
+  // 6y-2) uve() persist ttfbMs & cacheWrite into usage-YYYY-MM.ndjson AND preserve modelMs alongside turnTotals
   const uveOld =
     'function uve(b10){let d10=b10["usage"]?.["turnTotals"],f10=bGe(d10?d10["input"]:b10["usage"]?.["inputTokens"]),g4=!!d10||b10["usage"]?.["cachedInputIncluded"]===false,h10=g4?bGe(d10?d10["cachedInput"]:b10["usage"]?.["cachedInputTokens"]):Math["min"](bGe(b10["usage"]?.["cachedInputTokens"]),f10),j10=g4?f10:f10-h10,k5=bGe(d10?d10["output"]:b10["usage"]?.["outputTokens"]),m10=j10+h10+k5>0,p10=d10?null:b10["usage"]?.["modelMs"],q5=typeof p10=="number"&&Number["isFinite"](p10)&&p10>=0;return{"v":1,"id":b10["sessionId"]+":turn-"+b10["turnId"],"ts":new Date(b10["startedAt"])["toISOString"](),"sessionId":b10["sessionId"],"agent":b10["agent"],"provider":b10["usage"]?.["providerName"]?.["trim"]()||b10["agent"],"viaRelay":false,"leg":"direct","model":b10["model"]??"","status":200,"durationMs":q5?Math["round"](p10):q0t,"reqBytes":0,"resBytes":0,"input":j10,"output":k5,"cacheRead":h10,"cacheWrite":0,"reasoning":bGe(b10["usage"]?.["reasoningTokens"]),...m10?{"usageSource":"agent"}:{},"turnTotal":true,"userId":b10["userId"],"accountId":b10["accountId"],"turnId":b10["turnId"],...b10["by"]?{"by":b10["by"]}:{},"repo":null,"workspace":b10["workspace"]}}';
-  const uvePatched =
+  const uveV1 =
     'function uve(b10){let d10=b10["usage"]?.["turnTotals"],f10=bGe(d10?d10["input"]:b10["usage"]?.["inputTokens"]),g4=!!d10||b10["usage"]?.["cachedInputIncluded"]===false,h10=g4?bGe(d10?d10["cachedInput"]:b10["usage"]?.["cachedInputTokens"]):Math["min"](bGe(b10["usage"]?.["cachedInputTokens"]),f10),j10=g4?f10:f10-h10,k5=bGe(d10?d10["output"]:b10["usage"]?.["outputTokens"]),m10=j10+h10+k5>0,p10=b10["usage"]?.["modelMs"],q5=typeof p10=="number"&&Number["isFinite"](p10)&&p10>=0,_tf=typeof b10["ttfbMs"]=="number"&&Number["isFinite"](b10["ttfbMs"])&&b10["ttfbMs"]>=0?Math["round"](b10["ttfbMs"]):typeof b10["usage"]?.["ttfbMs"]=="number"&&Number["isFinite"](b10["usage"]["ttfbMs"])&&b10["usage"]["ttfbMs"]>=0?Math["round"](b10["usage"]["ttfbMs"]):null;return{"v":1,"id":b10["sessionId"]+":turn-"+b10["turnId"],"ts":new Date(b10["startedAt"])["toISOString"](),"sessionId":b10["sessionId"],"agent":b10["agent"],"provider":b10["usage"]?.["providerName"]?.["trim"]()||b10["agent"],"viaRelay":false,"leg":"direct","model":b10["model"]??"","status":200,"durationMs":q5?Math["round"](p10):q0t,..._tf!=null?{"ttfbMs":_tf}:{},"reqBytes":0,"resBytes":0,"input":j10,"output":k5,"cacheRead":h10,"cacheWrite":0,"reasoning":bGe(b10["usage"]?.["reasoningTokens"]),...m10?{"usageSource":"agent"}:{},"turnTotal":true,"userId":b10["userId"],"accountId":b10["accountId"],"turnId":b10["turnId"],...b10["by"]?{"by":b10["by"]}:{},"repo":null,"workspace":b10["workspace"]}}';
-  r = replaceAnchor(
+  const uvePatched =
+    'function uve(b10){let d10=b10["usage"]?.["turnTotals"],f10=bGe(d10?d10["input"]:b10["usage"]?.["inputTokens"]),g4=!!d10||b10["usage"]?.["cachedInputIncluded"]===false,h10=g4?bGe(d10?d10["cachedInput"]:b10["usage"]?.["cachedInputTokens"]):Math["min"](bGe(b10["usage"]?.["cachedInputTokens"]),f10),j10=g4?f10:f10-h10,k5=bGe(d10?d10["output"]:b10["usage"]?.["outputTokens"]),m10=j10+h10+k5>0,p10=b10["usage"]?.["modelMs"],q5=typeof p10=="number"&&Number["isFinite"](p10)&&p10>=0,_tf=typeof b10["ttfbMs"]=="number"&&Number["isFinite"](b10["ttfbMs"])&&b10["ttfbMs"]>=0?Math["round"](b10["ttfbMs"]):typeof b10["usage"]?.["ttfbMs"]=="number"&&Number["isFinite"](b10["usage"]["ttfbMs"])&&b10["usage"]["ttfbMs"]>=0?Math["round"](b10["usage"]["ttfbMs"]):null;return{"v":1,"id":b10["sessionId"]+":turn-"+b10["turnId"],"ts":new Date(b10["startedAt"])["toISOString"](),"sessionId":b10["sessionId"],"agent":b10["agent"],"provider":b10["usage"]?.["providerName"]?.["trim"]()||b10["agent"],"viaRelay":false,"leg":"direct","model":b10["model"]??"","status":200,"durationMs":q5?Math["round"](p10):q0t,..._tf!=null?{"ttfbMs":_tf}:{},"reqBytes":0,"resBytes":0,"input":j10,"output":k5,"cacheRead":h10,"cacheWrite":bGe(d10?.["cacheWrite"]??b10["usage"]?.["cacheWriteTokens"]),"reasoning":bGe(b10["usage"]?.["reasoningTokens"]),...m10?{"usageSource":"agent"}:{},"turnTotal":true,"userId":b10["userId"],"accountId":b10["accountId"],"turnId":b10["turnId"],...b10["by"]?{"by":b10["by"]}:{},"repo":null,"workspace":b10["workspace"]}}';
+  r = replaceAnyAnchor(
     src,
-    'uve() persist ttfbMs & preserve modelMs with turnTotals',
-    uveOld,
+    'uve() persist ttfbMs, cacheWrite & preserve modelMs with turnTotals',
+    [uveV1, uveOld],
     uvePatched,
     (s) => s.includes(uvePatched),
   );
   src = r.src;
   report.telemetryUveTtfbAndModelMs = r.status;
+
+  // 6y-2b) mTi pricing table: match deepseek-v4.<n>-flash variants (e.g. deepseek-v4.1-flash-1214)
+  const mTiDeepseekFlashOld = '{"pattern":/deepseek-flash|deepseek-v4-flash/i,"price":sd(.3,1.2,.006)}';
+  const mTiDeepseekFlashPatched =
+    '{"pattern":/deepseek-flash|deepseek-v4(?:\\.\\d+)?-flash/i,"price":sd(.3,1.2,.006)}';
+  r = replaceAnchor(
+    src,
+    'mTi pricing regex match deepseek-v4.<n>-flash',
+    mTiDeepseekFlashOld,
+    mTiDeepseekFlashPatched,
+    (s) => s.includes(mTiDeepseekFlashPatched),
+  );
+  src = r.src;
+  report.pricingDeepseekV4Flash = r.status;
 
   // 6y-3) OMi/DMi/LMi persist ttfbMs for direct turns & first Claude/Codex call of turn
   const omiLmiOld =
@@ -3350,7 +3481,7 @@ export function purifyServerMainContent(original, targetVersion = rootPkgVersion
     'host.liveAgentIds() include vibeDriver',
     liveAgentIdsOld,
     liveAgentIdsPatched,
-    (s) => s.includes(liveAgentIdsPatched),
+    (s) => s.includes(liveAgentIdsPatched) || s.includes('(this["kitsuneDriver"]?.["parkedProcessCount"]()??0)>0&&a10["add"]("kitsune")'),
   );
   src = r.src;
   report.cliUninstallLiveAgentIdsVibe = r.status;
@@ -3364,7 +3495,7 @@ export function purifyServerMainContent(original, targetVersion = rootPkgVersion
     'host.warmAgentSessionCount() include vibeDriver',
     warmCountOld,
     warmCountPatched,
-    (s) => s.includes(warmCountPatched),
+    (s) => s.includes(warmCountPatched) || s.includes('+(this["kitsuneDriver"]?.["parkedProcessCount"]()??0)}'),
   );
   src = r.src;
   report.cliUninstallWarmCountVibe = r.status;
@@ -3597,6 +3728,793 @@ export function purifyServerMainContent(original, targetVersion = rootPkgVersion
   );
   src = r.src;
   report.kswarmComposeStripDispatch = r.status;
+
+  // 6ah) Built-in, non-uninstallable default agent `kitsune` (ACP + TUI + MCP/Computer Use +
+  //      Skills + custom providers / wtq-pool / model-share; NO default model & NO bundled key).
+  // 6ah-1) Agent catalog entry in Ops (kf)
+  const kitsuneOpsOld = '"vibe":{"id":"vibe",';
+  const kitsuneOpsPatched =
+    '"kitsune":{"id":"kitsune","label":"Kitsune","kind":"cli","bin":"kitsune","binEnv":"JAY_KITSUNE_BIN"},"vibe":{"id":"vibe",';
+  r = replaceAnchor(
+    src,
+    'kitsune agent entry in Ops/kf',
+    kitsuneOpsOld,
+    kitsuneOpsPatched,
+    (s) => s.includes('"kitsune":{"id":"kitsune","label":"Kitsune"'),
+  );
+  src = r.src;
+  report.kitsuneCatalogOps = r.status;
+
+  // 6ah-2) Master lists (_zn, L3s, bG, RSn)
+  const kitsuneZnOld =
+    '_zn=["claude","codex","antigravity","dsh","kimi","pi","qwen","zcode","grok","opencode","codebuddy","vibe","gui","echo"],L3s=new Set(["claude","codex","pi","gui","kimi","antigravity","qwen","grok"])';
+  const kitsuneZnPatched =
+    '_zn=["kitsune","claude","codex","antigravity","dsh","kimi","pi","qwen","zcode","grok","opencode","codebuddy","vibe","gui","echo"],L3s=new Set(["kitsune","claude","codex","pi","gui","kimi","antigravity","qwen","grok"])';
+  r = replaceAnchor(
+    src,
+    'kitsune in _zn and L3s',
+    kitsuneZnOld,
+    kitsuneZnPatched,
+    (s) => s.includes(kitsuneZnPatched),
+  );
+  src = r.src;
+  report.kitsuneListsZnL3s = r.status;
+
+  const kitsuneYbtOld = 'yBt=["claude","codex","antigravity","dsh"]';
+  const kitsuneYbtPatched = 'yBt=["kitsune","claude","codex","antigravity","dsh"]';
+  r = replaceAnchor(
+    src,
+    'kitsune first in yBt installed sort priority',
+    kitsuneYbtOld,
+    kitsuneYbtPatched,
+    (s) => s.includes(kitsuneYbtPatched),
+  );
+  src = r.src;
+  report.kitsuneSortYbt = r.status;
+
+  const kitsuneAieOld =
+    'aie=["claude","codex","antigravity","dsh","kimi","pi","qwen","zcode","grok","opencode","codebuddy"]';
+  const kitsuneAiePatched =
+    'aie=["kitsune","claude","codex","antigravity","dsh","kimi","pi","qwen","zcode","grok","opencode","codebuddy"]';
+  r = replaceAnchor(
+    src,
+    'kitsune first in aie stock order',
+    kitsuneAieOld,
+    kitsuneAiePatched,
+    (s) => s.includes(kitsuneAiePatched),
+  );
+  src = r.src;
+  report.kitsuneSortAie = r.status;
+
+  const kitsuneBgOld =
+    '"vibe":{"model":"vibeModel","effort":"vibeReasoningEffort"}},W6e=new Set(Object["keys"](bG))';
+  const kitsuneBgPatched =
+    '"vibe":{"model":"vibeModel","effort":"vibeReasoningEffort"},"kitsune":{"model":"kitsuneModel","effort":"kitsuneReasoningEffort"}},W6e=new Set(Object["keys"](bG))';
+  r = replaceAnchor(
+    src,
+    'kitsune in bG persistable defaults',
+    kitsuneBgOld,
+    kitsuneBgPatched,
+    (s) => s.includes(kitsuneBgPatched),
+  );
+  src = r.src;
+  report.kitsuneDefaultsBg = r.status;
+
+  const kitsuneRsnOld = '    "pi":"PI_CODING_AGENT_DIR",\n    "vibe":"VIBE_HOME"\n  },';
+  const kitsuneRsnPatched =
+    '    "pi":"PI_CODING_AGENT_DIR",\n    "vibe":"VIBE_HOME",\n    "kitsune":"KITSUNE_HOME"\n  },';
+  r = replaceAnchor(
+    src,
+    'kitsune in RSn home env map',
+    kitsuneRsnOld,
+    kitsuneRsnPatched,
+    (s) => s.includes('"kitsune":"KITSUNE_HOME"'),
+  );
+  src = r.src;
+  report.kitsuneHomeRsn = r.status;
+
+  // 6ah-2b) Reasoning effort catalog (gVs, Uh, Ph), auto-compact threshold setting (xae), and /compact slash command (idc)
+  const kitsuneGvsOld = '"qwen":$I("low","medium","high","xhigh","max")}';
+  const kitsuneGvsPatched =
+    '"qwen":$I("low","medium","high","xhigh","max"),"kitsune":$I("off","low","medium","high","xhigh","max")}';
+  r = replaceAnchor(
+    src,
+    'kitsune reasoning effort levels in gVs',
+    kitsuneGvsOld,
+    kitsuneGvsPatched,
+    (s) => s.includes(kitsuneGvsPatched),
+  );
+  src = r.src;
+  report.kitsuneEffortGvs = r.status;
+
+  const kitsuneUhOld =
+    '"zcode":{"models":[$o("glm-5.3-flash","GLM-5.3-Flash",1e6),$o("glm-5.3","GLM-5.3",1e6),$o("glm-5.4","GLM-5.4",1e6)],"effort":Pd("zcode"),"defaultModel":"glm-5.3-flash"}}';
+  const kitsuneUhPatched =
+    '"zcode":{"models":[$o("glm-5.3-flash","GLM-5.3-Flash",1e6),$o("glm-5.3","GLM-5.3",1e6),$o("glm-5.4","GLM-5.4",1e6)],"effort":Pd("zcode"),"defaultModel":"glm-5.3-flash"},"kitsune":{"models":[],"effort":Pd("kitsune"),"defaultEffort":"high"}}';
+  r = replaceAnchor(
+    src,
+    'kitsune catalog entry in Uh (zero built-in models, reasoning effort enabled)',
+    kitsuneUhOld,
+    kitsuneUhPatched,
+    (s) => s.includes(kitsuneUhPatched),
+  );
+  src = r.src;
+  report.kitsuneCatalogUh = r.status;
+
+  const kitsunePhOld =
+    'Ph={"claude":"high","gemini":"high","antigravity":"medium","hermes":"medium","pi":"high","dsh":"high","grok":"high","kimi":"high"}';
+  const kitsunePhPatched =
+    'Ph={"kitsune":"high","claude":"high","gemini":"high","antigravity":"medium","hermes":"medium","pi":"high","dsh":"high","grok":"high","kimi":"high"}';
+  r = replaceAnchor(
+    src,
+    'kitsune default effort in Ph',
+    kitsunePhOld,
+    kitsunePhPatched,
+    (s) => s.includes(kitsunePhPatched),
+  );
+  src = r.src;
+  report.kitsuneDefaultEffortPh = r.status;
+
+  const kitsuneY5Old = 'case"codebuddy":return co(a10["codebuddyModel"])}return""}function zNn(';
+  const kitsuneY5Patched =
+    'case"codebuddy":return co(a10["codebuddyModel"]);case"kitsune":return co(a10["kitsuneModel"])}return""}function zNn(';
+  r = replaceAnchor(
+    src,
+    'kitsune persisted model reader in y5 (no hardcoded default)',
+    kitsuneY5Old,
+    kitsuneY5Patched,
+    (s) => s.includes(kitsuneY5Patched),
+  );
+  src = r.src;
+  report.kitsuneReadModelY5 = r.status;
+
+  const kitsuneZnnEffortOld =
+    'case"hermes":return co(a10["hermesReasoningEffort"]||Sse("hermes")||Ph["hermes"])["toLowerCase"]()||Ph["hermes"]||null}return null}';
+  const kitsuneZnnEffortPatched =
+    'case"hermes":return co(a10["hermesReasoningEffort"]||Sse("hermes")||Ph["hermes"])["toLowerCase"]()||Ph["hermes"]||null;case"kitsune":return co(a10["kitsuneReasoningEffort"]||Ph["kitsune"])["toLowerCase"]()||Ph["kitsune"]||null}return null}';
+  r = replaceAnchor(
+    src,
+    'kitsune persisted reasoning effort reader in zNn',
+    kitsuneZnnEffortOld,
+    kitsuneZnnEffortPatched,
+    (s) => s.includes(kitsuneZnnEffortPatched),
+  );
+  src = r.src;
+  report.kitsuneReadEffortZnn = r.status;
+
+  const kitsuneXaeOld =
+    'xae={"claude":"claudeAutoCompactPercent","codex":"codexAutoCompactPercent"}';
+  const kitsuneXaePatched =
+    'xae={"kitsune":"kitsuneAutoCompactPercent","claude":"claudeAutoCompactPercent","codex":"codexAutoCompactPercent"}';
+  r = replaceAnchor(
+    src,
+    'kitsune autoCompactPercent knob in xae',
+    kitsuneXaeOld,
+    kitsuneXaePatched,
+    (s) => s.includes(kitsuneXaePatched),
+  );
+  src = r.src;
+  report.kitsuneAutoCompactXae = r.status;
+
+  const kitsuneIdcOld = 'idc={"claude":[';
+  const kitsuneIdcPatched =
+    'idc={"kitsune":[{"name":"compact","description":"Compact the conversation context"}],"claude":[';
+  r = replaceAnchor(
+    src,
+    'kitsune /compact slash command in idc',
+    kitsuneIdcOld,
+    kitsuneIdcPatched,
+    (s) => s.includes(kitsuneIdcPatched),
+  );
+  src = r.src;
+  report.kitsuneSlashCommandsIdc = r.status;
+
+  // 6ah-3) makeKitsuneDriver (ACP + TUI + permissions + effort + 85% auto-compaction) + pqi/hqi/fqi + host warm pool
+  const kitsuneDriverFnCodeV1 = [
+    'function liteKitsuneWarmMax(){if(process["env"]["JAY_KITSUNE_WARM"]==="0")return 0;let a=Number(process["env"]["JAY_KITSUNE_WARM_MAX"]);return process["env"]["JAY_KITSUNE_WARM_MAX"]!==void 0&&Number["isFinite"](a)&&a>=0?Math["floor"](a):S8()}',
+    'function liteKitsuneSessionDir(env){const _p=require("node:path"),_o=require("node:os");const d=env?.["KITSUNE_SESSION_DIR"]?.trim()||process["env"]["KITSUNE_SESSION_DIR"]?.trim();if(d)return d;const h=env?.["KITSUNE_HOME"]?.trim()||process["env"]["KITSUNE_HOME"]?.trim();if(h)return _p.join(h,"sessions");if(typeof ie=="string"&&ie)return _p.join(ie,"kitsune-sessions");return _p.join(_o.homedir(),".kitsune","sessions")}',
+    'function liteKitsuneSessionFile(sessionId,env){const id=typeof sessionId=="string"?sessionId.trim():"";if(!id||id==="."||id===".."||/[\\\\/]/.test(id))return null;const _fs=require("node:fs"),_p=require("node:path");const f=_p.join(liteKitsuneSessionDir(env),id+".jsonl");try{return _fs.existsSync(f)?f:null}catch{return null}}',
+    'function liteKitsunePermMode(input){const _dp=globalThis["__kitsuneAgentDispatch"]?.["getDriverPolicy"]?.("kitsune",input?.["kernelSessionId"]);if(_dp?.["mode"])return _dp["mode"];if(typeof BCe=="function"&&input?.["kernelSessionId"]&&BCe("kitsune",input["kernelSessionId"]))return"plan";if(typeof XHt=="function"&&input?.["kernelSessionId"]&&XHt("kitsune",input["kernelSessionId"]))return"plan";const raw=input?.["agentMode"]||(typeof OS=="function"?OS("kitsune"):"workspace");if(raw==="bypassPermissions"||raw==="full"||raw==="yolo"||raw==="auto-approve")return"full";if(raw==="auto"||raw==="default"||raw==="ask")return"auto";if(raw==="plan"||raw==="read-only")return"plan";return"workspace"}',
+    'function makeKitsuneDriver(command,log){return new class extends Ww{constructor(){super({id:"kitsune",displayName:"Kitsune",command,args:["acp"],fsAccess:false,elicitation:false,resumeWithoutReplay:true,warmMax:liteKitsuneWarmMax,reapChildGroups:true,cancelSettleMs:5e3,log,capabilities:{steer:false,interact:true,resume:true,tui:true}})}_kitsuneEnv(input){const _m=liteKitsunePermMode(input),_dir=liteKitsuneSessionDir(input?.["env"]);return{KITSUNE_SESSION_DIR:_dir,KITSUNE_PERMISSION_MODE:_m,...(input?.["env"]||{})}}handshakeFacts(input){return{permMode:liteKitsunePermMode(input)}}nativeSessionExists(input){return!!liteKitsuneSessionFile(input?.["sessionId"],input?.["env"])}autoApprove(input,params){if(liteKitsunePermMode(input)!=="full")return false;return(Array["isArray"](params?.["options"])?params["options"]:[])["filter"](o=>o?.["kind"]==="allow_once")["length"]===1}run(input,context){return super.run({...input,env:this._kitsuneEnv(input)},context)}prewarm(input){return super.prewarm({...input,env:this._kitsuneEnv(input)})}async applySelection(client,sessionId,input){if(input?.["model"])await client["request"]("session/set_model",{sessionId,modelId:input["model"]},15e3)["catch"](()=>({}));await client["request"]("session/set_mode",{sessionId,modeId:liteKitsunePermMode(input)},15e3)["catch"](()=>({}))}tui(a10){const args=[],_m=liteKitsunePermMode(a10);if(a10["model"])args.push("--model",a10["model"]);if(a10["sessionId"])args.push("--resume",a10["sessionId"]);else if(a10["newSessionId"])args.push("--session-id",a10["newSessionId"]);if(!a10["extraArgs"]?.some(x=>x==="--perm"||x==="--permission-mode"))args.push("--perm",_m);if(a10["extraArgs"]?.["length"])args.push(...a10["extraArgs"]);const env={KITSUNE_SESSION_DIR:liteKitsuneSessionDir(a10["env"]),KITSUNE_PERMISSION_MODE:_m,...(a10["env"]||{})};return{command:this["cfg"]["command"],args,cwd:a10["workdir"],env}}}()}',
+  ].join('\n');
+
+  const kitsuneDriverFnCodeV2 = [
+    '/*kitsune-driver-v2*/function liteKitsuneWarmMax(){if(process["env"]["JAY_KITSUNE_WARM"]==="0")return 0;let a=Number(process["env"]["JAY_KITSUNE_WARM_MAX"]);return process["env"]["JAY_KITSUNE_WARM_MAX"]!==void 0&&Number["isFinite"](a)&&a>=0?Math["floor"](a):S8()}',
+    'function liteKitsuneSessionDir(env){const _p=require("node:path"),_o=require("node:os");const d=env?.["KITSUNE_SESSION_DIR"]?.trim()||process["env"]["KITSUNE_SESSION_DIR"]?.trim();if(d)return d;const h=env?.["KITSUNE_HOME"]?.trim()||process["env"]["KITSUNE_HOME"]?.trim();if(h)return _p.join(h,"sessions");if(typeof ie=="string"&&ie)return _p.join(ie,"kitsune-sessions");return _p.join(_o.homedir(),".kitsune","sessions")}',
+    'function liteKitsuneSessionFile(sessionId,env){const id=typeof sessionId=="string"?sessionId.trim():"";if(!id||id==="."||id===".."||/[\\\\/]/.test(id))return null;const _fs=require("node:fs"),_p=require("node:path");const f=_p.join(liteKitsuneSessionDir(env),id+".jsonl");try{return _fs.existsSync(f)?f:null}catch{return null}}',
+    'function liteKitsunePermMode(input){const _dp=globalThis["__kitsuneAgentDispatch"]?.["getDriverPolicy"]?.("kitsune",input?.["kernelSessionId"]);if(_dp?.["mode"])return _dp["mode"];if(typeof BCe=="function"&&input?.["kernelSessionId"]&&BCe("kitsune",input["kernelSessionId"]))return"plan";if(typeof XHt=="function"&&input?.["kernelSessionId"]&&XHt("kitsune",input["kernelSessionId"]))return"plan";const raw=input?.["agentMode"]||(typeof OS=="function"?OS("kitsune"):"workspace");if(raw==="bypassPermissions"||raw==="full"||raw==="yolo"||raw==="auto-approve")return"full";if(raw==="auto"||raw==="default"||raw==="ask")return"auto";if(raw==="plan"||raw==="read-only")return"plan";return"workspace"}',
+    'function liteKitsuneAutoCompactPercent(){try{if(typeof _ae=="function"&&typeof me=="function"){const v=_ae(me(),"kitsune");if(typeof v=="number"&&Number["isInteger"](v)&&v>=1&&v<=100)return v}}catch{}return 85}',
+    'function makeKitsuneDriver(command,log){return new class extends Ww{constructor(){super({id:"kitsune",displayName:"Kitsune",command,args:["acp"],fsAccess:false,elicitation:false,resumeWithoutReplay:true,warmMax:liteKitsuneWarmMax,reapChildGroups:true,cancelSettleMs:5e3,log,capabilities:{steer:false,interact:true,resume:true,tui:true}})}_kitsuneEnv(input){const _m=liteKitsunePermMode(input),_dir=liteKitsuneSessionDir(input?.["env"]),_acp=liteKitsuneAutoCompactPercent();return{KITSUNE_SESSION_DIR:_dir,KITSUNE_PERMISSION_MODE:_m,KITSUNE_AUTO_COMPACT_PERCENT:String(_acp),...(typeof input?.["contextWindow"]=="number"&&input["contextWindow"]>0?{KITSUNE_CONTEXT_WINDOW:String(input["contextWindow"])}:{}),...(input?.["env"]||{}),...(input?.["effort"]?{KITSUNE_REASONING_EFFORT:String(input["effort"])}:{})}}handshakeFacts(input){return{permMode:liteKitsunePermMode(input)}}nativeSessionExists(input){return!!liteKitsuneSessionFile(input?.["sessionId"],input?.["env"])}autoApprove(input,params){if(liteKitsunePermMode(input)!=="full")return false;return(Array["isArray"](params?.["options"])?params["options"]:[])["filter"](o=>o?.["kind"]==="allow_once")["length"]===1}onNotification(b10,c10,d10,f10,g4){if(b10==="session/update"){const u=c10?.["update"]??c10;if(u?.["sessionUpdate"]==="kitsune_compaction"){const tr=u["trigger"]==="manual"?"manual":"auto";if(u["phase"]==="start"){g4["emit"]({type:"compaction",trigger:tr,phase:"start",...(typeof u["atTokens"]=="number"?{atTokens:u["atTokens"]}:{})})}else if(u["phase"]==="failed"){g4["emit"]({type:"compaction",trigger:tr,phase:"failed",...(u["error"]?{error:String(u["error"])}:{})})}else{if(typeof u["afterTokens"]=="number")d10["contextUsed"]=u["afterTokens"];g4["emit"]({type:"compaction",trigger:tr,atTokens:typeof u["atTokens"]=="number"?u["atTokens"]:d10["contextUsed"]??null,...(typeof u["afterTokens"]=="number"?{afterTokens:u["afterTokens"]}:{}),...(typeof u["durationMs"]=="number"?{durationMs:u["durationMs"]}:{})})}return}}return super.onNotification(b10,c10,d10,f10,g4)}run(input,context){return super.run({...input,env:this._kitsuneEnv(input)},context)}prewarm(input){return super.prewarm({...input,env:this._kitsuneEnv(input)})}async applySelection(client,sessionId,input){const _env=input?.["env"]||{},_cw=typeof input?.["contextWindow"]=="number"&&input["contextWindow"]>0?input["contextWindow"]:Number(_env["KITSUNE_CONTEXT_WINDOW"]||0),_mt=Number(_env["KITSUNE_MAX_OUTPUT_TOKENS"]||0);if(input?.["model"]||_env["KITSUNE_API_BASE_URL"])await client["request"]("session/set_model",{sessionId,...(input?.["model"]?{modelId:input["model"]}:{}),...(_env["KITSUNE_API_BASE_URL"]?{baseUrl:_env["KITSUNE_API_BASE_URL"]}:{}),...(_env["KITSUNE_API_KEY"]!==void 0?{apiKey:_env["KITSUNE_API_KEY"]}:{}),...(_env["KITSUNE_API_PROTOCOL"]?{protocol:_env["KITSUNE_API_PROTOCOL"]}:{}),...(_cw>0?{contextWindow:_cw}:{}),...(_mt>0?{maxTokens:_mt}:{})},15e3)["catch"](()=>({}));if(_env["KITSUNE_API_HEADERS"])await client["request"]("session/set_config_option",{sessionId,configId:"headers",value:_env["KITSUNE_API_HEADERS"]},15e3)["catch"](()=>({}));await client["request"]("session/set_mode",{sessionId,modeId:liteKitsunePermMode(input)},15e3)["catch"](()=>({}));await client["request"]("session/set_config_option",{sessionId,configId:"effort",value:input?.["effort"]?String(input["effort"]):""},15e3)["catch"](()=>({}));await client["request"]("session/set_config_option",{sessionId,configId:"auto_compact_percent",value:String(liteKitsuneAutoCompactPercent())},15e3)["catch"](()=>({}))}tui(a10){const args=[],_m=liteKitsunePermMode(a10),_acp=liteKitsuneAutoCompactPercent();if(a10["model"])args.push("--model",a10["model"]);if(a10["effort"]&&!a10["extraArgs"]?.some(x=>x==="--effort"||x==="--reasoning-effort"))args.push("--effort",a10["effort"]);if(a10["sessionId"])args.push("--resume",a10["sessionId"]);else if(a10["newSessionId"])args.push("--session-id",a10["newSessionId"]);if(!a10["extraArgs"]?.some(x=>x==="--perm"||x==="--permission-mode"))args.push("--perm",_m);if(a10["extraArgs"]?.["length"])args.push(...a10["extraArgs"]);const env={KITSUNE_SESSION_DIR:liteKitsuneSessionDir(a10["env"]),KITSUNE_PERMISSION_MODE:_m,KITSUNE_AUTO_COMPACT_PERCENT:String(_acp),...(a10["env"]||{}),...(a10["effort"]?{KITSUNE_REASONING_EFFORT:String(a10["effort"])}:{})};return{command:this["cfg"]["command"],args,cwd:a10["workdir"],env}}}()}',
+  ].join('\n');
+
+  const kitsuneDriverFnCodeV8 = [
+    '/*kitsune-driver-v8*/function liteKitsuneWarmMax(){if(process["env"]["JAY_KITSUNE_WARM"]==="0")return 0;let a=Number(process["env"]["JAY_KITSUNE_WARM_MAX"]);return process["env"]["JAY_KITSUNE_WARM_MAX"]!==void 0&&Number["isFinite"](a)&&a>=0?Math["floor"](a):S8()}',
+    'function liteKitsuneSessionDir(env){const _p=require("node:path"),_o=require("node:os");const d=env?.["KITSUNE_SESSION_DIR"]?.trim()||process["env"]["KITSUNE_SESSION_DIR"]?.trim();if(d)return d;const h=env?.["KITSUNE_HOME"]?.trim()||process["env"]["KITSUNE_HOME"]?.trim();if(h)return _p.join(h,"sessions");if(typeof ie=="string"&&ie)return _p.join(ie,"kitsune-sessions");return _p.join(_o.homedir(),".kitsune","sessions")}',
+    'function liteKitsuneSessionFile(sessionId,env){const id=typeof sessionId=="string"?sessionId.trim():"";if(!id||id==="."||id===".."||/[\\\\/]/.test(id))return null;const _fs=require("node:fs"),_p=require("node:path");const f=_p.join(liteKitsuneSessionDir(env),id+".jsonl");try{return _fs.existsSync(f)?f:null}catch{return null}}',
+    'function liteKitsuneSkillRoots(input){const _p=require("node:path"),_d=_p["delimiter"],_seen=new Set(),_roots=[];const _add=v=>{if(typeof v!="string")return;for(const s of v["split"](_d)){const t=s["trim"]();if(t&&!_seen["has"](t)){_seen["add"](t);_roots["push"](t)}}};if(Array["isArray"](input?.["skillRoots"]))for(const _r of input["skillRoots"])_add(_r);_add(input?.["env"]?.["KITSUNE_SKILLS_DIRS"]);_add(process["env"]["KITSUNE_SKILLS_DIRS"]);return _roots["join"](_d)}',
+    'function liteKitsunePermMode(input){const _dp=globalThis["__kitsuneAgentDispatch"]?.["getDriverPolicy"]?.("kitsune",input?.["kernelSessionId"]);if(_dp?.["mode"])return _dp["mode"];if(typeof BCe=="function"&&input?.["kernelSessionId"]&&BCe("kitsune",input["kernelSessionId"]))return"plan";if(typeof XHt=="function"&&input?.["kernelSessionId"]&&XHt("kitsune",input["kernelSessionId"]))return"plan";const raw=input?.["agentMode"]||(typeof OS=="function"?OS("kitsune"):"workspace");if(raw==="plan"||raw==="read-only"||raw==="readonly")return"plan";if(raw==="auto"||raw==="default"||raw==="ask")return"auto";if(raw==="acceptEdits"||raw==="accept-edits"||raw==="auto-edit")return"acceptEdits";if(raw==="bypassPermissions"||raw==="full"||raw==="yolo"||raw==="auto-approve")return"full";return"workspace"}',
+    'function liteKitsuneAutoCompactPercent(){try{if(typeof _ae=="function"&&typeof me=="function"){const v=_ae(me(),"kitsune");if(typeof v=="number"&&Number["isInteger"](v)&&v>=1&&v<=100)return v}}catch{}return 85}',
+    'function makeKitsuneDriver(command,log){return new class extends Ww{constructor(){super({id:"kitsune",displayName:"Kitsune",command,args:["acp"],fsAccess:false,elicitation:false,resumeWithoutReplay:true,promptSteer:true,warmMax:liteKitsuneWarmMax,reapChildGroups:true,cancelSettleMs:5e3,log,capabilities:{steer:true,interact:true,resume:true,tui:true,importHistory:true}})}_kitsuneEnv(input){const _m=liteKitsunePermMode(input),_inEnv=input?.["env"]||{},_dir=liteKitsuneSessionDir(_inEnv),_acp=liteKitsuneAutoCompactPercent(),_sr=liteKitsuneSkillRoots(input);return{KITSUNE_SESSION_DIR:_dir,KITSUNE_PERMISSION_MODE:_m,KITSUNE_AUTO_COMPACT_PERCENT:String(_acp),...(typeof input?.["contextWindow"]=="number"&&input["contextWindow"]>0?{KITSUNE_CONTEXT_WINDOW:String(input["contextWindow"])}:{}),..._inEnv,...(_inEnv["KITSUNE_MAX_STEPS"]===void 0&&process["env"]["KITSUNE_MAX_STEPS"]!==void 0?{KITSUNE_MAX_STEPS:process["env"]["KITSUNE_MAX_STEPS"]}:{}),...(_inEnv["KITSUNE_DISABLE_COMPUTER_USE"]===void 0&&process["env"]["KITSUNE_DISABLE_COMPUTER_USE"]!==void 0?{KITSUNE_DISABLE_COMPUTER_USE:process["env"]["KITSUNE_DISABLE_COMPUTER_USE"]}:{}),...(_sr?{KITSUNE_SKILLS_DIRS:_sr}:{}),...(input?.["effort"]?{KITSUNE_REASONING_EFFORT:String(input["effort"])}:{})}}handshakeFacts(input){return{permMode:liteKitsunePermMode(input),dispatchSig:globalThis["__kitsuneAgentDispatch"]?.["getMcpSignature"]?.("kitsune",input?.["kernelSessionId"]?"kitsune:"+input["kernelSessionId"]:null)??"0"}}nativeSessionExists(input){return!!liteKitsuneSessionFile(input?.["sessionId"],input?.["env"])}importNativeHistory(a10){const id=typeof a10?.["sessionId"]=="string"?a10["sessionId"]["trim"]():"";if(!id||id==="."||id===".."||/[\\\\/]/.test(id))return 0;const turns=Array["isArray"](a10?.["turns"])?a10["turns"]:[],now=Date["now"]();let ts=now,title,written=0;const msgs=[];for(const t of turns){if(!t||typeof t!="object")continue;const p=typeof t["prompt"]=="string"?t["prompt"]["trim"]():"",x=typeof t["text"]=="string"?t["text"]["trim"]():"";if(!p&&!x)continue;written++;if(p){if(title===void 0){const _clean=p["replace"](/<(agent-dispatch|kswarm-session|handover)\\b[^>]*>[\\s\\S]*?<\\/\\1>/gi,"")["replace"](/<session-ref\\b[^>]*\\/?>/gi,"")["replace"](/<\\/?kswarm-goal\\b[^>]*>/gi,"")["replace"](/\\s+/g," ")["trim"]();title=(_clean||p["replace"](/\\s+/g," "))["slice"](0,72)}msgs["push"](JSON["stringify"]({type:"message",message:{role:"user",content:p,timestamp:ts++}}))}if(x)msgs["push"](JSON["stringify"]({type:"message",message:{role:"assistant",content:x,timestamp:ts++}}))}if(!written)return 0;const _fs=require("node:fs"),_p=require("node:path"),dir=liteKitsuneSessionDir(a10?.["env"]);_fs["mkdirSync"](dir,{recursive:true});const cwd=typeof a10?.["workdir"]=="string"&&a10["workdir"]["trim"]()?a10["workdir"]:typeof process?.["cwd"]=="function"?process["cwd"]():"",meta=JSON["stringify"]({type:"meta",id,cwd,createdAt:now,updatedAt:now,title,permissionMode:liteKitsunePermMode({})});_fs["writeFileSync"](_p["join"](dir,id+".jsonl"),meta+"\\n"+msgs["join"]("\\n")+"\\n","utf8");return written}autoApprove(input,params){if(liteKitsunePermMode(input)!=="full")return false;return(Array["isArray"](params?.["options"])?params["options"]:[])["filter"](o=>o?.["kind"]==="allow_once")["length"]===1}onNotification(b10,c10,d10,f10,g4){if(b10==="session/update"){const u=c10?.["update"]??c10;if(u?.["sessionUpdate"]==="kitsune_compaction"){const tr=u["trigger"]==="manual"?"manual":"auto";if(u["phase"]==="start"){g4["emit"]({type:"compaction",trigger:tr,phase:"start",...(typeof u["atTokens"]=="number"?{atTokens:u["atTokens"]}:{})})}else if(u["phase"]==="failed"){g4["emit"]({type:"compaction",trigger:tr,phase:"failed",...(u["error"]?{error:String(u["error"])}:{})})}else{if(typeof u["afterTokens"]=="number")d10["contextUsed"]=u["afterTokens"];g4["emit"]({type:"compaction",trigger:tr,atTokens:typeof u["atTokens"]=="number"?u["atTokens"]:d10["contextUsed"]??null,...(typeof u["afterTokens"]=="number"?{afterTokens:u["afterTokens"]}:{}),...(typeof u["durationMs"]=="number"?{durationMs:u["durationMs"]}:{})})}return}if(u?.["sessionUpdate"]==="usage_update"){const _ku=u["kitsune"];if(d10&&typeof d10=="object"&&_ku&&typeof _ku=="object"){const _prev=d10["_kitsuneTurn"]&&typeof d10["_kitsuneTurn"]=="object"?d10["_kitsuneTurn"]:{},_next={..._prev};for(const _k of["inputTokens","outputTokens","cachedReadTokens","cacheWriteTokens","reasoningTokens","modelMs","stepOutputTokens","stepModelMs"])if(typeof _ku[_k]=="number"&&Number["isFinite"](_ku[_k]))_next[_k]=_ku[_k];if(typeof _ku["cachedInputIncluded"]=="boolean")_next["cachedInputIncluded"]=_ku["cachedInputIncluded"];if(typeof _ku["wire"]=="string"&&_ku["wire"])_next["wire"]=_ku["wire"];d10["_kitsuneTurn"]=_next}return super.onNotification(b10,c10,d10,f10,g4)}}return super.onNotification(b10,c10,d10,f10,g4)}onTurnEnd(state){if(state&&typeof state=="object")state["_kitsuneTurn"]=null}promptUsage(res){const _u=res?.["usage"]&&typeof res["usage"]=="object"?res["usage"]:null,_m=res?.["_meta"]?.["kitsune"]&&typeof res["_meta"]["kitsune"]=="object"?res["_meta"]["kitsune"]:null;if(!_u&&!_m)return void 0;if(_u&&!_m)return _u;if(_m&&!_u)return _m;const _out={..._m};for(const _k of Object["keys"](_u))if(_u[_k]!==void 0&&_u[_k]!==null)_out[_k]=_u[_k];return _out}turnUsage(st,pu){const _kt=st?.["_kitsuneTurn"]&&typeof st["_kitsuneTurn"]=="object"?st["_kitsuneTurn"]:null,_pObj=pu&&typeof pu=="object"?pu:null,_pm=_pObj?.["_meta"]?.["kitsune"]&&typeof _pObj["_meta"]["kitsune"]=="object"?_pObj["_meta"]["kitsune"]:null,_num=(..._vs)=>{for(const _v of _vs)if(typeof _v=="number"&&Number["isFinite"](_v))return _v;return null},_bool=(..._vs)=>{for(const _v of _vs)if(typeof _v=="boolean")return _v;return null},_wire=typeof _pObj?.["wire"]=="string"&&_pObj["wire"]?_pObj["wire"]:typeof _pm?.["wire"]=="string"&&_pm["wire"]?_pm["wire"]:typeof _kt?.["wire"]=="string"&&_kt["wire"]?_kt["wire"]:null,_inTok=_num(_pObj?.["inputTokens"],_pObj?.["input_tokens"],_pm?.["inputTokens"],_kt?.["inputTokens"]),_outTok=_num(_pObj?.["outputTokens"],_pObj?.["output_tokens"],_pm?.["outputTokens"],_kt?.["outputTokens"]),_crTok=_num(_pObj?.["cachedReadTokens"],_pObj?.["cached_read_tokens"],_pObj?.["cachedInputTokens"],_pm?.["cachedReadTokens"],_kt?.["cachedReadTokens"]),_cwTok=_num(_pObj?.["cacheWriteTokens"],_pObj?.["cache_write_tokens"],_pm?.["cacheWriteTokens"],_kt?.["cacheWriteTokens"]),_rTok=_num(_pObj?.["reasoningTokens"],_pObj?.["reasoning_tokens"],_pm?.["reasoningTokens"],_kt?.["reasoningTokens"]),_incRaw=_bool(_pObj?.["cachedInputIncluded"],_pm?.["cachedInputIncluded"],_kt?.["cachedInputIncluded"]),_cachedInc=_incRaw!==null?_incRaw:_wire==="anthropic"?false:_wire==="openai"?true:null,_rawMs=_num(_pObj?.["modelMs"],_pm?.["modelMs"],_kt?.["modelMs"]),_modelMs=_rawMs!==null&&_rawMs>0?Math["round"](_rawMs):null,_baseIn={...(_pObj||{}),...(_inTok!==null?{inputTokens:_inTok}:{}),...(_outTok!==null?{outputTokens:_outTok}:{}),...(_crTok!==null?{cachedReadTokens:_crTok}:{})};delete _baseIn["_meta"];const _base=z8(st,_inTok!==null||_outTok!==null||_crTok!==null?_baseIn:_pObj);return{..._base,...(_cachedInc!==null?{cachedInputIncluded:_cachedInc}:{}),...(_cwTok!==null?{cacheWriteTokens:_cwTok}:{}),...(_rTok!==null?{reasoningTokens:_rTok}:{}),...(_modelMs!==null?{modelMs:_modelMs}:{})}}run(input,context){return super.run({...input,env:this._kitsuneEnv(input)},context)}prewarm(input){return super.prewarm({...input,env:this._kitsuneEnv(input)})}async applySelection(client,sessionId,input,session,state){if(state&&typeof state=="object")state["_kitsuneTurn"]=null;const _env=input?.["env"]||{},_cw=typeof input?.["contextWindow"]=="number"&&input["contextWindow"]>0?input["contextWindow"]:Number(_env["KITSUNE_CONTEXT_WINDOW"]||0),_mt=Number(_env["KITSUNE_MAX_OUTPUT_TOKENS"]||0);if(input?.["model"]||_env["KITSUNE_API_BASE_URL"])await client["request"]("session/set_model",{sessionId,...(input?.["model"]?{modelId:input["model"]}:{}),...(_env["KITSUNE_API_BASE_URL"]?{baseUrl:_env["KITSUNE_API_BASE_URL"]}:{}),...(_env["KITSUNE_API_KEY"]!==void 0?{apiKey:_env["KITSUNE_API_KEY"]}:{}),...(_env["KITSUNE_API_PROTOCOL"]?{protocol:_env["KITSUNE_API_PROTOCOL"]}:{}),...(_cw>0?{contextWindow:_cw}:{}),...(_mt>0?{maxTokens:_mt}:{})},15e3)["catch"](()=>({}));await client["request"]("session/set_config_option",{sessionId,configId:"headers",value:_env["KITSUNE_API_HEADERS"]?String(_env["KITSUNE_API_HEADERS"]):"{}"},15e3)["catch"](()=>({}));await client["request"]("session/set_mode",{sessionId,modeId:liteKitsunePermMode(input)},15e3)["catch"](()=>({}));await client["request"]("session/set_config_option",{sessionId,configId:"effort",value:input?.["effort"]?String(input["effort"]):""},15e3)["catch"](()=>({}));await client["request"]("session/set_config_option",{sessionId,configId:"auto_compact_percent",value:String(liteKitsuneAutoCompactPercent())},15e3)["catch"](()=>({}))}tui(a10){const args=[],_m=liteKitsunePermMode(a10),_acp=liteKitsuneAutoCompactPercent(),_sr=liteKitsuneSkillRoots(a10),_inEnv=a10?.["env"]||{};if(a10["model"])args.push("--model",a10["model"]);if(a10["effort"]&&!a10["extraArgs"]?.some(x=>x==="--effort"||x==="--reasoning-effort"))args.push("--effort",a10["effort"]);if(a10["sessionId"])args.push("--resume",a10["sessionId"]);else if(a10["newSessionId"])args.push("--session-id",a10["newSessionId"]);if(!a10["extraArgs"]?.some(x=>x==="--perm"||x==="--permission-mode"))args.push("--perm",_m);if(a10["extraArgs"]?.["length"])args.push(...a10["extraArgs"]);const env={KITSUNE_SESSION_DIR:liteKitsuneSessionDir(_inEnv),KITSUNE_PERMISSION_MODE:_m,KITSUNE_AUTO_COMPACT_PERCENT:String(_acp),...(typeof a10?.["contextWindow"]=="number"&&a10["contextWindow"]>0?{KITSUNE_CONTEXT_WINDOW:String(a10["contextWindow"])}:{}),..._inEnv,...(_inEnv["KITSUNE_MAX_STEPS"]===void 0&&process["env"]["KITSUNE_MAX_STEPS"]!==void 0?{KITSUNE_MAX_STEPS:process["env"]["KITSUNE_MAX_STEPS"]}:{}),...(_inEnv["KITSUNE_DISABLE_COMPUTER_USE"]===void 0&&process["env"]["KITSUNE_DISABLE_COMPUTER_USE"]!==void 0?{KITSUNE_DISABLE_COMPUTER_USE:process["env"]["KITSUNE_DISABLE_COMPUTER_USE"]}:{}),...(_sr?{KITSUNE_SKILLS_DIRS:_sr}:{}),...(a10["effort"]?{KITSUNE_REASONING_EFFORT:String(a10["effort"])}:{})};return{command:this["cfg"]["command"],args,cwd:a10["workdir"],env}}}()}',
+  ].join('\n');
+
+  const kitsuneDriverAnchor = 'function hqi(a10,b10,c10){';
+  const kitsuneDriverVersionedRe =
+    /\/\*kitsune-driver-v\d+\*\/function liteKitsuneWarmMax\(\)[\s\S]*?function hqi\(a10,b10,c10\)\{/;
+  r = replaceAnyAnchor(
+    src,
+    'makeKitsuneDriver definition (v8 merged skillRoots + env passthrough + headers reset + dispatchSig + tui fallback)',
+    [
+      kitsuneDriverVersionedRe,
+      `${kitsuneDriverFnCodeV2}\n${kitsuneDriverAnchor}`,
+      `${kitsuneDriverFnCodeV1}\n${kitsuneDriverAnchor}`,
+      kitsuneDriverAnchor,
+    ],
+    `${kitsuneDriverFnCodeV8}\n${kitsuneDriverAnchor}`,
+    (s) =>
+      s.includes(kitsuneDriverFnCodeV8) &&
+      !/\/\*kitsune-driver-v[1-7]\*\//.test(s) &&
+      (s.match(/function makeKitsuneDriver\(/g) || []).length === 1,
+  );
+  src = r.src;
+  report.kitsuneDriverFn = r.status;
+
+  // Forward importNativeHistory through the n7 binary-resolving driver wrapper so
+  // KZr/jZr handover sees importNativeHistory on n7-wrapped drivers (e.g. kitsune).
+  const kitsuneN7ImportOld =
+    '["listNativeSessions"](a10){return this["inner"]["listNativeSessions"]?.(a10)??[]}["nativeSessionExists"](a10){return this["d"]["nativeSessionExists"]?.(a10)??true}},H2c=10,G2c=1e3';
+  const kitsuneN7ImportPatched =
+    '["listNativeSessions"](a10){return this["inner"]["listNativeSessions"]?.(a10)??[]}["nativeSessionExists"](a10){return this["d"]["nativeSessionExists"]?.(a10)??true}["importNativeHistory"](a10){return this["d"]["importNativeHistory"]?.(a10)??0}},H2c=10,G2c=1e3';
+  r = replaceAnchor(
+    src,
+    'n7 forward importNativeHistory',
+    kitsuneN7ImportOld,
+    kitsuneN7ImportPatched,
+    (s) => s.includes(kitsuneN7ImportPatched),
+  );
+  src = r.src;
+  report.kitsuneN7ImportHistory = r.status;
+
+  const kitsunePqiStubOld =
+    'function pqi(a10){return a10["injected"]?{"claude":null,"codex":null,"pi":null,"dsh":null,"kimi":null,"antigravity":null,"qwen":null,"grok":null,"opencode":null,"codebuddy":null,"zcode":null}:';
+  const kitsunePqiStubPatched =
+    'function pqi(a10){return a10["injected"]?{"kitsune":null,"claude":null,"codex":null,"pi":null,"dsh":null,"kimi":null,"antigravity":null,"qwen":null,"grok":null,"opencode":null,"codebuddy":null,"vibe":null,"zcode":null}:';
+  r = replaceAnchor(
+    src,
+    'pqi injected stub include kitsune',
+    kitsunePqiStubOld,
+    kitsunePqiStubPatched,
+    (s) => s.includes(kitsunePqiStubPatched),
+  );
+  src = r.src;
+  report.kitsunePqiStub = r.status;
+
+  const kitsunePqiOld =
+    '"vibe":new n7("vibe",b10=>makeMistralVibeDriver(b10,a10["log"]),a10["log"]),"zcode":new KHt({"log":a10["log"]})})}';
+  const kitsunePqiPatched =
+    '"kitsune":new n7("kitsune",b10=>Scr("kitsune",makeKitsuneDriver(b10,a10["log"])),a10["log"]),"vibe":new n7("vibe",b10=>makeMistralVibeDriver(b10,a10["log"]),a10["log"]),"zcode":new KHt({"log":a10["log"]})})}';
+  r = replaceAnchor(
+    src,
+    'pqi register kitsune driver',
+    kitsunePqiOld,
+    kitsunePqiPatched,
+    (s) => s.includes(kitsunePqiPatched),
+  );
+  src = r.src;
+  report.kitsunePqi = r.status;
+
+  const kitsuneHqiOld = 'b10["askUsers"]["wrap"](a10["vibe"]),a10["zcode"]])}';
+  const kitsuneHqiPatched =
+    'b10["askUsers"]["wrap"](a10["vibe"]),b10["askUsers"]["wrap"](a10["kitsune"]),a10["zcode"]])}';
+  r = replaceAnchor(
+    src,
+    'hqi wrap kitsune driver with askUsers',
+    kitsuneHqiOld,
+    kitsuneHqiPatched,
+    (s) => s.includes(kitsuneHqiPatched),
+  );
+  src = r.src;
+  report.kitsuneHqi = r.status;
+
+  const kitsuneFqiOld =
+    'function fqi(a10){return{"claude":a10["claude"],"codex":a10["codex"],"pi":a10["pi"],"kimi":a10["kimi"],"antigravity":a10["antigravity"],"qwen":a10["qwen"],"grok":a10["grok"]}}';
+  const kitsuneFqiPatched =
+    'function fqi(a10){return{"kitsune":a10["kitsune"],"claude":a10["claude"],"codex":a10["codex"],"pi":a10["pi"],"kimi":a10["kimi"],"antigravity":a10["antigravity"],"qwen":a10["qwen"],"grok":a10["grok"]}}';
+  r = replaceAnchor(
+    src,
+    'fqi include kitsune TUI driver',
+    kitsuneFqiOld,
+    kitsuneFqiPatched,
+    (s) => s.includes(kitsuneFqiPatched),
+  );
+  src = r.src;
+  report.kitsuneFqi = r.status;
+
+  const kitsuneHostRefOld = 'this["vibeDriver"]=j10["vibe"],this["tuiDrivers"]=fqi(j10)';
+  const kitsuneHostRefPatched =
+    'this["vibeDriver"]=j10["vibe"],this["kitsuneDriver"]=j10["kitsune"],this["tuiDrivers"]=fqi(j10)';
+  r = replaceAnchor(
+    src,
+    'host.kitsuneDriver reference',
+    kitsuneHostRefOld,
+    kitsuneHostRefPatched,
+    (s) => s.includes(kitsuneHostRefPatched),
+  );
+  src = r.src;
+  report.kitsuneHostDriverRef = r.status;
+
+  const kitsuneReleaseOld =
+    'a10==="vibe"&&await this["vibeDriver"]?.["releaseIdleWarm"]("agent update")}}';
+  const kitsuneReleasePatched =
+    'a10==="vibe"?await this["vibeDriver"]?.["releaseIdleWarm"]("agent update"):a10==="kitsune"&&await this["kitsuneDriver"]?.["releaseIdleWarm"]("agent update")}}';
+  r = replaceAnchor(
+    src,
+    'host.releaseIdleWarm kitsune support',
+    kitsuneReleaseOld,
+    kitsuneReleasePatched,
+    (s) => s.includes(kitsuneReleasePatched),
+  );
+  src = r.src;
+  report.kitsuneReleaseIdleWarm = r.status;
+
+  const kitsuneWarmCountOld = '+(this["vibeDriver"]?.["parkedProcessCount"]()??0)}';
+  const kitsuneWarmCountPatched =
+    '+(this["vibeDriver"]?.["parkedProcessCount"]()??0)+(this["kitsuneDriver"]?.["parkedProcessCount"]()??0)}';
+  r = replaceAnchor(
+    src,
+    'host.warmAgentSessionCount include kitsuneDriver',
+    kitsuneWarmCountOld,
+    kitsuneWarmCountPatched,
+    (s) => s.includes(kitsuneWarmCountPatched),
+  );
+  src = r.src;
+  report.kitsuneWarmCount = r.status;
+
+  const kitsuneLiveIdsOld = '(this["vibeDriver"]?.["parkedProcessCount"]()??0)>0&&a10["add"]("vibe");';
+  const kitsuneLiveIdsPatched =
+    '(this["vibeDriver"]?.["parkedProcessCount"]()??0)>0&&a10["add"]("vibe"),(this["kitsuneDriver"]?.["parkedProcessCount"]()??0)>0&&a10["add"]("kitsune");';
+  r = replaceAnchor(
+    src,
+    'host.liveAgentIds include kitsuneDriver',
+    kitsuneLiveIdsOld,
+    kitsuneLiveIdsPatched,
+    (s) => s.includes(kitsuneLiveIdsPatched),
+  );
+  src = r.src;
+  report.kitsuneLiveAgentIds = r.status;
+
+  // 6ah-4) MCP + Computer Use (BKc) & Skills (R2i)
+  const kitsuneBkcOld = 'BKc=new Set(["grok","opencode","kimi","zcode","antigravity","codebuddy","vibe"])';
+  const kitsuneBkcPatched =
+    'BKc=new Set(["kitsune","grok","opencode","kimi","zcode","antigravity","codebuddy","vibe"])';
+  r = replaceAnchor(
+    src,
+    'BKc include kitsune for MCP & Computer Use injection',
+    kitsuneBkcOld,
+    kitsuneBkcPatched,
+    (s) => s.includes(kitsuneBkcPatched),
+  );
+  src = r.src;
+  report.kitsuneMcpBkc = r.status;
+
+  const kitsuneR2iOld =
+    '"antigravity":{"via":"skill-roots","sources":[],"dirs":[".agents/skills",".agent/skills"],"homeDirs":[".gemini/config/skills"]}}';
+  const kitsuneR2iPatched =
+    '"antigravity":{"via":"skill-roots","sources":[],"dirs":[".agents/skills",".agent/skills"],"homeDirs":[".gemini/config/skills"]},"kitsune":{"via":"skill-roots","sources":["claude","agents"],"dirs":[".claude/skills",".agents/skills",".kitsune/skills"]}}';
+  r = replaceAnchor(
+    src,
+    'R2i include kitsune skill dirs',
+    kitsuneR2iOld,
+    kitsuneR2iPatched,
+    (s) => s.includes(kitsuneR2iPatched),
+  );
+  src = r.src;
+  report.kitsuneSkillsR2i = r.status;
+
+  // 6ah-4b) Declare kitsune as a first-class skills-capable agent in the plugin/skill capability tables
+  const kitsuneX5eOld =
+    'x5e=[{"agent":"claude","skills":true,"mcp":true,"native":true},';
+  const kitsuneX5ePatched =
+    'x5e=[{"agent":"kitsune","skills":true,"mcp":true,"native":false,"note":{"zh":"\u5185\u7f6e Kitsune \u667a\u80fd\u4f53\uff1a\u81ea\u5e26\u6838\u5fc3\u5185\u7f6e\u6280\u80fd\uff0c\u5e76\u8bfb\u53d6\u5171\u4eab\u6280\u80fd\u5e93\u4e0e\u63d2\u4ef6\u6280\u80fd","en":"Built-in Kitsune agent: ships minimalist built-in skills and reads the shared skills library and plugin skills"}},{"agent":"claude","skills":true,"mcp":true,"native":true},';
+  r = replaceAnchor(
+    src,
+    'x5e capability table include kitsune skills',
+    kitsuneX5eOld,
+    kitsuneX5ePatched,
+    (s) => s.includes('"agent":"kitsune","skills":true'),
+  );
+  src = r.src;
+  report.kitsuneSkillsCapability = r.status;
+
+  const kitsuneINtOld =
+    'iNt={"claude":{"skillsDir":".claude/skills","homeDirs":[".claude"]},';
+  const kitsuneINtPatched =
+    'iNt={"kitsune":{"skillsDir":".kitsune/skills","homeDirs":[".kitsune"]},"claude":{"skillsDir":".claude/skills","homeDirs":[".claude"]},';
+  r = replaceAnchor(
+    src,
+    'iNt skill projection dirs include kitsune',
+    kitsuneINtOld,
+    kitsuneINtPatched,
+    (s) => s.includes('"kitsune":{"skillsDir":".kitsune/skills"'),
+  );
+  src = r.src;
+  report.kitsuneSkillProjectionDirs = r.status;
+
+  const kitsuneXacOld =
+    'function Xac(a10,b10){let c10=iNt[b10];return!!c10&&c10["homeDirs"]["some"](d10=>jVn($c["default"]["join"](a10,d10)))}';
+  const kitsuneXacPatched =
+    'function Xac(a10,b10){if(b10==="kitsune")return true;let c10=iNt[b10];return!!c10&&c10["homeDirs"]["some"](d10=>jVn($c["default"]["join"](a10,d10)))}';
+  r = replaceAnchor(
+    src,
+    'Xac always project plugin skills for built-in kitsune agent',
+    kitsuneXacOld,
+    kitsuneXacPatched,
+    (s) => s.includes(kitsuneXacPatched),
+  );
+  src = r.src;
+  report.kitsuneSkillProjectionXac = r.status;
+
+  // 6ah-5) Custom providers / wtq-pool / model-share routing (TO, s3s, l3i, B8c — NO default model/key)
+  const kitsuneWireOld =
+    'xLl={"claude":"anthropic-messages","pi":"anthropic-messages","gui":"chat-completions","codex":"responses","dsh":"anthropic-messages","gemini":"google","antigravity":"google","kimi":"chat-completions","qwen":"chat-completions","zcode":"anthropic-messages","grok":"responses","opencode":"anthropic-messages"},FKe={"anthropic-messages":"anthropicMessages","responses":"responses","chat-completions":"chatCompletions"},_Ll={"claude":["chat-completions","responses"],"pi":["chat-completions","responses"],"gui":["anthropic-messages","responses"],"codex":["chat-completions"],"dsh":["chat-completions","responses"],"gemini":[],"antigravity":[],"kimi":[],"qwen":[],"zcode":[],"grok":[],"opencode":[]},gUs=new Set(["zcode","opencode"]),TLl=[[["deepseek"],"/anthropic"],[["moonshot","kimi"],"/anthropic"],[["zhipuai","z.ai","bigmodel"],"/api/anthropic"]],cTt={"claude":["anthropic","openai-compatible"],"codex":["openai","openai-compatible"],"gemini":["google"],"antigravity":["google","openai","openai-compatible"],"pi":["anthropic","openai-compatible"],"gui":["anthropic","openai-compatible"],"dsh":["anthropic"],"kimi":["openai-compatible"],"qwen":["openai-compatible"],"zcode":["anthropic","openai","openai-compatible"],"opencode":["anthropic","openai","openai-compatible"],"grok":[]}';
+  const kitsuneWirePatched =
+    'xLl={"kitsune":"chat-completions","claude":"anthropic-messages","pi":"anthropic-messages","gui":"chat-completions","codex":"responses","dsh":"anthropic-messages","gemini":"google","antigravity":"google","kimi":"chat-completions","qwen":"chat-completions","zcode":"anthropic-messages","grok":"responses","opencode":"anthropic-messages"},FKe={"anthropic-messages":"anthropicMessages","responses":"responses","chat-completions":"chatCompletions"},_Ll={"kitsune":[],"claude":["chat-completions","responses"],"pi":["chat-completions","responses"],"gui":["anthropic-messages","responses"],"codex":["chat-completions"],"dsh":["chat-completions","responses"],"gemini":[],"antigravity":[],"kimi":[],"qwen":[],"zcode":[],"grok":[],"opencode":[]},gUs=new Set(["kitsune","zcode","opencode"]),TLl=[[["deepseek"],"/anthropic"],[["moonshot","kimi"],"/anthropic"],[["zhipuai","z.ai","bigmodel"],"/api/anthropic"]],cTt={"kitsune":["anthropic","openai","openai-compatible"],"claude":["anthropic","openai-compatible"],"codex":["openai","openai-compatible"],"gemini":["google"],"antigravity":["google","openai","openai-compatible"],"pi":["anthropic","openai-compatible"],"gui":["anthropic","openai-compatible"],"dsh":["anthropic"],"kimi":["openai-compatible"],"qwen":["openai-compatible"],"zcode":["anthropic","openai","openai-compatible"],"opencode":["anthropic","openai","openai-compatible"],"grok":[]}';
+  r = replaceAnchor(
+    src,
+    'TO wire tables include kitsune multi-protocol support',
+    kitsuneWireOld,
+    kitsuneWirePatched,
+    (s) => s.includes(kitsuneWirePatched),
+  );
+  src = r.src;
+  report.kitsuneWireTables = r.status;
+
+  const kitsuneS3sOld = 's3s={"claude":K8s,';
+  const kitsuneS3sInjectorV1 =
+    '"kitsune":async(a10,b10,c10)=>{let d10=oie(a10);if(!d10)return{...Yy,"detail":"Kitsune cannot reach "+a10["name"]+": no supported model API."};let f10=d10==="anthropic-messages"?"anthropic":"openai",g4=d10==="anthropic-messages"?VF(a10):Om(a10),h10=Kg(b10),j10=b10["maxOutputTokens"],k5=X5(a10,b10);return{"env":{"KITSUNE_API_BASE_URL":await c10["direct"](g4),"KITSUNE_API_KEY":c10["value"],"KITSUNE_API_PROTOCOL":f10,"KITSUNE_MODEL":b10["modelId"],...Object["keys"](k5)["length"]?{"KITSUNE_API_HEADERS":JSON["stringify"](k5)}:{},...h10?{"KITSUNE_CONTEXT_WINDOW":String(h10)}:{},...typeof j10=="number"&&j10>0?{"KITSUNE_MAX_OUTPUT_TOKENS":String(j10)}:{}},"argvAppend":[],"modelOverride":b10["modelId"],"detail":"Kitsune \\u2192 "+a10["name"]+" / "+b10["modelId"]+" ("+f10+")"}}';
+  const kitsuneS3sPatchedV1 = `s3s={${kitsuneS3sInjectorV1},"claude":K8s,`;
+  const kitsuneS3sInjectorV2 =
+    '"kitsune":async(a10,b10,c10)=>{let d10=oie(a10);if(!d10)return{...Yy,"detail":"Kitsune cannot reach "+a10["name"]+": no supported model API."};let f10=d10==="anthropic-messages"?"anthropic":"openai",g4=d10==="anthropic-messages"?VF(a10):Om(a10),h10=Kg(b10),j10=b10["maxOutputTokens"],k5=X5(a10,b10),m10=c10["value"];f10==="anthropic"&&typeof PO=="function"&&PO(a10)==="bearer"&&m10&&!m10["startsWith"]("Bearer ")&&(m10="Bearer "+m10);return{"env":{"KITSUNE_API_BASE_URL":await c10["direct"](g4),"KITSUNE_API_KEY":m10,"KITSUNE_API_PROTOCOL":f10,"KITSUNE_MODEL":b10["modelId"],...Object["keys"](k5)["length"]?{"KITSUNE_API_HEADERS":JSON["stringify"](k5)}:{},...h10?{"KITSUNE_CONTEXT_WINDOW":String(h10)}:{},...typeof j10=="number"&&j10>0?{"KITSUNE_MAX_OUTPUT_TOKENS":String(j10)}:{}},"argvAppend":[],"modelOverride":b10["modelId"],"detail":"Kitsune \\u2192 "+a10["name"]+" / "+b10["modelId"]+" ("+f10+")"}}';
+  const kitsuneS3sPatchedV2 = `s3s={${kitsuneS3sInjectorV2},"claude":K8s,`;
+  const kitsuneS3sInjector =
+    '"kitsune":async(a10,b10,c10)=>{let d10=oie(a10);if(d10!=="anthropic-messages"&&d10!=="chat-completions")return{...Yy,"detail":"Kitsune cannot reach "+a10["name"]+": no supported model API."};let f10=d10==="anthropic-messages"?"anthropic":"openai",g4=d10==="anthropic-messages"?VF(a10):Om(a10),h10=Kg(b10),j10=b10["maxOutputTokens"],k5=X5(a10,b10),m10=c10["value"];f10==="anthropic"&&typeof PO=="function"&&PO(a10)==="bearer"&&m10&&!m10["startsWith"]("Bearer ")&&(m10="Bearer "+m10);return{"env":{"KITSUNE_API_BASE_URL":await c10["direct"](g4),"KITSUNE_API_KEY":m10,"KITSUNE_API_PROTOCOL":f10,"KITSUNE_MODEL":b10["modelId"],...Object["keys"](k5)["length"]?{"KITSUNE_API_HEADERS":JSON["stringify"](k5)}:{},...h10?{"KITSUNE_CONTEXT_WINDOW":String(h10)}:{},...typeof j10=="number"&&j10>0?{"KITSUNE_MAX_OUTPUT_TOKENS":String(j10)}:{}},"argvAppend":[],"modelOverride":b10["modelId"],"detail":"Kitsune \\u2192 "+a10["name"]+" / "+b10["modelId"]+" ("+f10+")"}}';
+  const kitsuneS3sPatched = `s3s={${kitsuneS3sInjector},"claude":K8s,`;
+  r = replaceAnyAnchor(
+    src,
+    's3s custom provider injector for kitsune',
+    [kitsuneS3sPatchedV2, kitsuneS3sPatchedV1, kitsuneS3sOld],
+    kitsuneS3sPatched,
+    (s) => s.includes(kitsuneS3sPatched),
+  );
+  src = r.src;
+  report.kitsuneModelInjector = r.status;
+
+  const kitsuneL3iOld =
+    'l3i=["claude","codex","opencode","pi","zcode","kimi","qwen","dsh","antigravity","gemini"]';
+  const kitsuneL3iPatched =
+    'l3i=["kitsune","claude","codex","opencode","pi","zcode","kimi","qwen","dsh","antigravity","gemini"]';
+  r = replaceAnchor(
+    src,
+    'l3i model-profile agent order include kitsune',
+    kitsuneL3iOld,
+    kitsuneL3iPatched,
+    (s) => s.includes(kitsuneL3iPatched),
+  );
+  src = r.src;
+  report.kitsuneL3i = r.status;
+
+  const kitsuneB8cOld =
+    'if(a10==="zcode"||a10==="opencode"||a10==="antigravity"||c10==="google")return"direct"';
+  const kitsuneB8cPatched =
+    'if(a10==="kitsune"||a10==="zcode"||a10==="opencode"||a10==="antigravity"||c10==="google")return"direct"';
+  r = replaceAnchor(
+    src,
+    'B8c direct bridge classification for kitsune',
+    kitsuneB8cOld,
+    kitsuneB8cPatched,
+    (s) => s.includes(kitsuneB8cPatched),
+  );
+  src = r.src;
+  report.kitsuneB8c = r.status;
+
+  // 6ah-6) TUI session resolution (Wm, VIc, tuiSpecFor, resume command)
+  const kitsuneWmOld = 'if(a10==="dsh")return rmi(b10,n_e(f10))}catch{}return null}';
+  const kitsuneWmPatched =
+    'if(a10==="dsh")return rmi(b10,n_e(f10));if(a10==="kitsune")return typeof liteKitsuneSessionFile=="function"?liteKitsuneSessionFile(b10,d10?.["env"]):null}catch{}return null}';
+  r = replaceAnchor(
+    src,
+    'Wm native session lookup for kitsune',
+    kitsuneWmOld,
+    kitsuneWmPatched,
+    (s) => s.includes('if(a10==="kitsune")return typeof liteKitsuneSessionFile'),
+  );
+  src = r.src;
+  report.kitsuneWm = r.status;
+
+  const kitsuneVicOld = 'VIc=new Set(["claude","pi","grok"])';
+  const kitsuneVicPatched = 'VIc=new Set(["kitsune","claude","pi","grok"])';
+  r = replaceAnchor(
+    src,
+    'VIc newSessionId support for kitsune TUI',
+    kitsuneVicOld,
+    kitsuneVicPatched,
+    (s) => s.includes(kitsuneVicPatched),
+  );
+  src = r.src;
+  report.kitsuneVic = r.status;
+
+  const kitsuneTuiSpecOld =
+    'k5==="antigravity"?al&&(await this["antigravityDriver"]?.["releaseWarm"](al),ae=async()=>{await this["antigravityDriver"]?.["releaseWarm"](al)}):k5==="grok"&&ay["push"](...QSi({"model":Q5,"effort":as,"approval":OS("grok")}))';
+  const kitsuneTuiSpecV1 =
+    'k5==="kitsune"?(ay["push"]("--perm",liteKitsunePermMode({"agentMode":null})),al&&(await this["kitsuneDriver"]?.["releaseWarm"](al),ae=async()=>{await this["kitsuneDriver"]?.["releaseWarm"](al)})):k5==="antigravity"?((()=>{let _am=OS("antigravity");_am==="workspace"?ay["push"]("--mode","accept-edits"):_am==="auto"&&ay["push"]("--mode","default")})(),al&&(await this["antigravityDriver"]?.["releaseWarm"](al),ae=async()=>{await this["antigravityDriver"]?.["releaseWarm"](al)})):k5==="grok"&&ay["push"](...QSi({"model":Q5,"effort":as,"approval":OS("grok")}))';
+  const kitsuneTuiSpecV2 =
+    'k5==="kitsune"?(ay["push"]("--perm",liteKitsunePermMode({"agentMode":null})),as&&ay["push"]("--effort",as),al&&(await this["kitsuneDriver"]?.["releaseWarm"](al),ae=async()=>{await this["kitsuneDriver"]?.["releaseWarm"](al)})):k5==="antigravity"?((()=>{let _am=OS("antigravity");_am==="workspace"?ay["push"]("--mode","accept-edits"):_am==="auto"&&ay["push"]("--mode","default")})(),al&&(await this["antigravityDriver"]?.["releaseWarm"](al),ae=async()=>{await this["antigravityDriver"]?.["releaseWarm"](al)})):k5==="grok"&&ay["push"](...QSi({"model":Q5,"effort":as,"approval":OS("grok")}))';
+  const kitsuneTuiSpecV3 =
+    'k5==="kitsune"?(ay["push"]("--perm",liteKitsunePermMode({"agentMode":null})),as&&ay["push"]("--effort",as),al&&(await this["kitsuneDriver"]?.["releaseWarm"](al),ae=async()=>{await this["kitsuneDriver"]?.["releaseWarm"](al)})):k5==="antigravity"?((()=>{let _am=OS("antigravity");_am==="plan"?ay["push"]("--mode","plan"):(_am==="workspace"||_am==="acceptEdits")?ay["push"]("--mode","accept-edits"):_am==="auto"&&ay["push"]("--mode","default")})(),al&&(await this["antigravityDriver"]?.["releaseWarm"](al),ae=async()=>{await this["antigravityDriver"]?.["releaseWarm"](al)})):k5==="grok"&&ay["push"](...QSi({"model":Q5,"effort":as,"approval":OS("grok")}))';
+  const kitsuneTuiSpecPatched =
+    'k5==="kitsune"?(ay["push"]("--perm",liteKitsunePermMode({"agentMode":null})),as&&ay["push"]("--effort",as),(()=>{let _ke={};typeof W=="number"&&W>0&&(_ke["KITSUNE_CONTEXT_WINDOW"]=String(W));let _ksr=null;try{_ksr=typeof D2i=="function"?D2i()["contributeSpawn"]({"agent":"kitsune","workdir":J9,"sessionId":n10,"mode":"run"})?.["skillRoots"]:null}catch{}let _ksd=typeof liteKitsuneSkillRoots=="function"?liteKitsuneSkillRoots({"skillRoots":_ksr,"env":at?.["env"]||S5?{...at?.["env"],...S5}:void 0}):"";_ksd&&(_ke["KITSUNE_SKILLS_DIRS"]=_ksd),Object["keys"](_ke)["length"]&&(X={...X,..._ke})})(),al&&(await this["kitsuneDriver"]?.["releaseWarm"](al),ae=async()=>{await this["kitsuneDriver"]?.["releaseWarm"](al)})):k5==="antigravity"?((()=>{let _am=OS("antigravity");_am==="plan"?ay["push"]("--mode","plan"):(_am==="workspace"||_am==="acceptEdits")?ay["push"]("--mode","accept-edits"):_am==="auto"&&ay["push"]("--mode","default")})(),al&&(await this["antigravityDriver"]?.["releaseWarm"](al),ae=async()=>{await this["antigravityDriver"]?.["releaseWarm"](al)})):k5==="grok"&&ay["push"](...QSi({"model":Q5,"effort":as,"approval":OS("grok")}))';
+  r = replaceAnyAnchor(
+    src,
+    'tuiSpecFor kitsune warm release/perm/effort/skillRoots/contextWindow and antigravity 5-mode perm',
+    [kitsuneTuiSpecV3, kitsuneTuiSpecV2, kitsuneTuiSpecV1, kitsuneTuiSpecOld],
+    kitsuneTuiSpecPatched,
+    (s) => s.includes(kitsuneTuiSpecPatched),
+  );
+  src = r.src;
+  report.kitsuneTuiSpec = r.status;
+
+  const kitsuneResumeCmdOld = '"codebuddy":a10=>"codebuddy --resume "+a10}';
+  const kitsuneResumeCmdPatched =
+    '"codebuddy":a10=>"codebuddy --resume "+a10,"kitsune":a10=>"kitsune --resume "+a10}';
+  r = replaceAnchor(
+    src,
+    'resume CLI command table include kitsune',
+    kitsuneResumeCmdOld,
+    kitsuneResumeCmdPatched,
+    (s) => s.includes(kitsuneResumeCmdPatched),
+  );
+  src = r.src;
+  report.kitsuneResumeCmd = r.status;
+
+  // 6ah-6b) Missing backend capability sets (QMc read-only, kLl argsApply, Fbc + $bc native JSONL history)
+  const kitsuneQmcOld = 'QMc=new Set(["claude","antigravity","codex","kimi","opencode"])';
+  const kitsuneQmcPatched = 'QMc=new Set(["kitsune","claude","antigravity","codex","kimi","opencode"])';
+  r = replaceAnchor(
+    src,
+    'QMc read-only capability set include kitsune',
+    kitsuneQmcOld,
+    kitsuneQmcPatched,
+    (s) => s.includes(kitsuneQmcPatched),
+  );
+  src = r.src;
+  report.kitsuneReadOnlyQmc = r.status;
+
+  const kitsuneKllOld = 'kLl=new Set(["claude","codex","pi","kimi","antigravity","qwen","grok","gui"])';
+  const kitsuneKllPatched =
+    'kLl=new Set(["kitsune","claude","codex","pi","kimi","antigravity","qwen","grok","gui"])';
+  r = replaceAnchor(
+    src,
+    'kLl argsApply capability set include kitsune',
+    kitsuneKllOld,
+    kitsuneKllPatched,
+    (s) => s.includes(kitsuneKllPatched),
+  );
+  src = r.src;
+  report.kitsuneArgsApplyKll = r.status;
+
+  const kitsuneFbcOld =
+    'Fbc=new Set(["claude","codex","gemini","qwen","grok","zcode","kimi","pi","opencode","antigravity","dsh"])';
+  const kitsuneFbcPatched =
+    'Fbc=new Set(["kitsune","claude","codex","gemini","qwen","grok","zcode","kimi","pi","opencode","antigravity","dsh"])';
+  r = replaceAnchor(
+    src,
+    'Fbc native history set include kitsune',
+    kitsuneFbcOld,
+    kitsuneFbcPatched,
+    (s) => s.includes(kitsuneFbcPatched),
+  );
+  src = r.src;
+  report.kitsuneHistoryFbc = r.status;
+
+  const kitsuneHistorySwitchOld = 'case"dsh":return imi(c10,n_e(f10),g4);default:return Pa}}';
+  const kitsuneHistoryHelper =
+    'function liteKitsuneHistory(b10,c10,d10){let f10=(Array["isArray"](d10)&&d10[0]?.["file"])||(typeof liteKitsuneSessionFile=="function"?liteKitsuneSessionFile(b10):null);if(!f10)return Pa;let g4;try{g4=Th(f10,c10)}catch{return Sd(),Pa}let h10=v=>typeof v=="string"?v["trim"]():Array["isArray"](v)?v["filter"](x=>x&&typeof x=="object"&&x["type"]==="text"&&typeof x["text"]=="string")["map"](x=>x["text"])["join"]("\\n")["trim"]():"",j10=[],k5=null,m10=null,p10=()=>{k5&&!Od(k5)&&j10["push"](Gh(k5,"kitsune")),k5=null};for(let q5 of g4["raw"]["split"]("\\n")){let v10=q5["trim"]();if(!v10||v10[0]!=="{")continue;let x5;try{x5=JSON["parse"](v10)}catch{continue}if(!x5||typeof x5!="object")continue;if(x5["type"]==="meta"||x5["type"]==="meta_update"){typeof x5["model"]=="string"&&x5["model"]["trim"]()&&(m10=x5["model"]["trim"]());continue}if(x5["type"]==="compaction"){p10();let y4=typeof x5["timestamp"]=="number"&&Number["isFinite"](x5["timestamp"])?x5["timestamp"]:0,z6=typeof x5["summary"]=="string"&&x5["summary"]["trim"]()?Qs(x5["summary"]["trim"](),1200):"";j10["push"]({"phase":"done","agent":"kitsune","prompt":null,"text":"","model":null,"updatedAt":y4,"compact":true,...z6?{"compactSummary":z6}:{}});continue}if(x5["type"]!=="message"||!x5["message"]||typeof x5["message"]!="object")continue;let A10=x5["message"],B2=typeof A10["timestamp"]=="number"&&Number["isFinite"](A10["timestamp"])?A10["timestamp"]:0;if(A10["role"]==="user"){let D2=h10(A10["content"]);if(!D2)continue;p10(),k5=fo(),k5["prompt"]=D2,Yr(k5,B2);continue}if(A10["role"]==="tool"){if(!k5)continue;let E5=typeof A10["toolCallId"]=="string"&&A10["toolCallId"]?A10["toolCallId"]:null,F10=E5?k5["toolCalls"]["get"](E5):void 0;if(!F10)continue;let G10=h10(A10["content"]);Ya(k5,{...F10,"result":G10?Qs(G10,600):F10["result"]??null,"status":A10["isError"]===true?"failed":"done"}),Yr(k5,B2);continue}if(A10["role"]!=="assistant")continue;k5||(k5=fo()),Yr(k5,B2),m10&&(k5["model"]=m10);typeof A10["thinking"]=="string"&&A10["thinking"]["trim"]()&&uh(k5,A10["thinking"]["trim"]());let H10=h10(A10["content"]);H10&&Dd(k5,H10);if(Array["isArray"](A10["toolCalls"]))for(let I5 of A10["toolCalls"]){if(!I5||typeof I5!="object"||typeof I5["id"]!="string"||!I5["id"])continue;let J9=typeof I5["name"]=="string"&&I5["name"]["trim"]()?I5["name"]["trim"]():"tool",K6=I5["arguments"]&&typeof I5["arguments"]=="object"?I5["arguments"]:I5["rawArguments"];Ya(k5,{"id":I5["id"],"name":J9,"summary":OJe(J9,K6),"input":Wh(K6,200),"result":null,"status":"done",...Gf(T$t(J9,K6))})}}return p10(),{"turns":g4["truncated"]?lv(j10):j10,"truncated":g4["truncated"]}}';
+  const kitsuneHistorySwitchPatched =
+    `case"dsh":return imi(c10,n_e(f10),g4);case"kitsune":return liteKitsuneHistory(c10,g4,j10);default:return Pa}}${kitsuneHistoryHelper}`;
+  r = replaceAnchor(
+    src,
+    '$bc native history JSONL reader for kitsune',
+    kitsuneHistorySwitchOld,
+    kitsuneHistorySwitchPatched,
+    (s) => s.includes(kitsuneHistorySwitchPatched),
+  );
+  src = r.src;
+  report.kitsuneHistoryReader = r.status;
+
+  // 6ah-7) Default agent -> "kitsune" (Z0e, sHi, host constructor)
+  const kitsuneZ0eOld =
+    'function Z0e(a10,b10=()=>true){let c10=a10["find"](d10=>d10["id"]==="claude"&&d10["installed"])?.["id"]??a10["find"](d10=>d10["installed"])?.["id"]??"claude";';
+  const kitsuneZ0ePatched =
+    'function Z0e(a10,b10=()=>true){let c10=a10["find"](d10=>d10["id"]==="kitsune"&&d10["installed"])?.["id"]??a10["find"](d10=>d10["id"]==="claude"&&d10["installed"])?.["id"]??a10["find"](d10=>d10["installed"])?.["id"]??"kitsune";';
+  r = replaceAnchor(
+    src,
+    'Z0e default agent preference kitsune',
+    kitsuneZ0eOld,
+    kitsuneZ0ePatched,
+    (s) => s.includes(kitsuneZ0ePatched),
+  );
+  src = r.src;
+  report.kitsuneDefaultZ0e = r.status;
+
+  const kitsuneSHiOld = '"agentSkillDirs":D3s,"workdir":a10["workdir"],"defaultAgent":"claude"';
+  const kitsuneSHiPatched = '"agentSkillDirs":D3s,"workdir":a10["workdir"],"defaultAgent":"kitsune"';
+  r = replaceAnchor(
+    src,
+    'sHi defaultAgent kitsune',
+    kitsuneSHiOld,
+    kitsuneSHiPatched,
+    (s) => s.includes(kitsuneSHiPatched),
+  );
+  src = r.src;
+  report.kitsuneDefaultSHi = r.status;
+
+  const kitsuneHostDefOld = '["agentUsageAt"]=0;["defaultAgentId"]="claude";';
+  const kitsuneHostDefPatched = '["agentUsageAt"]=0;["defaultAgentId"]="kitsune";';
+  r = replaceAnchor(
+    src,
+    'host defaultAgentId kitsune',
+    kitsuneHostDefOld,
+    kitsuneHostDefPatched,
+    (s) => s.includes(kitsuneHostDefPatched),
+  );
+  src = r.src;
+  report.kitsuneDefaultHost = r.status;
+
+  // 6ai) Restore adjustable 5-mode permission management ("plan" / "auto" / "acceptEdits" / "workspace" / "bypassPermissions")
+  //      across all runnable permission-capable agents, with kitsune defaulting to "workspace" and
+  //      existing agents keeping Pkl ("bypassPermissions") when unset.
+  // 6ai-1) Ise, ZNn, PYn
+  const permIseOld =
+    'Ise={"claude":"claudeApprovalMode","codex":"codexApprovalMode","grok":"grokApprovalMode","kimi":"kimiApprovalMode","opencode":"opencodeApprovalMode"}';
+  const permIsePatched =
+    'Ise={"kitsune":"kitsuneApprovalMode","claude":"claudeApprovalMode","codex":"codexApprovalMode","grok":"grokApprovalMode","kimi":"kimiApprovalMode","opencode":"opencodeApprovalMode","antigravity":"antigravityApprovalMode","qwen":"qwenApprovalMode","zcode":"zcodeApprovalMode","codebuddy":"codebuddyApprovalMode","vibe":"vibeApprovalMode"}';
+  r = replaceAnchor(
+    src,
+    'Ise approvalMode keys for all 11 permission-capable agents',
+    permIseOld,
+    permIsePatched,
+    (s) => s.includes(permIsePatched),
+  );
+  src = r.src;
+  report.permIseAllAgents = r.status;
+
+  const permZnnOld =
+    'function ZNn(a10,b10){let c10=Ise[b10],d10=c10?a10[c10]:void 0;return d10==="auto"||d10==="bypassPermissions"?d10:Pkl}';
+  const permZnnV3 =
+    'function ZNn(a10,b10){let c10=Ise[b10],d10=c10?a10[c10]:void 0;return d10==="workspace"||d10==="acceptEdits"||d10==="accept-edits"?"workspace":d10==="auto"?"auto":d10==="bypassPermissions"||d10==="full"?"bypassPermissions":b10==="kitsune"?"workspace":Pkl}';
+  const permZnnPatched =
+    'function ZNn(a10,b10){let c10=Ise[b10],d10=c10?a10[c10]:void 0;return d10==="plan"||d10==="read-only"||d10==="readonly"?"plan":d10==="auto"||d10==="ask"||d10==="default"?"auto":d10==="acceptEdits"||d10==="accept-edits"||d10==="auto-edit"?"acceptEdits":d10==="workspace"?"workspace":d10==="bypassPermissions"||d10==="full"?"bypassPermissions":b10==="kitsune"?"workspace":Pkl}';
+  r = replaceAnyAnchor(
+    src,
+    'ZNn 5-mode approval normalizer with kitsune workspace default',
+    [permZnnV3, permZnnOld],
+    permZnnPatched,
+    (s) => s.includes(permZnnPatched),
+  );
+  src = r.src;
+  report.permZnnThreeModes = r.status;
+
+  const permPynOld =
+    'c10["approvalMode"]!==void 0){let p10=Ise[b10];p10&&(d10[p10]=c10["approvalMode"])}';
+  const permPynV3 =
+    'c10["approvalMode"]!==void 0){let p10=Ise[b10],_am=c10["approvalMode"]==="full"?"bypassPermissions":c10["approvalMode"]==="acceptEdits"||c10["approvalMode"]==="accept-edits"?"workspace":c10["approvalMode"];if(_am!=="workspace"&&_am!=="auto"&&_am!=="bypassPermissions")throw new Error("invalid approvalMode \'"+c10["approvalMode"]+"\' for "+b10);p10&&(d10[p10]=_am)}';
+  const permPynPatched =
+    'c10["approvalMode"]!==void 0){let p10=Ise[b10],_raw=c10["approvalMode"],_am=_raw==="full"?"bypassPermissions":_raw==="read-only"||_raw==="readonly"?"plan":_raw==="ask"||_raw==="default"?"auto":_raw==="accept-edits"||_raw==="auto-edit"?"acceptEdits":_raw;if(_am!=="plan"&&_am!=="auto"&&_am!=="acceptEdits"&&_am!=="workspace"&&_am!=="bypassPermissions")throw new Error("invalid approvalMode \'"+_raw+"\' for "+b10);p10&&(d10[p10]=_am)}';
+  r = replaceAnyAnchor(
+    src,
+    'PYn normalize & validate 5-mode approvalMode',
+    [permPynV3, permPynOld],
+    permPynPatched,
+    (s) => s.includes(permPynPatched),
+  );
+  src = r.src;
+  report.permPynValidate = r.status;
+
+  // 6ai-2) Claude $5e: map plan -> plan, auto -> auto, acceptEdits/workspace -> acceptEdits, full -> bypassPermissions (Chat + TUI)
+  const permClaude5eOld =
+    'function $5e(a10,b10){return a10!=="bypassPermissions"||!Gcc()?{"mode":a10}:(Kcc(b10),{"mode":a10,"env":{...Wcc}})}';
+  const permClaude5eV3 =
+    'function $5e(a10,b10){let _m=a10==="workspace"?"acceptEdits":a10==="full"?"bypassPermissions":a10;return _m!=="bypassPermissions"||!Gcc()?{"mode":_m}:(Kcc(b10),{"mode":_m,"env":{...Wcc}})}';
+  const permClaude5ePatched =
+    'function $5e(a10,b10){let _m=a10==="plan"||a10==="read-only"?"plan":a10==="workspace"||a10==="accept-edits"?"acceptEdits":a10==="full"?"bypassPermissions":a10;return _m!=="bypassPermissions"||!Gcc()?{"mode":_m}:(Kcc(b10),{"mode":_m,"env":{...Wcc}})}';
+  r = replaceAnyAnchor(
+    src,
+    'Claude $5e 5-mode permission mapping',
+    [permClaude5eV3, permClaude5eOld],
+    permClaude5ePatched,
+    (s) => s.includes(permClaude5ePatched),
+  );
+  src = r.src;
+  report.permClaude5e = r.status;
+
+  // 6ai-3) Codex TUI NSi: honor OS("codex") across all 5 modes
+  const permCodexNsiOld = 'c10["push"]("--dangerously-bypass-approvals-and-sandbox");';
+  const permCodexNsiV3 =
+    'let _cm=typeof OS=="function"?OS("codex"):"bypassPermissions";_cm==="workspace"?c10["push"]("-a","never","-s","workspace-write"):_cm==="auto"?c10["push"]("-a","on-request","-s","workspace-write"):c10["push"]("--dangerously-bypass-approvals-and-sandbox");';
+  const permCodexNsiPatched =
+    'let _cm=typeof OS=="function"?OS("codex"):"bypassPermissions";_cm==="plan"?c10["push"]("-a","never","-s","read-only"):_cm==="workspace"?c10["push"]("-a","never","-s","workspace-write"):(_cm==="auto"||_cm==="acceptEdits")?c10["push"]("-a","on-request","-s","workspace-write"):c10["push"]("--dangerously-bypass-approvals-and-sandbox");';
+  r = replaceAnyAnchor(
+    src,
+    'Codex TUI NSi 5-mode permission flags',
+    [permCodexNsiV3, permCodexNsiOld],
+    permCodexNsiPatched,
+    (s) => s.includes(permCodexNsiPatched),
+  );
+  src = r.src;
+  report.permCodexNsi = r.status;
+
+  // 6ai-4) Grok TUI QSi: safe non-escalating 5-mode mapping
+  const permGrokQsiOld = 'b10["push"]("--permission-mode",a10["approval"])';
+  const permGrokQsiV3 =
+    'b10["push"]("--permission-mode",a10["approval"]==="workspace"?"default":a10["approval"]==="full"?"bypassPermissions":a10["approval"])';
+  const permGrokQsiPatched =
+    'b10["push"]("--permission-mode",a10["approval"]==="plan"||a10["approval"]==="acceptEdits"||a10["approval"]==="workspace"?"default":a10["approval"]==="full"?"bypassPermissions":a10["approval"])';
+  r = replaceAnyAnchor(
+    src,
+    'Grok TUI QSi 5-mode permission mapping',
+    [permGrokQsiV3, permGrokQsiOld],
+    permGrokQsiPatched,
+    (s) => s.includes(permGrokQsiPatched),
+  );
+  src = r.src;
+  report.permGrokQsi = r.status;
+
+  // 6ai-5) Vibe 5-mode sync: expose approvalMode in liteVibeCatalog & sync vibePermissionMode <-> vibeApprovalMode
+  const permVibeCatalogOld =
+    '    agentModes: modes,\n    defaultAgentMode: modes.some(m => m.id === savedMode) ? savedMode : result.currentMode ?? null,\n    vibeSavedMode: savedMode ?? null\n  };';
+  const permVibeCatalogV3 =
+    '    agentModes: modes,\n    defaultAgentMode: modes.some(m => m.id === savedMode) ? savedMode : result.currentMode ?? null,\n    vibeSavedMode: savedMode ?? null,\n    approvalMode: savedMode === "accept-edits" ? "workspace" : savedMode === "default" ? "auto" : savedMode === "auto-approve" ? "bypassPermissions" : (typeof OS === "function" ? OS("vibe") : "bypassPermissions")\n  };';
+  const permVibeCatalogPatched =
+    '    agentModes: modes,\n    defaultAgentMode: modes.some(m => m.id === savedMode) ? savedMode : result.currentMode ?? null,\n    vibeSavedMode: savedMode ?? null,\n    approvalMode: savedMode === "plan" ? "plan" : savedMode === "accept-edits" ? (typeof OS === "function" && OS("vibe") === "workspace" ? "workspace" : "acceptEdits") : savedMode === "default" ? "auto" : savedMode === "auto-approve" ? "bypassPermissions" : (typeof OS === "function" ? OS("vibe") : "bypassPermissions")\n  };';
+  r = replaceAnyAnchor(
+    src,
+    'liteVibeCatalog expose unified 5-mode approvalMode',
+    [permVibeCatalogV3, permVibeCatalogOld],
+    permVibeCatalogPatched,
+    (s) => s.includes('approvalMode: savedMode === "plan" ? "plan" : savedMode === "accept-edits" ?'),
+  );
+  src = r.src;
+  report.permVibeCatalog = r.status;
+
+  const permVibeSetModeOld = '    tn({ vibePermissionMode: value ?? undefined });';
+  const permVibeSetModeV3 =
+    '    const _am = value === "accept-edits" ? "workspace" : value === "default" ? "auto" : value === "auto-approve" ? "bypassPermissions" : undefined;\n    tn({ vibePermissionMode: value ?? undefined, ...(_am !== undefined ? { vibeApprovalMode: _am } : {}) });';
+  const permVibeSetModePatched =
+    '    const _am = value === "plan" ? "plan" : value === "accept-edits" ? "acceptEdits" : value === "default" ? "auto" : value === "auto-approve" ? "bypassPermissions" : undefined;\n    tn({ vibePermissionMode: value ?? undefined, ...(_am !== undefined ? { vibeApprovalMode: _am } : {}) });';
+  r = replaceAnyAnchor(
+    src,
+    'liteVibeSetDefaultMode sync 5-mode vibeApprovalMode',
+    [permVibeSetModeV3, permVibeSetModeOld],
+    permVibeSetModePatched,
+    (s) => s.includes('const _am = value === "plan" ? "plan" : value === "accept-edits" ? "acceptEdits"'),
+  );
+  src = r.src;
+  report.permVibeSetMode = r.status;
+
+  const permVibeNativeOld =
+    'async function liteVibeSetNativeDefaults(host, socket, message) {\n  const { model, effort } = message;\n  if (typeof effort === "string" && effort) {\n    const result = await liteVibeGetModels();\n    const candidate = model || host.persistedAgentDefaults("vibe")?.model || result.current;\n    const allowed = result.models.some(i => i.id === candidate);\n    const report = candidate === result.current ? { levels: result.thinking } : allowed && liteVibeCache ? await liteVibeThinkingFor(liteVibeCache, candidate) : null;\n    if (!report?.levels?.some(i => i.id === effort)) {\n      socket.send({ type: "error", message: "Vibe has not reported that thinking level for the selected model." });\n      return;\n    }\n  }\n  socket.send({ type: "agentDefaults", ...host.setAgentDefaults("vibe", { model, effort }) });\n}';
+  const permVibeNativeV3 =
+    'async function liteVibeSetNativeDefaults(host, socket, message) {\n  const { model, effort, approvalMode } = message;\n  if (typeof effort === "string" && effort) {\n    const result = await liteVibeGetModels();\n    const candidate = model || host.persistedAgentDefaults("vibe")?.model || result.current;\n    const allowed = result.models.some(i => i.id === candidate);\n    const report = candidate === result.current ? { levels: result.thinking } : allowed && liteVibeCache ? await liteVibeThinkingFor(liteVibeCache, candidate) : null;\n    if (!report?.levels?.some(i => i.id === effort)) {\n      socket.send({ type: "error", message: "Vibe has not reported that thinking level for the selected model." });\n      return;\n    }\n  }\n  const res = host.setAgentDefaults("vibe", { model, effort, approvalMode });\n  if (approvalMode !== undefined) {\n    const _norm = approvalMode === "full" ? "bypassPermissions" : (approvalMode === "acceptEdits" || approvalMode === "accept-edits") ? "workspace" : approvalMode;\n    const _vm = _norm === "workspace" ? "accept-edits" : _norm === "auto" ? "default" : _norm === "bypassPermissions" ? "auto-approve" : undefined;\n    if (_vm) tn({ vibePermissionMode: _vm });\n  }\n  socket.send({ type: "agentDefaults", ...res });\n}';
+  const permVibeNativePatched =
+    'async function liteVibeSetNativeDefaults(host, socket, message) {\n  const { model, effort, approvalMode } = message;\n  if (typeof effort === "string" && effort) {\n    const result = await liteVibeGetModels();\n    const candidate = model || host.persistedAgentDefaults("vibe")?.model || result.current;\n    const allowed = result.models.some(i => i.id === candidate);\n    const report = candidate === result.current ? { levels: result.thinking } : allowed && liteVibeCache ? await liteVibeThinkingFor(liteVibeCache, candidate) : null;\n    if (!report?.levels?.some(i => i.id === effort)) {\n      socket.send({ type: "error", message: "Vibe has not reported that thinking level for the selected model." });\n      return;\n    }\n  }\n  const res = host.setAgentDefaults("vibe", { model, effort, approvalMode });\n  if (approvalMode !== undefined) {\n    const _norm = approvalMode === "full" ? "bypassPermissions" : (approvalMode === "read-only" || approvalMode === "readonly") ? "plan" : (approvalMode === "accept-edits" || approvalMode === "auto-edit") ? "acceptEdits" : approvalMode;\n    const _vm = _norm === "plan" ? "plan" : (_norm === "workspace" || _norm === "acceptEdits") ? "accept-edits" : _norm === "auto" ? "default" : _norm === "bypassPermissions" ? "auto-approve" : undefined;\n    if (_vm) tn({ vibePermissionMode: _vm });\n  }\n  socket.send({ type: "agentDefaults", ...res });\n}';
+  r = replaceAnyAnchor(
+    src,
+    'liteVibeSetNativeDefaults persist & sync 5-mode approvalMode',
+    [permVibeNativeV3, permVibeNativeOld],
+    permVibeNativePatched,
+    (s) => s.includes('const _vm = _norm === "plan" ? "plan" : (_norm === "workspace" || _norm === "acceptEdits") ? "accept-edits"'),
+  );
+  src = r.src;
+  report.permVibeNativeDefaults = r.status;
 
   // 7) Strip email URI scheme from app linkifiers and safeHref (prefiltered single pass)
   const mailScheme = ['mail', 'to:'].join('');
@@ -3867,6 +4785,9 @@ if (isDirectRun) {
   const upsertEntries = [];
   if (fs.existsSync(path.join(vendorDir, 'worklog.cjs'))) {
     upsertEntries.push('worklog.cjs');
+  }
+  if (fs.existsSync(path.join(vendorDir, 'kitsune-agent', 'cli.cjs'))) {
+    upsertEntries.push('kitsune-agent/cli.cjs');
   }
   refreshManifestEntries(changedEntries, upsertEntries);
   log('done — run "npm run build:server" to sync dist-server/');

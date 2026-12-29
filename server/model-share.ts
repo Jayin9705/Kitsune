@@ -149,6 +149,7 @@ const MODEL_FETCH_TIMEOUT_MS = 10_000;
 const HOST_CATALOG_TIMEOUT_MS = 3_000;
 
 export const SUPPORTED_TARGET_AGENT_IDS = [
+  'kitsune',
   'claude',
   'codex',
   'antigravity',
@@ -460,6 +461,13 @@ export function resolveTargetBridgeMode(
   const isGoogle = protocolKind === 'google';
 
   switch (targetAgentId) {
+    case 'kitsune':
+      // kitsune-agent only speaks /chat/completions (openai) and /v1/messages (anthropic);
+      // responses-only providers cannot be reached directly.
+      if (isGoogle) return { supported: false, bridgeMode: 'unsupported' };
+      if (hasAnthropic || hasChat) return { supported: true, bridgeMode: 'direct' };
+      return { supported: false, bridgeMode: 'unsupported' };
+
     case 'claude':
       if (isGoogle) return { supported: false, bridgeMode: 'unsupported' };
       if (hasAnthropic) return { supported: true, bridgeMode: 'direct' };

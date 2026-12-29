@@ -50,6 +50,13 @@
 //         and per-agent `Rh` (`renderQuotaSection`) across 2x2 compact, 1-col full, and budget cells.
 //      3. Adds tabular-nums `.lite-quota-foot.is-split`, `.lite-quota-cd`, `.lite-quota-clock` CSS in `index-Y0VoBNNF.css`.
 //      4. Hardens `kitsuneLeftQuotaInner` in `back-link-CjrrYOzb.js` to accept `resetsAt` & numeric `capturedAt` (Vibe parity).
+//   F. Built-in `kitsune` Default Agent UI & 5-Mode Permission Restoration (`plan` / `auto` / `acceptEdits` / `workspace` / `bypassPermissions`):
+//      1. Registers `kitsune` in `triage-pending-lCQ0IVcJ.js` (`yI` fox mark reuse, `Tgt` metadata, `q9e`, en/zh i18n)
+//         and `index-BcOibvcg.js` (ja i18n), `back-link-CjrrYOzb.js` (`AX`/`EX`/`_E`/`Mp` wire mirror),
+//         and `locked-section-Dwrh7pYh.js` (`Hh` defaults set).
+//      2. Restores visible 3-mode permission controls (`工作区` / `自动` / `全权限`) in Composer (`eS`/`Ace`/`Ece` + mobile
+//         route bar + CSS visibility), Settings -> Agents top-level Default Agent Permission (`anchor="agents.approval"`),
+//         per-agent `qh` (`Xe` 3-mode selector & dynamic hint), agent card `gp` summary, and Settings Search `aJ`.
 //
 // Safe to run repeatedly (`node scripts/patch-ui.mjs` or `--verify`).
 
@@ -625,7 +632,7 @@ const INJECTED_HELPERS = [
   'const spd=tr&&tr.state==="known"?tr:null;',
   'const cacheObj=!compacted&&e.cache?e.cache:null;',
   'const cacheRead=cacheObj?.read??tr?.latestCacheRead??null;',
-  'const cacheWrite=cacheObj?.write??tr?.latestCacheWrite??null;',
+  'const cacheWrite=cacheObj?(cacheObj.write??null):(tr?.latestCacheWrite??null);',
   'const cacheFresh=cacheObj?.fresh??tr?.latestInput??null;',
   'const hitPct=cacheObj?.hitPercent??(cacheRead!=null&&cacheFresh!=null&&(cacheRead+(cacheWrite||0)+cacheFresh)>0?(cacheRead/(cacheRead+(cacheWrite||0)+cacheFresh))*100:null);',
   'const hasCacheSec=hitPct!=null||cacheRead!=null||tr?.latestOutput!=null;',
@@ -928,6 +935,71 @@ editRendererFile('assets/triage-pending-lCQ0IVcJ.js', (s, f) => {
       'oe=Ae.map(de=>{/*kitsune-kswarm-folded-window-v1*/const Te=M.find(he=>he.id===de),_ks=!!Te?.members?.some(he=>he?.kind==="kswarm"||(typeof he?.id=="string"&&he.id.startsWith("kswarm:")));return o.jsx(gSe,{swarmId:de,title:Te.title,members:Te.members,live:_ks&&BZ(Te.members),taskId:e.taskId,t:s,from:_ks?null:e.startedAt,to:_ks?null:e.updatedAt},`swarm:${de}`)})',
     already: '/*kitsune-kswarm-folded-window-v1*/',
   });
+  // 1c. Built-in `kitsune` agent BrandIcon fox mark, metadata, list, i18n, and 3-mode permission copy
+  s = patchOnce(s, f, {
+    label: 'route kitsune brand to embedded Kitsune fox mark (yI)',
+    find: 'function yI(e){if(e==="jay")return{kind:"mark"};',
+    replace: 'function yI(e){if(e==="jay"||e==="kitsune")return{kind:"mark"};',
+    already: 'function yI(e){if(e==="jay"||e==="kitsune")return{kind:"mark"};',
+  });
+  s = patchOnce(s, f, {
+    label: 'register kitsune agent metadata in Tgt',
+    find: 'Tgt={claude:{label:"Claude Code",',
+    replace:
+      'Tgt={kitsune:{label:"Kitsune",shortLabel:"Kitsune",color:"#60a5fa",bg:"rgba(0,93,255,0.12)",letter:"K",glow:"rgba(0,93,255,0.2)",border:"rgba(0,93,255,0.2)",advantageKey:"config.agentAdvantageKitsune"},claude:{label:"Claude Code",',
+    already: 'Tgt={kitsune:{label:"Kitsune",',
+  });
+  s = patchOnce(s, f, {
+    label: 'prepend kitsune to q9e agent list',
+    find: 'const q9e=["claude","codex","antigravity","dsh","kimi","pi","qwen","zcode","grok","opencode","codebuddy","vibe"];',
+    replace:
+      'const q9e=["kitsune","claude","codex","antigravity","dsh","kimi","pi","qwen","zcode","grok","opencode","codebuddy","vibe"];',
+    already: 'const q9e=["kitsune","claude",',
+  });
+  s = patchOnce(s, f, {
+    label: 'add config.agentAdvantageKitsune i18n (en)',
+    find: '"config.agentAdvantageVibe":"Mistral official coding agent CLI (ACP) with multi-account switching and quota tracking",',
+    replace:
+      '"config.agentAdvantageKitsune":"Built-in minimalist Kitsune agent (ACP & TUI) with tool calling, Computer Use, MCP, skills, and your configured models","config.agentAdvantageVibe":"Mistral official coding agent CLI (ACP) with multi-account switching and quota tracking",',
+    already: '"config.agentAdvantageKitsune":"Built-in minimalist Kitsune agent',
+  });
+  s = patchOnce(s, f, {
+    label: 'add config.agentAdvantageKitsune i18n (zh)',
+    find: '"config.agentAdvantageVibe":"Mistral 官方编码智能体 CLI（ACP），支持多账号切换与额度查看",',
+    replace:
+      '"config.agentAdvantageKitsune":"Kitsune 内置极简智能体（支持 ACP 与 TUI），集成工具调用、Computer Use、MCP 与技能，使用你配置的自定义模型","config.agentAdvantageVibe":"Mistral 官方编码智能体 CLI（ACP），支持多账号切换与额度查看",',
+    already: '"config.agentAdvantageKitsune":"Kitsune 内置极简智能体',
+  });
+  s = patchOnce(s, f, {
+    label: 'expand Fr approval copy to 5 modes (ja)',
+    find: [
+      'approvalWorkspace:"ワークスペース",approvalWorkspaceHint:"ワークスペース内は自動実行し、範囲外やリスクのある操作は確認します",approvalBypass:"フル権限",approvalAuto:"自動",approvalBypassHint:"すべての操作を毎回確認せずに自動実行します",approvalAutoHint:"読み取りは自動許可し、編集・コマンド・リスクのある操作の前に確認します",',
+      'approvalBypass:"Bypass",approvalAuto:"Auto",approvalBypassHint:"実行前に毎回確認を求めない",approvalAutoHint:"リスクのある操作の前に確認する",',
+    ],
+    replace:
+      'approvalPlan:"読み取り専用",approvalPlanHint:"読み取りと検索のみ許可し、ファイル編集やコマンド実行は禁止します",approvalAuto:"確認あり",approvalAutoHint:"読み取りは自動許可し、編集・コマンド・GUI 操作の前に確認します",approvalAcceptEdits:"自動編集",approvalAcceptEditsHint:"ワークスペース内のファイル編集は自動許可し、コマンド・範囲外・GUI 操作の前に確認します",approvalWorkspace:"ワークスペース",approvalWorkspaceHint:"ワークスペース内の読み書きと安全なコマンドを自動実行し、範囲外・高リスク操作・GUI の前に確認します",approvalBypass:"フル権限",approvalBypassHint:"すべての操作を毎回確認せずに自動実行します（高リスク）",',
+    already: 'approvalPlan:"読み取り専用",',
+  });
+  s = patchOnce(s, f, {
+    label: 'expand Fr approval copy to 5 modes (zh)',
+    find: [
+      'approvalWorkspace:"工作区",approvalWorkspaceHint:"工作区内自动执行，越界或高危操作前询问",approvalBypass:"全权限",approvalAuto:"自动",approvalBypassHint:"所有操作自动执行，不再逐条征求同意",approvalAutoHint:"只读自动放行，修改文件、执行命令或高危操作前询问",',
+      'approvalBypass:"Bypass",approvalAuto:"Auto",approvalBypassHint:"动手前不再逐条征求同意",approvalAutoHint:"风险动作先问你",',
+    ],
+    replace:
+      'approvalPlan:"只读规划",approvalPlanHint:"仅读取、搜索与分析，禁止修改文件和执行命令",approvalAuto:"询问确认",approvalAutoHint:"只读自动放行，修改文件、执行命令或 GUI 操作前询问",approvalAcceptEdits:"自动编辑",approvalAcceptEditsHint:"工作区内文件修改自动放行，执行终端命令、越界或 GUI 操作前询问",approvalWorkspace:"工作区",approvalWorkspaceHint:"工作区内读写与安全命令自动执行，越界、高危命令或 GUI 前询问",approvalBypass:"全权限",approvalBypassHint:"所有操作自动执行，不再逐条确认（高危）",',
+    already: 'approvalPlan:"只读规划",',
+  });
+  s = patchOnce(s, f, {
+    label: 'expand Fr approval copy to 5 modes (en)',
+    find: [
+      'approvalWorkspace:"Workspace",approvalWorkspaceHint:"Auto-approved inside workspace; asks before outside-workspace or risky actions",approvalBypass:"Full",approvalAuto:"Auto",approvalBypassHint:"All actions auto-approved without step-by-step confirmation",approvalAutoHint:"Reads auto-approved; asks before edits, shell commands, or risky actions",',
+      'approvalBypass:"Bypass",approvalAuto:"Auto",approvalBypassHint:"No step-by-step consent before acting",approvalAutoHint:"Asks before risky actions",',
+    ],
+    replace:
+      'approvalPlan:"Read-only",approvalPlanHint:"Inspect and analyze only; file edits and shell commands are blocked",approvalAuto:"Ask",approvalAutoHint:"Reads auto-approved; asks before edits, shell commands, or GUI actions",approvalAcceptEdits:"Auto Edit",approvalAcceptEditsHint:"Workspace file edits auto-approved; asks before shell commands, outside paths, or GUI",approvalWorkspace:"Workspace",approvalWorkspaceHint:"Workspace edits and safe shell commands auto-approved; asks before outside paths, risky commands, or GUI",approvalBypass:"Full",approvalBypassHint:"All actions auto-approved without confirmation (high risk)",',
+    already: 'approvalPlan:"Read-only",',
+  });
   return s;
 });
 
@@ -1152,6 +1224,25 @@ editRendererFile('assets/desktop-app-CxaLn7oG.js', (s, f) => {
     replace: 'e.tab==="contacts"?n("m.tab.contacts"):e.tab==="dispatch"?n("m.tab.dispatch"):n("m.tab.chats")',
     already: 'e.tab==="dispatch"?n("m.tab.dispatch"):',
   });
+  s = patchOnce(s, f, {
+    label: 'expand Settings Search aJ access row to all permission-managed agents and 5 modes including kitsune',
+    find: [
+      '{row:"access",alias:["access","approval","审批","权限","工作区","全权限","workspace","full","permission","permissions","bypass","yolo","自动","auto","sandbox","沙箱"],agents:["kitsune","claude","codex","antigravity","vibe","opencode","kimi","grok","qwen","zcode","codebuddy"]}',
+      '{row:"access",alias:["access","approval","审批","权限","permission","permissions","bypass","yolo","自动","auto","sandbox","沙箱"],agents:["claude","codex","grok","kimi"]}',
+    ],
+    replace:
+      '{row:"access",alias:["access","approval","审批","权限","只读","规划","plan","read-only","询问","ask","自动编辑","acceptEdits","工作区","全权限","workspace","full","permission","permissions","bypass","yolo","自动","auto","sandbox","沙箱"],agents:["kitsune","claude","codex","antigravity","vibe","opencode","kimi","grok","qwen","zcode","codebuddy"]}',
+    already:
+      '"只读","规划","plan","read-only","询问","ask","自动编辑","acceptEdits","工作区","全权限"',
+  });
+  s = patchOnce(s, f, {
+    label: 'include kitsune in Settings Search aJ autoCompact row',
+    find: '{row:"autoCompact",alias:["auto-compact","auto compact","autocompact","compact","压缩","自动压缩","触发点","trigger","context","上下文"],agents:["claude","codex"]}',
+    replace:
+      '{row:"autoCompact",alias:["auto-compact","auto compact","autocompact","compact","压缩","自动压缩","触发点","trigger","context","上下文"],agents:["kitsune","claude","codex"]}',
+    already:
+      '{row:"autoCompact",alias:["auto-compact","auto compact","autocompact","compact","压缩","自动压缩","触发点","trigger","context","上下文"],agents:["kitsune","claude","codex"]}',
+  });
   return s;
 });
 
@@ -1317,6 +1408,13 @@ editRendererFile('assets/index-BcOibvcg.js', (s, f) => {
     find: '"hub.keyOrigin.manual":"自分で追加"',
     replace: '"hub.keyOrigin.account-share":"共有アカウント","hub.keyOrigin.manual":"自分で追加"',
     already: '"hub.keyOrigin.account-share":"共有アカウント"',
+  });
+  s = patchOnce(s, f, {
+    label: 'add config.agentAdvantageKitsune i18n (ja)',
+    find: '"config.agentAdvantageOpencode":"OpenCode で設定したプロバイダーのモデルを実行する、オープンソースのコーディングエージェント。ログイン不要の無料モデルも付属しています",',
+    replace:
+      '"config.agentAdvantageKitsune":"Kitsune 組み込みのミニマルエージェント（ACP・TUI 対応）。ツール実行・Computer Use・MCP・スキルに対応し、設定したカスタムモデルで動作します","config.agentAdvantageOpencode":"OpenCode で設定したプロバイダーのモデルを実行する、オープンソースのコーディングエージェント。ログイン不要の無料モデルも付属しています",',
+    already: '"config.agentAdvantageKitsune":"Kitsune 組み込みのミニマルエージェント',
   });
   return s;
 });
@@ -1689,6 +1787,77 @@ editRendererFile('assets/locked-section-Dwrh7pYh.js', (s, f) => {
       'else xe&&a?.(o.uninstalled.replace("{agent}",c?.find(ie=>ie.id===A.id)?.label||Re(A.id).label)),T(ie=>{const{[A.id]:ge,...Le}=ie;return Le})',
     already:
       'else xe&&a?.(o.uninstalled.replace("{agent}",c?.find(ie=>ie.id===A.id)?.label||Re(A.id).label)),T(ie=>{const{[A.id]:ge,...Le}=ie;return Le})',
+  });
+  // 2f. Built-in `kitsune` defaults + 3-mode permission management in Settings -> Agents
+  s = patchOnce(s, f, {
+    label: 'include 85% in autoCompact threshold presets (Oh) and add kitsune autoCompact hint',
+    find: 'const Oh=[50,60,70,80,90];',
+    replace: 'const Oh=[50,60,70,80,85,90];',
+    already: 'const Oh=[50,60,70,80,85,90];',
+  });
+  s = patchOnce(s, f, {
+    label: 'customize autoCompact row hint for kitsune (default 85%)',
+    find: 'hint:t==="codex"?n.autoCompactHintCodex:n.autoCompactHintClaude,',
+    replace:
+      'hint:t==="kitsune"?(n.autoCompactHintClaude?.includes("自动")?"上下文占用达到阈值时自动压缩历史对话（默认 85%）。":n.autoCompactHintClaude?.includes("自動")?"コンテキスト使用率がしきい値に達すると履歴を自動圧縮します（既定 85%）。":"Auto-compacts earlier conversation turns when context usage reaches this threshold (default 85%)."):t==="codex"?n.autoCompactHintCodex:n.autoCompactHintClaude,',
+    already: 'hint:t==="kitsune"?',
+  });
+  s = patchOnce(s, f, {
+    label: 'include kitsune in Hh persistable defaults agent set',
+    find: 'Hh=new Set(["claude","codex","pi","dsh","kimi","antigravity","qwen","zcode","grok","opencode","codebuddy","vibe"]),',
+    replace:
+      'Hh=new Set(["kitsune","claude","codex","pi","dsh","kimi","antigravity","qwen","zcode","grok","opencode","codebuddy","vibe"]),',
+    already: 'Hh=new Set(["kitsune","claude",',
+  });
+  s = patchOnce(s, f, {
+    label: 'expand qh Xe approval selector to 5 modes (plan / auto / acceptEdits / workspace / bypassPermissions)',
+    find: [
+      'Xe=u.useMemo(()=>[{value:"workspace",label:r.approvalWorkspace||"Workspace"},{value:"auto",label:r.approvalAuto},{value:"bypassPermissions",label:r.approvalBypass}],[r.approvalWorkspace,r.approvalAuto,r.approvalBypass]),',
+      'Xe=u.useMemo(()=>[{value:"bypassPermissions",label:r.approvalBypass},{value:"auto",label:r.approvalAuto}],[r.approvalAuto,r.approvalBypass]),',
+    ],
+    replace:
+      'Xe=u.useMemo(()=>[{value:"plan",label:r.approvalPlan||"Read-only"},{value:"auto",label:r.approvalAuto},{value:"acceptEdits",label:r.approvalAcceptEdits||"Auto Edit"},{value:"workspace",label:r.approvalWorkspace||"Workspace"},{value:"bypassPermissions",label:r.approvalBypass}],[r.approvalPlan,r.approvalAuto,r.approvalAcceptEdits,r.approvalWorkspace,r.approvalBypass]),',
+    already:
+      'Xe=u.useMemo(()=>[{value:"plan",label:r.approvalPlan||"Read-only"},{value:"auto",label:r.approvalAuto},{value:"acceptEdits",label:r.approvalAcceptEdits||"Auto Edit"},{value:"workspace",label:r.approvalWorkspace||"Workspace"},{value:"bypassPermissions",label:r.approvalBypass}]',
+  });
+  s = patchOnce(s, f, {
+    label: 'update qh Ze approval row hint for all 5 modes',
+    find: [
+      'Z&&e.jsx(Ze,{anchor:rt(t,"access"),title:r.rowApproval,hint:Y==="workspace"?(r.approvalWorkspaceHint||r.approvalAutoHint):Y==="auto"?r.approvalAutoHint:r.approvalBypassHint,children:e.jsx("div",{className:us,children:e.jsx(Ie,{value:Y,options:Xe,onChange:le=>R(le)})})})',
+      'Z&&e.jsx(Ze,{anchor:rt(t,"access"),title:r.rowApproval,hint:Y==="auto"?r.approvalAutoHint:r.approvalBypassHint,children:e.jsx("div",{className:us,children:e.jsx(Ie,{value:Y,options:Xe,onChange:le=>R(le)})})})',
+    ],
+    replace:
+      'Z&&e.jsx(Ze,{anchor:rt(t,"access"),title:r.rowApproval,hint:Y==="plan"?(r.approvalPlanHint||r.approvalAutoHint):Y==="auto"?r.approvalAutoHint:Y==="acceptEdits"?(r.approvalAcceptEditsHint||r.approvalWorkspaceHint||r.approvalAutoHint):Y==="workspace"?(r.approvalWorkspaceHint||r.approvalAutoHint):r.approvalBypassHint,children:e.jsx("div",{className:us,children:e.jsx(Ie,{value:Y,options:Xe,onChange:le=>R(le)})})})',
+    already: 'hint:Y==="plan"?(r.approvalPlanHint||r.approvalAutoHint):Y==="auto"?r.approvalAutoHint:Y==="acceptEdits"?',
+  });
+  s = patchOnce(s, f, {
+    label: 'update gp agent card summary to show all 5 permission mode labels',
+    find: [
+      's.approvalMode&&a.push(s.approvalMode==="workspace"?(n.approvalWorkspace||"Workspace"):s.approvalMode==="auto"?n.approvalAuto:n.approvalBypass),',
+      's.approvalMode&&a.push(s.approvalMode==="auto"?n.approvalAuto:n.approvalBypass),',
+    ],
+    replace:
+      's.approvalMode&&a.push(s.approvalMode==="plan"?(n.approvalPlan||"Read-only"):s.approvalMode==="auto"?n.approvalAuto:s.approvalMode==="acceptEdits"?(n.approvalAcceptEdits||"Auto Edit"):s.approvalMode==="workspace"?(n.approvalWorkspace||"Workspace"):n.approvalBypass),',
+    already:
+      's.approvalMode==="plan"?(n.approvalPlan||"Read-only"):s.approvalMode==="auto"?n.approvalAuto:s.approvalMode==="acceptEdits"?',
+  });
+  s = patchOnce(s, f, {
+    label: 'hydrate catalog when default agent changes in Qj',
+    find: 'const oe=u.useCallback(A=>{A&&(j(A),t.post({type:"setDefaultAgent",agent:A}),a?.(Fr(n).defaultAgentSaved))},[t,n,a]),',
+    replace:
+      'const oe=u.useCallback(A=>{A&&(j(A),t.post({type:"setDefaultAgent",agent:A}),t.post({type:"getCatalog",agent:A}),a?.(Fr(n).defaultAgentSaved))},[t,n,a]),',
+    already:
+      't.post({type:"setDefaultAgent",agent:A}),t.post({type:"getCatalog",agent:A}),a?.(Fr(n).defaultAgentSaved)',
+  });
+  s = patchOnce(s, f, {
+    label: 'add top-level 5-mode Default Agent Permission row (anchor="agents.approval") in Qj New Sessions card',
+    find: [
+      'e.jsx(Ze,{anchor:"agents.default",title:o.defaultAgentTitle,hint:o.defaultAgentHint,children:At.length>0?e.jsx(Ie,{className:"w-56",value:S??"",options:At,readOnly:d,leading:S?e.jsx(Bt,{brand:S,box:16,radius:"rounded"}):void 0,onChange:oe}):Oe?e.jsx(Q,{className:"h-3 w-3 text-fg-5"}):e.jsx("span",{className:"text-dense text-fg-5",children:"—"})}),/*kitsune-default-perm-row-v1*/S&&e.jsx(Ze,{anchor:"agents.approval",title:n==="zh-CN"?"默认智能体权限":n==="ja"?"既定エージェントの権限":"Default agent permissions",hint:b[S]?.approvalMode==="workspace"?(o.approvalWorkspaceHint||o.approvalAutoHint):b[S]?.approvalMode==="auto"?o.approvalAutoHint:o.approvalBypassHint,children:b[S]?.approvalMode!=null?e.jsx(Ie,{className:"w-56",value:b[S].approvalMode,options:[{value:"workspace",label:o.approvalWorkspace||"Workspace"},{value:"auto",label:o.approvalAuto},{value:"bypassPermissions",label:o.approvalBypass}],readOnly:d,onChange:A=>{A&&A!==b[S]?.approvalMode&&ne(t,{type:"setAgentDefaults",agent:S,approvalMode:A},"agentDefaults",{match:xe=>xe.agent===S}).then(()=>{t.post({type:"getCatalog",agent:S}),a?.(o.saved)}).catch(xe=>a?.(`${o.configError}: ${xe instanceof Error?xe.message:String(xe)}`,!1))}}):Oe?e.jsx(Q,{className:"h-3 w-3 text-fg-5"}):e.jsx("span",{className:"text-dense text-fg-5",children:"—"})}),O!==null&&!d&&e.jsx(Ze,{anchor:"agents.install",',
+      'e.jsx(Ze,{anchor:"agents.default",title:o.defaultAgentTitle,hint:o.defaultAgentHint,children:At.length>0?e.jsx(Ie,{className:"w-56",value:S??"",options:At,readOnly:d,leading:S?e.jsx(Bt,{brand:S,box:16,radius:"rounded"}):void 0,onChange:oe}):Oe?e.jsx(Q,{className:"h-3 w-3 text-fg-5"}):e.jsx("span",{className:"text-dense text-fg-5",children:"—"})}),O!==null&&!d&&e.jsx(Ze,{anchor:"agents.install",',
+    ],
+    replace:
+      'e.jsx(Ze,{anchor:"agents.default",title:o.defaultAgentTitle,hint:o.defaultAgentHint,children:At.length>0?e.jsx(Ie,{className:"w-56",value:S??"",options:At,readOnly:d,leading:S?e.jsx(Bt,{brand:S,box:16,radius:"rounded"}):void 0,onChange:oe}):Oe?e.jsx(Q,{className:"h-3 w-3 text-fg-5"}):e.jsx("span",{className:"text-dense text-fg-5",children:"—"})}),/*kitsune-default-perm-row-v2*/S&&e.jsx(Ze,{anchor:"agents.approval",title:n==="zh-CN"?"默认智能体权限":n==="ja"?"既定エージェントの権限":"Default agent permissions",hint:b[S]?.approvalMode==="plan"?(o.approvalPlanHint||o.approvalAutoHint):b[S]?.approvalMode==="auto"?o.approvalAutoHint:b[S]?.approvalMode==="acceptEdits"?(o.approvalAcceptEditsHint||o.approvalWorkspaceHint||o.approvalAutoHint):b[S]?.approvalMode==="workspace"?(o.approvalWorkspaceHint||o.approvalAutoHint):o.approvalBypassHint,children:b[S]?.approvalMode!=null?e.jsx(Ie,{className:"w-56",value:b[S].approvalMode,options:[{value:"plan",label:o.approvalPlan||"Read-only"},{value:"auto",label:o.approvalAuto},{value:"acceptEdits",label:o.approvalAcceptEdits||"Auto Edit"},{value:"workspace",label:o.approvalWorkspace||"Workspace"},{value:"bypassPermissions",label:o.approvalBypass}],readOnly:d,onChange:A=>{A&&A!==b[S]?.approvalMode&&ne(t,{type:"setAgentDefaults",agent:S,approvalMode:A},"agentDefaults",{match:xe=>xe.agent===S}).then(()=>{t.post({type:"getCatalog",agent:S}),a?.(o.saved)}).catch(xe=>a?.(`${o.configError}: ${xe instanceof Error?xe.message:String(xe)}`,!1))}}):Oe?e.jsx(Q,{className:"h-3 w-3 text-fg-5"}):e.jsx("span",{className:"text-dense text-fg-5",children:"—"})}),O!==null&&!d&&e.jsx(Ze,{anchor:"agents.install",',
+    already: '/*kitsune-default-perm-row-v2*/',
   });
   return s;
 });
@@ -2138,6 +2307,214 @@ editRendererFile('assets/back-link-CjrrYOzb.js', (s, f) => {
     already: 'Q=!!P&&kitsuneKswarmDisplayText(J)===J&&(P.length>Yme||O>Zme),',
   });
 
+  // 3n. Built-in `kitsune` wire compatibility mirror (`AX`, `EX`, `_E`, `Mp`)
+  s = patchOnce(s, f, {
+    label: 'add kitsune to AX wire protocol map',
+    find: 'const AX={claude:"anthropic-messages",pi:"anthropic-messages",gui:"chat-completions",codex:"responses",dsh:"anthropic-messages",gemini:"google",antigravity:"google",kimi:"chat-completions",qwen:"chat-completions",zcode:"anthropic-messages",grok:"responses",opencode:"anthropic-messages"},',
+    replace:
+      'const AX={kitsune:"chat-completions",claude:"anthropic-messages",pi:"anthropic-messages",gui:"chat-completions",codex:"responses",dsh:"anthropic-messages",gemini:"google",antigravity:"google",kimi:"chat-completions",qwen:"chat-completions",zcode:"anthropic-messages",grok:"responses",opencode:"anthropic-messages"},',
+    already: 'const AX={kitsune:"chat-completions",',
+  });
+  s = patchOnce(s, f, {
+    label: 'add kitsune to EX and _E multi-protocol wire set',
+    find: 'EX={claude:["chat-completions","responses"],pi:["chat-completions","responses"],gui:["anthropic-messages","responses"],codex:["chat-completions"],dsh:[],gemini:[],antigravity:[],kimi:[],qwen:[],zcode:[],grok:[],opencode:[]},_E=new Set(["zcode","opencode"]);',
+    replace:
+      'EX={kitsune:[],claude:["chat-completions","responses"],pi:["chat-completions","responses"],gui:["anthropic-messages","responses"],codex:["chat-completions"],dsh:[],gemini:[],antigravity:[],kimi:[],qwen:[],zcode:[],grok:[],opencode:[]},_E=new Set(["kitsune","zcode","opencode"]);',
+    already: 'EX={kitsune:[],',
+  });
+  s = patchOnce(s, f, {
+    label: 'add kitsune to Mp provider compatibility map',
+    find: 'const Mp={claude:["anthropic","openai-compatible"],codex:["openai","openai-compatible"],gemini:["google"],antigravity:["google","openai","openai-compatible"],pi:["anthropic","openai-compatible"],gui:["anthropic","openai-compatible"],dsh:["anthropic"],kimi:["openai-compatible"],qwen:["openai-compatible"],zcode:["anthropic","openai","openai-compatible"],opencode:["anthropic","openai","openai-compatible"],grok:[]};',
+    replace:
+      'const Mp={kitsune:["anthropic","openai","openai-compatible"],claude:["anthropic","openai-compatible"],codex:["openai","openai-compatible"],gemini:["google"],antigravity:["google","openai","openai-compatible"],pi:["anthropic","openai-compatible"],gui:["anthropic","openai-compatible"],dsh:["anthropic"],kimi:["openai-compatible"],qwen:["openai-compatible"],zcode:["anthropic","openai","openai-compatible"],opencode:["anthropic","openai","openai-compatible"],grok:[]};',
+    already: 'const Mp={kitsune:["anthropic","openai","openai-compatible"],',
+  });
+
+  // 3o. Composer 5-mode Permission Selector (`eS`, `Ace`, `Ece` + mobile route bar)
+  //     Ordered safest -> highest privilege with standard risk-gradient colors & escalating shield icons:
+  //     plan (green/lock) -> auto (blue/check) -> acceptEdits (yellow/pencil) -> workspace (orange/>_) -> bypassPermissions (red/bolt)
+  const PERM_ES_V1 = [
+    '/*kitsune-perm-ui-v1*/',
+    'function kitsuneNormPermMode(e){return e==="full"?"bypassPermissions":e==="workspace"||e==="auto"||e==="bypassPermissions"?e:"workspace"}',
+    'function kitsunePermOptions(loc){const zh=loc==="zh-CN",ja=loc==="ja";return[',
+    '{id:"workspace",tone:"workspace",label:zh?"工作区":ja?"ワークスペース":"Workspace",desc:zh?"工作区内自动执行，越界或高危操作前询问":ja?"ワークスペース内は自動実行、範囲外や高リスク操作は確認":"Auto-approved inside workspace; asks before outside-workspace or risky actions"},',
+    '{id:"auto",tone:"auto",label:zh?"自动":ja?"自動":"Auto",desc:zh?"只读自动放行，修改文件、执行命令或高危操作前询问":ja?"読み取りは自動許可、編集・コマンド・高リスク操作は確認":"Reads auto-approved; asks before edits, shell commands, or risky actions"},',
+    '{id:"bypassPermissions",tone:"full",label:zh?"全权限":ja?"フル権限":"Full",desc:zh?"所有操作自动执行，不再逐条确认":ja?"すべての操作を確認なしで自動実行":"All actions auto-approved without confirmation"}',
+    ']}',
+    'function kitsunePermTitle(loc){return loc==="zh-CN"?"权限模式":loc==="ja"?"権限モード":"Permission mode"}',
+    'function kitsunePermShield({mode:e,className:n}){return t.jsxs("svg",{width:"12",height:"12",viewBox:"0 0 24 24",fill:"none",stroke:"currentColor",strokeWidth:"2",strokeLinecap:"round",strokeLinejoin:"round",className:n,"aria-hidden":"true",children:[t.jsx("path",{d:"M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"}),e==="bypassPermissions"?t.jsx("path",{d:"M13 8l-3 5h4l-3 4"}):e==="workspace"?t.jsx("path",{d:"M9 12l2 2 4-4"}):t.jsx("path",{d:"M12 8v4m0 4h.01"})]})}',
+    'function kitsunePermCheck({className:e}){return t.jsx("svg",{width:"13",height:"13",viewBox:"0 0 24 24",fill:"none",stroke:"currentColor",strokeWidth:"2.4",strokeLinecap:"round",strokeLinejoin:"round",className:e,"aria-hidden":"true",children:t.jsx("polyline",{points:"20 6 9 17 4 12"})})}',
+    'function eS({rung:e,onRung:n,t:s,placement:a="controls"}){',
+    'const{open:r,setOpen:o,ref:i}=qf(),l=un()==="sheet",c=yn(r,_a),loc=oe(p=>p.locale);',
+    'if(!e||l!==(a==="route"))return null;',
+    'const m=kitsuneNormPermMode(e),opts=kitsunePermOptions(loc),cur=opts.find(p=>p.id===m)||opts[0],title=kitsunePermTitle(loc),aria=`${title}: ${cur.label}`;',
+    'return l?t.jsx(Ece,{mode:m,options:opts,current:cur,title,label:aria,onRung:n,t:s}):',
+    't.jsxs("div",{className:"relative shrink-0","data-composer-approval":m,ref:i,children:[',
+    't.jsxs("button",{type:"button","data-composer-btn":"approval","aria-label":aria,"aria-expanded":r,title:`${title}: ${cur.label} — ${cur.desc}`,onClick:()=>o(p=>!p),className:M(fc,"kitsune-perm-pill",`is-${cur.tone}`,"gap-1 px-2 transition-[color,background-color,border-color] duration-[var(--dur-2)]"),children:[',
+    't.jsx(kitsunePermShield,{mode:m,className:"h-3 w-3 shrink-0"}),',
+    't.jsx("span",{className:"kitsune-perm-lbl",children:cur.label}),',
+    't.jsx("svg",{width:"10",height:"10",viewBox:"0 0 24 24",fill:"none",stroke:"currentColor",strokeWidth:"2",strokeLinecap:"round",strokeLinejoin:"round",className:"h-2.5 w-2.5 shrink-0 opacity-65","aria-hidden":"true",children:t.jsx("polyline",{points:"6 9 12 15 18 9"})})',
+    ']}),',
+    'c.mounted&&t.jsx(Ace,{mode:m,options:opts,title,onSelect:n?v=>{n(v),o(!1)}:void 0,leaving:c.leaving,t:s})',
+    ']})}',
+  ].join('');
+  const PERM_ES_REPLACE = [
+    '/*kitsune-perm-ui-v2*/',
+    'function kitsuneNormPermMode(e){return e==="plan"||e==="read-only"||e==="readonly"?"plan":e==="auto"||e==="ask"||e==="default"?"auto":e==="acceptEdits"||e==="accept-edits"||e==="auto-edit"?"acceptEdits":e==="workspace"?"workspace":e==="bypassPermissions"||e==="full"?"bypassPermissions":"workspace"}',
+    'function kitsunePermOptions(loc){const zh=loc==="zh-CN",ja=loc==="ja";return[',
+    '{id:"plan",tone:"plan",label:zh?"只读规划":ja?"読み取り専用":"Read-only",desc:zh?"仅读取、搜索与分析，禁止修改文件和执行命令":ja?"読み取りと検索のみ許可し、編集やコマンド実行は禁止":"Inspect and analyze only; file edits and shell commands blocked"},',
+    '{id:"auto",tone:"auto",label:zh?"询问确认":ja?"確認あり":"Ask",desc:zh?"只读自动放行，修改文件、执行命令或 GUI 操作前询问":ja?"読み取りは自動許可、編集・コマンド・GUI 操作前に確認":"Reads auto-approved; asks before edits, shell commands, or GUI"},',
+    '{id:"acceptEdits",tone:"edit",label:zh?"自动编辑":ja?"自動編集":"Auto Edit",desc:zh?"工作区内修改文件自动放行，执行命令、越界或 GUI 前询问":ja?"ワークスペース内の編集は自動許可、コマンド・範囲外・GUI は確認":"Workspace file edits auto; asks before shell, outside paths, or GUI"},',
+    '{id:"workspace",tone:"workspace",label:zh?"工作区":ja?"ワークスペース":"Workspace",desc:zh?"工作区内读写与安全命令自动执行，越界、高危或 GUI 前询问":ja?"ワークスペース内の読み書きと安全なコマンドを自動実行":"Workspace edits & safe shell auto; asks before outside, risky, or GUI"},',
+    '{id:"bypassPermissions",tone:"full",label:zh?"全权限":ja?"フル権限":"Full",desc:zh?"所有操作自动执行，不再逐条确认（高危）":ja?"すべての操作を確認なしで自動実行（高リスク）":"All actions auto-approved without confirmation (high risk)"}',
+    ']}',
+    'function kitsunePermTitle(loc){return loc==="zh-CN"?"权限模式":loc==="ja"?"権限モード":"Permission mode"}',
+    'function kitsunePermShield({mode:e,className:n}){return t.jsxs("svg",{width:"12",height:"12",viewBox:"0 0 24 24",fill:"none",stroke:"currentColor",strokeWidth:"2",strokeLinecap:"round",strokeLinejoin:"round",className:n,"aria-hidden":"true",children:[t.jsx("path",{d:"M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"}),e==="plan"?t.jsxs(t.Fragment,{children:[t.jsx("rect",{x:"9",y:"11",width:"6",height:"4.8",rx:"1"}),t.jsx("path",{d:"M10.2 11V9.6a1.8 1.8 0 0 1 3.6 0V11"})]}):e==="auto"?t.jsx("path",{d:"M9 12l2 2 4-4"}):e==="acceptEdits"?t.jsx("path",{d:"M14.2 8.8l1.5 1.5-5.2 5.2-2 .5.5-2 5.2-5.2z"}):e==="workspace"?t.jsxs(t.Fragment,{children:[t.jsx("path",{d:"M8.5 9.8l2.5 2.2-2.5 2.2"}),t.jsx("path",{d:"M12.5 14.2h3"})]}):t.jsx("path",{d:"M13 7.5l-3.2 5h4.2l-3 4.5"})]})}',
+    'function kitsunePermCheck({className:e}){return t.jsx("svg",{width:"13",height:"13",viewBox:"0 0 24 24",fill:"none",stroke:"currentColor",strokeWidth:"2.4",strokeLinecap:"round",strokeLinejoin:"round",className:e,"aria-hidden":"true",children:t.jsx("polyline",{points:"20 6 9 17 4 12"})})}',
+    'function eS({rung:e,onRung:n,t:s,placement:a="controls"}){',
+    'const{open:r,setOpen:o,ref:i}=qf(),l=un()==="sheet",c=yn(r,_a),loc=oe(p=>p.locale);',
+    'if(!e||l!==(a==="route"))return null;',
+    'const m=kitsuneNormPermMode(e),opts=kitsunePermOptions(loc),cur=opts.find(p=>p.id===m)||opts[3]||opts[0],title=kitsunePermTitle(loc),aria=`${title}: ${cur.label}`;',
+    'return l?t.jsx(Ece,{mode:m,options:opts,current:cur,title,label:aria,onRung:n,t:s}):',
+    't.jsxs("div",{className:"relative shrink-0","data-composer-approval":m,ref:i,children:[',
+    't.jsxs("button",{type:"button","data-composer-btn":"approval","aria-label":aria,"aria-expanded":r,title:`${title}: ${cur.label} — ${cur.desc}`,onClick:()=>o(p=>!p),className:M(fc,"kitsune-perm-pill",`is-${cur.tone}`,"gap-1 px-2 transition-[color,background-color,border-color] duration-[var(--dur-2)]"),children:[',
+    't.jsx(kitsunePermShield,{mode:m,className:"h-3 w-3 shrink-0"}),',
+    't.jsx("span",{className:"kitsune-perm-lbl",children:cur.label}),',
+    't.jsx("svg",{width:"10",height:"10",viewBox:"0 0 24 24",fill:"none",stroke:"currentColor",strokeWidth:"2",strokeLinecap:"round",strokeLinejoin:"round",className:"h-2.5 w-2.5 shrink-0 opacity-65","aria-hidden":"true",children:t.jsx("polyline",{points:"6 9 12 15 18 9"})})',
+    ']}),',
+    'c.mounted&&t.jsx(Ace,{mode:m,options:opts,title,onSelect:n?v=>{n(v),o(!1)}:void 0,leaving:c.leaving,t:s})',
+    ']})}',
+  ].join('');
+  const PERM_ACE_V1 = [
+    '/*kitsune-perm-ace-v1*/',
+    'function Ace({mode:e,options:opts,title,onSelect:n,leaving:a=!1,t:s}){',
+    'return t.jsxs("div",{"data-composer-approval-popover":"",role:"menu",className:M("absolute bottom-full left-0 z-[200] mb-1.5 w-[280px] overflow-hidden rounded-xl border border-edge bg-[var(--th-dropdown)] shadow-lg",a?"animate-menu-up-out":"animate-menu-up"),children:[',
+    't.jsx("div",{className:"border-b border-edge-subtle px-3 py-2",children:t.jsx("div",{className:"text-[11.5px] font-semibold text-fg-2",children:title})}),',
+    't.jsx("div",{className:"p-1.5 space-y-0.5",children:(opts||[]).map(opt=>{const active=opt.id===e;return t.jsxs("button",{type:"button",role:"menuitemradio","aria-checked":active,"data-composer-btn":`approval-${opt.id}`,"data-perm-option":opt.id,disabled:!n,onClick:()=>n?.(opt.id),className:M("kitsune-perm-opt",`is-${opt.tone}`,active&&"is-active"),children:[',
+    't.jsx("span",{className:"kitsune-perm-opt-ic",children:t.jsx(kitsunePermShield,{mode:opt.id,className:"h-3.5 w-3.5"})}),',
+    't.jsxs("span",{className:"min-w-0 flex-1 text-left",children:[t.jsx("span",{className:"block text-[12px] font-medium leading-tight text-fg",children:opt.label}),t.jsx("span",{className:"mt-0.5 block text-[10.5px] leading-snug text-fg-4",children:opt.desc})]}),',
+    'active&&t.jsx(kitsunePermCheck,{className:"ml-1 mt-0.5 shrink-0 text-[var(--brand-cta)]"})',
+    ']},opt.id)})}),',
+    't.jsx("div",{className:"border-t border-edge-subtle px-3 py-1.5 text-[10.5px] leading-relaxed text-fg-5",children:s("composer.approvalScopeNote")})',
+    ']})}',
+  ].join('');
+  const PERM_ACE_V2 = [
+    '/*kitsune-perm-ace-v2*/',
+    'function Ace({mode:e,options:opts,title,onSelect:n,leaving:a=!1,t:s}){',
+    'return t.jsxs("div",{"data-composer-approval-popover":"",role:"menu",className:M("absolute bottom-full left-0 z-[200] mb-1.5 w-[304px] overflow-hidden rounded-xl border border-edge bg-[var(--th-dropdown)] shadow-lg",a?"animate-menu-up-out":"animate-menu-up"),children:[',
+    't.jsx("div",{className:"border-b border-edge-subtle px-3 py-2",children:t.jsx("div",{className:"text-[11.5px] font-semibold text-fg-2",children:title})}),',
+    't.jsx("div",{className:"p-1.5 space-y-0.5",children:(opts||[]).map(opt=>{const active=opt.id===e;return t.jsxs("button",{type:"button",role:"menuitemradio","aria-checked":active,"data-composer-btn":`approval-${opt.id}`,"data-perm-option":opt.id,disabled:!n,onClick:()=>n?.(opt.id),className:M("kitsune-perm-opt",`is-${opt.tone}`,active&&"is-active"),children:[',
+    't.jsx("span",{className:"kitsune-perm-opt-ic",children:t.jsx(kitsunePermShield,{mode:opt.id,className:"h-3.5 w-3.5"})}),',
+    't.jsxs("span",{className:"min-w-0 flex-1 text-left",children:[t.jsx("span",{className:"kitsune-perm-opt-title block text-[12px] font-medium leading-tight text-fg",children:opt.label}),t.jsx("span",{className:"mt-0.5 block text-[10.5px] leading-snug text-fg-4",children:opt.desc})]}),',
+    'active&&t.jsx(kitsunePermCheck,{className:"ml-1 mt-0.5 shrink-0 text-[var(--brand-cta)]"})',
+    ']},opt.id)})}),',
+    't.jsx("div",{className:"border-t border-edge-subtle px-3 py-1.5 text-[10.5px] leading-relaxed text-fg-5",children:s("composer.approvalScopeNote")})',
+    ']})}',
+  ].join('');
+  const PERM_ACE_REPLACE = [
+    '/*kitsune-perm-ace-v3*/',
+    'function Ace({mode:e,options:opts,title,onSelect:n,leaving:a=!1,t:s}){',
+    'return t.jsxs("div",{"data-composer-approval-popover":"",role:"menu",className:M("kitsune-perm-popover absolute bottom-full left-0 z-[200] mb-1.5 overflow-hidden rounded-xl border border-edge bg-[var(--th-dropdown)] shadow-lg",a?"animate-menu-up-out":"animate-menu-up"),children:[',
+    't.jsx("div",{className:"border-b border-edge-subtle px-3 py-2",children:t.jsx("div",{className:"text-[11.5px] font-semibold text-fg-2",children:title})}),',
+    't.jsx("div",{className:"kitsune-perm-list p-1.5 space-y-0.5",children:(opts||[]).map(opt=>{const active=opt.id===e;return t.jsxs("button",{type:"button",role:"menuitemradio","aria-checked":active,"data-composer-btn":`approval-${opt.id}`,"data-perm-option":opt.id,disabled:!n,onClick:()=>n?.(opt.id),className:M("kitsune-perm-opt",`is-${opt.tone}`,active&&"is-active"),children:[',
+    't.jsx("span",{className:"kitsune-perm-opt-ic",children:t.jsx(kitsunePermShield,{mode:opt.id,className:"h-3.5 w-3.5"})}),',
+    't.jsxs("span",{className:"min-w-0 flex-1 text-left",children:[t.jsx("span",{className:"kitsune-perm-opt-title block text-[12px] font-medium leading-tight text-fg",children:opt.label}),t.jsx("span",{className:"mt-0.5 block text-[10.5px] leading-snug text-fg-4",children:opt.desc})]}),',
+    'active&&t.jsx(kitsunePermCheck,{className:"ml-1 mt-0.5 shrink-0 text-[var(--brand-cta)]"})',
+    ']},opt.id)})}),',
+    't.jsx("div",{className:"border-t border-edge-subtle px-3 py-1.5 text-[10.5px] leading-relaxed text-fg-5",children:s("composer.approvalScopeNote")})',
+    ']})}',
+  ].join('');
+  const PERM_ECE_V1 = [
+    '/*kitsune-perm-ece-v1*/',
+    'function Ece({mode:m,options:opts,current:cur,title,label:e,onRung:n,t:s}){',
+    'const[a,r]=d.useState(!1);',
+    'return t.jsxs(t.Fragment,{children:[',
+    't.jsxs("button",{type:"button","data-composer-btn":"route-approval","data-composer-approval":m,"aria-label":e,"aria-expanded":a,onClick:o=>{o.stopPropagation(),Sn(Sr),r(!0)},className:"flex shrink-0 items-center gap-1 text-fg-4",children:[',
+    't.jsx(kitsunePermShield,{mode:m,className:"h-[13px] w-[13px] shrink-0"}),',
+    't.jsx("span",{className:"text-[11.5px] font-medium",children:cur?.label||m})',
+    ']}),',
+    't.jsxs(Ps,{open:a,onClose:()=>r(!1),title,children:[',
+    '(opts||[]).map(opt=>t.jsx(Sd,{"data-composer-btn":`approval-${opt.id}`,icon:t.jsx(kitsunePermShield,{mode:opt.id,className:"h-4 w-4"}),label:opt.label,sub:opt.desc,trailing:opt.id===m?t.jsx(kitsunePermCheck,{className:"ml-auto shrink-0 text-[var(--brand-cta)]"}):void 0,onClick:()=>{Sn(Sr),r(!1),n?.(opt.id)}},opt.id)),',
+    't.jsx("p",{className:"px-4 pt-2 pb-3 text-[11px] text-fg-5",children:s("composer.approvalScopeNote")})',
+    ']})]})}',
+  ].join('');
+  const PERM_ECE_REPLACE = [
+    '/*kitsune-perm-ece-v2*/',
+    'function Ece({mode:m,options:opts,current:cur,title,label:e,onRung:n,t:s}){',
+    'const[a,r]=d.useState(!1);',
+    'return t.jsxs(t.Fragment,{children:[',
+    't.jsxs("button",{type:"button","data-composer-btn":"route-approval","data-composer-approval":m,"aria-label":e,"aria-expanded":a,onClick:o=>{o.stopPropagation(),Sn(Sr),r(!0)},className:M("flex shrink-0 items-center gap-1 kitsune-perm-route",cur?`is-${cur.tone}`:"text-fg-4"),children:[',
+    't.jsx(kitsunePermShield,{mode:m,className:"h-[13px] w-[13px] shrink-0"}),',
+    't.jsx("span",{className:"text-[11.5px] font-medium",children:cur?.label||m})',
+    ']}),',
+    't.jsxs(Ps,{open:a,onClose:()=>r(!1),title,children:[',
+    '(opts||[]).map(opt=>t.jsx(Sd,{"data-composer-btn":`approval-${opt.id}`,icon:t.jsx("span",{className:M("kitsune-perm-route",`is-${opt.tone}`),children:t.jsx(kitsunePermShield,{mode:opt.id,className:"h-4 w-4"})}),label:opt.label,sub:opt.desc,trailing:opt.id===m?t.jsx(kitsunePermCheck,{className:"ml-auto shrink-0 text-[var(--brand-cta)]"}):void 0,onClick:()=>{Sn(Sr),r(!1),n?.(opt.id)}},opt.id)),',
+    't.jsx("p",{className:"px-4 pt-2 pb-3 text-[11px] text-fg-5",children:s("composer.approvalScopeNote")})',
+    ']})]})}',
+  ].join('');
+
+  if (s.includes('/*kitsune-perm-ui-v1*/')) {
+    s = patchOnce(s, f, {
+      label: 'upgrade composer eS permission pill from v1 (3-mode) to v2 (5-mode risk gradient)',
+      find: PERM_ES_V1,
+      replace: PERM_ES_REPLACE,
+      already: '/*kitsune-perm-ui-v2*/',
+    });
+  } else {
+    s = patchFunctionOnce(s, f, {
+      label: 'upgrade composer eS permission pill to always-visible 5-mode selector',
+      startPrefix: 'function eS({rung:e,onRung:n,t:s,placement:a="controls"}){',
+      replace: PERM_ES_REPLACE,
+      already: '/*kitsune-perm-ui-v2*/',
+    });
+  }
+  if (s.includes('/*kitsune-perm-ace-v2*/') || s.includes('/*kitsune-perm-ace-v1*/')) {
+    s = patchOnce(s, f, {
+      label: 'upgrade composer Ace permission popover to v3 (explicit CSS width + 5-mode menu)',
+      find: [PERM_ACE_V2, PERM_ACE_V1],
+      replace: PERM_ACE_REPLACE,
+      already: '/*kitsune-perm-ace-v3*/',
+    });
+  } else {
+    s = patchFunctionOnce(s, f, {
+      label: 'upgrade composer Ace permission popover to 5-mode menu',
+      startPrefix: 'function Ace({onBypass:e,leaving:n=!1,t:s}){',
+      replace: PERM_ACE_REPLACE,
+      already: '/*kitsune-perm-ace-v3*/',
+    });
+  }
+  if (s.includes('/*kitsune-perm-ece-v1*/')) {
+    s = patchOnce(s, f, {
+      label: 'upgrade composer Ece mobile permission sheet from v1 to v2 (5-mode selector)',
+      find: PERM_ECE_V1,
+      replace: PERM_ECE_REPLACE,
+      already: '/*kitsune-perm-ece-v2*/',
+    });
+  } else {
+    s = patchFunctionOnce(s, f, {
+      label: 'upgrade composer Ece mobile permission sheet to 5-mode selector',
+      startPrefix: 'function Ece({label:e,onRung:n,t:s}){',
+      replace: PERM_ECE_REPLACE,
+      already: '/*kitsune-perm-ece-v2*/',
+    });
+  }
+  s = patchOnce(s, f, {
+    label: 'show eS permission control on mobile route bar for any truthy approvalMode',
+    find: 'tail:jt==="auto"?t.jsx(eS,{rung:jt,onRung:S,t:n,placement:"route"}):I&&I.length>1&&$?t.jsx(uS,{modes:I,current:T??null,onSelect:$,t:n,placement:"route"}):null,',
+    replace:
+      'tail:jt?t.jsx(eS,{rung:jt,onRung:S,t:n,placement:"route"}):I&&I.length>1&&$?t.jsx(uS,{modes:I,current:T??null,onSelect:$,t:n,placement:"route"}):null,',
+    already:
+      'tail:jt?t.jsx(eS,{rung:jt,onRung:S,t:n,placement:"route"}):I&&I.length>1&&$?t.jsx(uS,{modes:I,current:T??null,onSelect:$,t:n,placement:"route"}):null,',
+  });
+  s = patchOnce(s, f, {
+    label: 'allow kitsune in empty-state onOpenTui',
+    find: 'onOpenTui:v&&(ne==="claude"||ne==="codex")?ye=>v(ne,{model:ee,effort:he,launch:ye}):void 0',
+    replace:
+      'onOpenTui:v&&(ne==="claude"||ne==="codex"||ne==="kitsune")?ye=>v(ne,{model:ee,effort:he,launch:ye}):void 0',
+    already:
+      'onOpenTui:v&&(ne==="claude"||ne==="codex"||ne==="kitsune")?ye=>v(ne,{model:ee,effort:he,launch:ye}):void 0',
+  });
+
   return s;
 });
 
@@ -2315,6 +2692,29 @@ ${CSS_MARKER}
 html[data-os="win"] body>:is([data-modal-viewport],[data-spaces-dialog],[data-table-viewer="desk"],[data-visual-viewer],[data-chat-dl-viewer],.fixed.inset-0:has(>[role="dialog"]),.fixed.inset-0:has(>[role="alertdialog"])){padding-top:max(16px,calc(var(--kitsune-titlebar-h) + 10px))!important;padding-bottom:max(16px,0px)}
 html[data-os="win"] body>:is([data-modal-viewport],[data-spaces-dialog],[data-table-viewer="desk"],[data-visual-viewer],[data-chat-dl-viewer],.fixed.inset-0:has(>[role="dialog"]),.fixed.inset-0:has(>[role="alertdialog"]))>:is([role="dialog"],[role="alertdialog"]){max-height:calc(100vh - var(--kitsune-titlebar-h) - 26px)!important}
 html[data-os="win"] body>:is([data-vault-panel],[data-card-compare]){padding-top:var(--kitsune-titlebar-h)!important}
+[data-composer-approval]{display:inline-flex!important;align-items:center}
+.kitsune-perm-popover{width:336px;max-width:calc(100vw - 24px)}
+.kitsune-perm-list{max-height:min(440px,calc(100vh - 140px));overflow-y:auto}
+.kitsune-perm-pill{font-size:11.5px;font-weight:500;color:var(--th-fg-3)}
+.kitsune-perm-pill:hover{background:var(--panel-hover,var(--layer-hover))}
+.kitsune-perm-pill.is-plan,.kitsune-perm-route.is-plan{color:var(--th-ok)}
+.kitsune-perm-pill.is-auto,.kitsune-perm-route.is-auto{color:var(--th-info)}
+.kitsune-perm-pill.is-edit,.kitsune-perm-route.is-edit{color:var(--th-warn)}
+.kitsune-perm-pill.is-workspace,.kitsune-perm-route.is-workspace{color:var(--th-act,#f97316)}
+.kitsune-perm-pill.is-full,.kitsune-perm-route.is-full{color:var(--th-err)}
+.kitsune-perm-pill.is-full:hover{background:color-mix(in oklab,var(--th-err) 12%,transparent)}
+.kitsune-perm-opt{display:flex;align-items:flex-start;gap:8px;width:100%;padding:7px 8px;border:none;border-radius:8px;background:transparent;cursor:pointer;transition:background-color .14s ease}
+.kitsune-perm-opt:hover:not(:disabled){background:var(--layer-hover)}
+.kitsune-perm-opt.is-active{background:color-mix(in oklab,var(--brand-cta) 10%,transparent)}
+.kitsune-perm-opt.is-full.is-active{background:color-mix(in oklab,var(--th-err) 12%,transparent)}
+.kitsune-perm-opt-ic{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:6px;flex-shrink:0;margin-top:1px;color:var(--th-fg-3);background:color-mix(in oklab,var(--th-control-bg) 70%,transparent)}
+.kitsune-perm-opt.is-plan .kitsune-perm-opt-ic{color:var(--th-ok);background:color-mix(in oklab,var(--th-ok) 14%,transparent)}
+.kitsune-perm-opt.is-auto .kitsune-perm-opt-ic{color:var(--th-info);background:color-mix(in oklab,var(--th-info) 14%,transparent)}
+.kitsune-perm-opt.is-edit .kitsune-perm-opt-ic{color:var(--th-warn);background:color-mix(in oklab,var(--th-warn) 14%,transparent)}
+.kitsune-perm-opt.is-workspace .kitsune-perm-opt-ic{color:var(--th-act,#f97316);background:color-mix(in oklab,var(--th-act,#f97316) 14%,transparent)}
+.kitsune-perm-opt.is-full .kitsune-perm-opt-ic{color:var(--th-err);background:color-mix(in oklab,var(--th-err) 15%,transparent)}
+.kitsune-perm-opt.is-full .kitsune-perm-opt-title{color:var(--th-err)}
+@container session-pane (max-width:419px){[data-composer-approval] .kitsune-perm-lbl{display:none}}
 `;
 
 const worklogCss = readWorklogCss();

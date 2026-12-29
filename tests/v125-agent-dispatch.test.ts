@@ -345,8 +345,8 @@ afterEach(() => {
 // ============================================================================
 
 describe('Permission Inheritance Engine (Brain -> Worker, NEVER Escalate)', () => {
-  it('covers all 12 runnable CLIs across all 4 tiers without ever escalating effectiveTier', () => {
-    expect(RUNNABLE_DISPATCH_AGENT_IDS).toHaveLength(12);
+  it('covers all 13 runnable CLIs across all 4 tiers without ever escalating effectiveTier', () => {
+    expect(RUNNABLE_DISPATCH_AGENT_IDS).toHaveLength(13);
     for (const agent of RUNNABLE_DISPATCH_AGENT_IDS) {
       for (const tier of PERMISSION_TIERS) {
         const policy = mapTierToDriverPolicy(agent, tier);
@@ -1764,10 +1764,10 @@ describe('purify-server.mjs: 100% Idempotency, All 8 Mistral Vibe Bug Fixes & Ag
     expect(patchedSrc).toContain('handshakeFacts(input){');
     expect(patchedSrc).toContain('this["vibeDriver"]=j10["vibe"]');
     expect(patchedSrc).toContain(
-      'a10==="vibe"&&await this["vibeDriver"]?.["releaseIdleWarm"]("agent update")',
+      'a10==="vibe"?await this["vibeDriver"]?.["releaseIdleWarm"]("agent update"):a10==="kitsune"&&await this["kitsuneDriver"]?.["releaseIdleWarm"]("agent update")',
     );
     expect(patchedSrc).toContain(
-      'BKc=new Set(["grok","opencode","kimi","zcode","antigravity","codebuddy","vibe"])',
+      'BKc=new Set(["kitsune","grok","opencode","kimi","zcode","antigravity","codebuddy","vibe"])',
     );
     expect(patchedSrc).toContain('b10["askUsers"]["wrap"](a10["vibe"])');
     expect(patchedSrc).toContain(

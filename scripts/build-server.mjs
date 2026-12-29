@@ -5,6 +5,7 @@
 //   vendor/server-shim.cjs             -> dist-server/server-shim.cjs
 //   vendor/native/**                   -> dist-server/native/** (node-pty, rg.exe, launcher)
 //   vendor/gui/**                      -> dist-server/gui/** (optional Computer Use CLI/ext)
+//   vendor/kitsune-agent/**            -> dist-server/kitsune-agent/** (built-in Kitsune agent)
 //   vendor/computer-use-uia-helper.exe -> dist-server/computer-use-uia-helper.exe (optional)
 // electron/backend.ts prefers dist-server/ and falls back to vendor/.
 // Uses mtimeMs + size skip + utimesSync for fast incremental builds.
@@ -30,6 +31,7 @@ const FILE_PAIRS = [
 const DIR_TREES = [
   ['native', true],
   ['gui', false],
+  ['kitsune-agent', false],
 ];
 
 function safeStat(p) {

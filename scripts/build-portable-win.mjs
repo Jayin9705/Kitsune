@@ -198,6 +198,20 @@ function verifyInputs() {
     }
   }
 
+  // Ensure the built-in `kitsune` agent bundle is present and in sync with dist-server.
+  const vendorKitsuneCli = path.join(vendorDir, 'kitsune-agent', 'cli.cjs');
+  const distKitsuneCli = path.join(distServerDir, 'kitsune-agent', 'cli.cjs');
+  if (!fs.existsSync(vendorKitsuneCli)) {
+    fail('missing vendor/kitsune-agent/cli.cjs — run "npm run build:kitsune-agent" first.');
+  }
+  if (fs.existsSync(distKitsuneCli)) {
+    const a = sha256File(vendorKitsuneCli);
+    const b = sha256File(distKitsuneCli);
+    if (a !== b) {
+      fail('vendor/kitsune-agent/cli.cjs and dist-server/kitsune-agent/cli.cjs differ — run "npm run build:kitsune-agent" first.');
+    }
+  }
+
   // Verify purified renderer integrity manifest before packaging.
   const integrityPath = path.join(vendorDir, 'renderer', 'integrity.json');
   if (fs.existsSync(integrityPath)) {
@@ -318,16 +332,16 @@ function verifyInputs() {
       'warmMax:liteVibeWarmMax,reapChildGroups:true,cancelSettleMs:5e3',
     ],
     [
-      'Mistral Vibe MCP injection (BKc)',
-      'BKc=new Set(["grok","opencode","kimi","zcode","antigravity","codebuddy","vibe"])',
+      'Mistral Vibe MCP injection (BKc, includes built-in kitsune)',
+      'BKc=new Set(["kitsune","grok","opencode","kimi","zcode","antigravity","codebuddy","vibe"])',
     ],
     [
       'Mistral Vibe askUsers wrapper (hqi)',
       'b10["askUsers"]["wrap"](a10["vibe"])',
     ],
     [
-      'Mistral Vibe warm release & host.vibeDriver (releaseIdleWarm)',
-      'a10==="vibe"&&await this["vibeDriver"]?.["releaseIdleWarm"]("agent update")',
+      'Mistral Vibe warm release & host.vibeDriver (releaseIdleWarm, includes built-in kitsune)',
+      'a10==="vibe"?await this["vibeDriver"]?.["releaseIdleWarm"]("agent update"):a10==="kitsune"&&await this["kitsuneDriver"]?.["releaseIdleWarm"]("agent update")',
     ],
     [
       'Mistral Vibe config.toml inline models/auto-heal/CRLF/BOM guard (liteVibeEnsureModelInConfig)',
@@ -492,6 +506,22 @@ function verifyInputs() {
     [
       'kswarm Host.projectShownSnapshot textAt/backAt preserve v2',
       '/*kitsune-kswarm-project-snap-v2*/',
+    ],
+    [
+      'built-in kitsune default agent driver (makeKitsuneDriver)',
+      'function makeKitsuneDriver(command,log){',
+    ],
+    [
+      'built-in kitsune MCP injection (R2i skills/compact)',
+      '"kitsune":new n7("kitsune",',
+    ],
+    [
+      'built-in kitsune /compact slash command (idc)',
+      'idc={"kitsune":[{"name":"compact","description":"Compact the conversation context"}],"claude":[',
+    ],
+    [
+      'built-in kitsune auto-compaction setting (xae)',
+      'xae={"kitsune":"kitsuneAutoCompactPercent",',
     ],
   ];
   for (const [label, needle] of requiredServerPatches) {

@@ -1,8 +1,16 @@
 {
-  "generatedAt": "2026-12-06T03:22:25.465Z",
+  "generatedAt": "2026-12-28T02:28:49.968Z",
   "source": "local agent catalog",
-  "count": 15,
+  "count": 16,
   "agents": [
+    {
+      "id": "kitsune",
+      "label": "Kitsune",
+      "kind": "cli",
+      "bin": "kitsune",
+      "binEnv": "JAY_KITSUNE_BIN",
+      "protocol": "ACP"
+    },
     {
       "id": "claude",
       "label": "Claude Code",

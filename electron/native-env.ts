@@ -100,15 +100,16 @@ function escapeWinCmdPath(p: string): string {
   return p.replace(/%/g, '%%');
 }
 
-function writeGuiLauncher(
+function writeNodeScriptLauncher(
   runDir: string,
+  baseName: string,
   execPath: string,
   cliEntry: string,
   platform: NodeJS.Platform,
 ): string | null {
   try {
     fs.mkdirSync(runDir, { recursive: true });
-    const file = path.join(runDir, platform === 'win32' ? 'gui-launcher.cmd' : 'gui-launcher.sh');
+    const file = path.join(runDir, platform === 'win32' ? `${baseName}.cmd` : `${baseName}.sh`);
     const content =
       platform === 'win32'
         ? `@echo off\r\nset ELECTRON_RUN_AS_NODE=1\r\n"${escapeWinCmdPath(execPath)}" "${escapeWinCmdPath(cliEntry)}" %*\r\n`
@@ -128,6 +129,18 @@ function writeGuiLauncher(
   } catch {
     return null;
   }
+}
+
+function appendBundledAgent(
+  current: string | undefined,
+  agentId: string,
+): string {
+  const list = String(current ?? '')
+    .split(/[\s,]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (!list.includes(agentId)) list.push(agentId);
+  return list.join(',');
 }
 
 /**
@@ -164,18 +177,28 @@ export function buildNativeRuntimeEnv(opts: NativeRuntimeEnvOptions): Record<str
     if (uiaBin) out.COMPUTER_USE_WINDOWS_UIA_BIN = uiaBin;
   }
 
+  let bundledAgents = baseEnv.JAY_BUNDLED_AGENTS;
+
   if (!baseEnv.JAY_GUI_BIN?.trim()) {
     const guiCli = findHelperFile(roots, ['gui', 'dist', 'entries', 'cli.cjs']);
     if (guiCli) {
-      const launcher = writeGuiLauncher(opts.runDir, opts.execPath, guiCli, platform);
+      const launcher = writeNodeScriptLauncher(opts.runDir, 'gui-launcher', opts.execPath, guiCli, platform);
       if (launcher) {
         out.JAY_GUI_BIN = launcher;
-        const existingBundled = String(baseEnv.JAY_BUNDLED_AGENTS ?? '')
-          .split(/[\s,]+/)
-          .map((s) => s.trim())
-          .filter(Boolean);
-        if (!existingBundled.includes('gui')) existingBundled.push('gui');
-        out.JAY_BUNDLED_AGENTS = existingBundled.join(',');
+        bundledAgents = appendBundledAgent(bundledAgents, 'gui');
+        out.JAY_BUNDLED_AGENTS = bundledAgents;
+      }
+    }
+  }
+
+  if (!baseEnv.JAY_KITSUNE_BIN?.trim()) {
+    const kitsuneCli = findHelperFile(roots, ['kitsune-agent', 'cli.cjs']);
+    if (kitsuneCli) {
+      const launcher = writeNodeScriptLauncher(opts.runDir, 'kitsune-launcher', opts.execPath, kitsuneCli, platform);
+      if (launcher) {
+        out.JAY_KITSUNE_BIN = launcher;
+        bundledAgents = appendBundledAgent(bundledAgents, 'kitsune');
+        out.JAY_BUNDLED_AGENTS = bundledAgents;
       }
     }
   }

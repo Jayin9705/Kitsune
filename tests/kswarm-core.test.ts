@@ -374,12 +374,12 @@ describe('createAgentDispatchService /kswarm lifecycle', () => {
     return { host, workdir, promptCalls };
   }
 
-  it('exposes /kswarm host command for all 12 runnable CLIs and keeps unknown CLIs empty', () => {
+  it('exposes /kswarm host command for all 13 runnable CLIs and keeps unknown CLIs empty', () => {
     const homeDir = makeTmpDir('kitsune-kswarm-home-');
     const { host } = makeHost();
     const service = createAgentDispatchService({ host, homeDir, registerGlobalBridge: false });
     try {
-      expect(RUNNABLE_DISPATCH_AGENT_IDS).toHaveLength(12);
+      expect(RUNNABLE_DISPATCH_AGENT_IDS).toHaveLength(13);
       for (const id of RUNNABLE_DISPATCH_AGENT_IDS) {
         expect(service.getHostCommands(id)).toEqual([KSWARM_HOST_COMMAND]);
         expect(service.getHostCommands(id)[0].name).toBe(KSWARM_COMMAND_NAME);

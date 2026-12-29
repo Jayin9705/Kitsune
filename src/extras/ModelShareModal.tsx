@@ -416,7 +416,14 @@ export function resolveEffectiveBridgeMode(
     return { supported: false, bridgeMode: 'unsupported' };
   }
   if (protocolKind === 'anthropic') {
-    if (target.id === 'claude' || target.id === 'opencode' || target.id === 'zcode' || target.id === 'dsh' || target.id === 'pi') {
+    if (
+      target.id === 'kitsune' ||
+      target.id === 'claude' ||
+      target.id === 'opencode' ||
+      target.id === 'zcode' ||
+      target.id === 'dsh' ||
+      target.id === 'pi'
+    ) {
       return { supported: true, bridgeMode: 'direct' };
     }
     if (target.id === 'codex') {

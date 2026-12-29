@@ -2618,6 +2618,11 @@
   font-size: 12px;
 }
 
+.ad-monogram.is-kitsune {
+  background: color-mix(in srgb, #005dff 16%, transparent);
+  border-color: color-mix(in srgb, #005dff 34%, transparent);
+  color: #005dff;
+}
 .ad-monogram.is-claude {
   background: color-mix(in srgb, #d97757 16%, transparent);
   border-color: color-mix(in srgb, #d97757 32%, transparent);
@@ -2740,27 +2745,27 @@
 }
 
 .ad-tier-chip.is-full {
-  background: var(--th-badge-warn-bg, color-mix(in srgb, var(--th-warn, #f59e0b) 14%, transparent));
-  border-color: var(--th-badge-warn-border, color-mix(in srgb, var(--th-warn, #f59e0b) 30%, transparent));
-  color: var(--th-badge-warn-text, var(--th-warn, #a88300));
+  background: var(--th-badge-err-bg, color-mix(in srgb, var(--th-err, #dc514e) 14%, transparent));
+  border-color: var(--th-badge-err-border, color-mix(in srgb, var(--th-err, #dc514e) 30%, transparent));
+  color: var(--th-badge-err-text, var(--th-err, #b93636));
 }
 
 .ad-tier-chip.is-edit {
+  background: color-mix(in srgb, var(--th-act, #f97316) 14%, transparent);
+  border-color: color-mix(in srgb, var(--th-act, #f97316) 32%, transparent);
+  color: var(--th-act, #b85a00);
+}
+
+.ad-tier-chip.is-ask {
   background: var(--th-badge-info-bg, color-mix(in srgb, var(--th-info, #3b82f6) 14%, transparent));
   border-color: var(--th-badge-info-border, color-mix(in srgb, var(--th-info, #3b82f6) 30%, transparent));
   color: var(--th-badge-info-text, var(--th-info, #40718a));
 }
 
-.ad-tier-chip.is-ask {
+.ad-tier-chip.is-ro {
   background: var(--th-badge-ok-bg, color-mix(in srgb, var(--th-ok, #22c55e) 14%, transparent));
   border-color: var(--th-badge-ok-border, color-mix(in srgb, var(--th-ok, #22c55e) 30%, transparent));
   color: var(--th-badge-ok-text, var(--th-ok, #38945f));
-}
-
-.ad-tier-chip.is-ro {
-  background: var(--surface-1);
-  border-color: var(--edge-default);
-  color: var(--th-fg-4);
 }
 
 /* Right Detail Column */
@@ -4798,6 +4803,11 @@
 .ad-live-avatar.is-agent-gemini {
   background: color-mix(in oklab, var(--th-info-dot, #74d1fd) 12%, var(--surface-2));
   border-color: color-mix(in oklab, var(--th-info-dot, #74d1fd) 28%, var(--edge-subtle));
+}
+
+.ad-live-avatar.is-agent-kitsune {
+  background: color-mix(in oklab, var(--th-act, #f59e0b) 14%, var(--surface-2));
+  border-color: color-mix(in oklab, var(--th-act, #f59e0b) 32%, var(--edge-subtle));
 }
 
 .ad-live-monogram {

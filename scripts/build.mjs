@@ -8,6 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { performance } from 'node:perf_hooks';
 import { buildElectron } from './build-electron.mjs';
+import { buildKitsuneAgent } from './build-kitsune-agent.mjs';
 import { buildServer } from './build-server.mjs';
 import {
   buildWorklogUi,
@@ -26,10 +27,14 @@ import {
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const t0 = performance.now();
 
-const [, , serverRes, uiRes, extrasRes] = await Promise.all([
+const [, , { kitsuneAgentRes, serverRes }, uiRes, extrasRes] = await Promise.all([
   viteBuild({ root, configFile: path.join(root, 'vite.config.ts') }),
   buildElectron(),
-  buildServer({ syncManifests: false }),
+  (async () => {
+    const kitsuneAgentRes = await buildKitsuneAgent();
+    const serverRes = await buildServer({ syncManifests: false });
+    return { kitsuneAgentRes, serverRes };
+  })(),
   buildWorklogUi({ syncCss: false, syncManifests: false }),
   buildExtrasUi({ syncCss: false, syncManifests: false }),
 ]);
@@ -52,6 +57,9 @@ const upsertRendererFiles = [];
 const changedRendererFiles = [];
 if (serverRes?.worklogBuilt) {
   upsertVendorFiles.push('worklog.cjs');
+}
+if (kitsuneAgentRes?.built) {
+  upsertVendorFiles.push('kitsune-agent/cli.cjs');
 }
 if (uiRes?.built) {
   upsertRendererFiles.push(WORKLOG_UI_REL);

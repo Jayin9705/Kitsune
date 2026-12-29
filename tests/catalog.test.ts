@@ -12,10 +12,11 @@ describe('agent catalog', () => {
     agents: Array<Record<string, unknown>>;
   };
 
-  it('has the 15 descriptors (14 CLIs + gui)', () => {
-    expect(catalog.count).toBe(15);
-    expect(catalog.agents).toHaveLength(15);
+  it('has the 16 descriptors (15 CLIs including built-in kitsune + gui)', () => {
+    expect(catalog.count).toBe(16);
+    expect(catalog.agents).toHaveLength(16);
     expect(catalog.agents.map((a) => a.id)).toEqual([
+      'kitsune',
       'claude',
       'claude-science',
       'codex',
