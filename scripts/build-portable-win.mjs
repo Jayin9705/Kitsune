@@ -777,7 +777,15 @@ function verifyStageContentHygiene(stagedAppDir) {
 
 function compressPortableZip(sourceDir, destinationZip) {
   if (process.platform !== 'win32') {
-    fail('build-portable-win.mjs must be run on Windows to create the Windows portable ZIP.');
+    // Cross-building needs node_modules/electron/dist to hold the win32-x64 runtime, plus wine for rcedit.
+    const zipRes = spawnSync('zip', ['-q', '-r', '-9', destinationZip, path.basename(sourceDir)], {
+      cwd: path.dirname(sourceDir),
+      stdio: 'inherit',
+    });
+    if (zipRes.status !== 0) {
+      fail(`ZIP compression failed: ${zipRes.error?.message ?? `exit code ${zipRes.status}`}`);
+    }
+    return;
   }
   const psScript = [
     "$ErrorActionPreference = 'Stop'",
