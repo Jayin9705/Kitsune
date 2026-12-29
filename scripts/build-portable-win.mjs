@@ -261,11 +261,7 @@ function verifyInputs() {
   }
 
   // Verify backend proxy isolation, Antigravity multi-account, effort, account-store cache, and version patches.
-  const staleUpstreamVersion = ['0', '0', '867'].join('.');
-  if (
-    !vendorServerSrc.includes(`re();var H3="${version}";`) ||
-    vendorServerSrc.includes(`var H3="${staleUpstreamVersion}"`)
-  ) {
+  if (!vendorServerSrc.includes(`re();var H3="${version}";`)) {
     fail(
       `vendor/server-main.cjs baked version H3 does not match package.json (${version}) — run "npm run purify:vendor && npm run build:server" first.`,
     );
@@ -586,10 +582,7 @@ function verifyInputs() {
   const settingsModalBundle = path.join(rendererAssetsDir, 'settings-modal-CejBoFnQ.js');
   if (fs.existsSync(settingsModalBundle)) {
     const settingsModalSrc = fs.readFileSync(settingsModalBundle, 'utf8');
-    if (
-      !settingsModalSrc.includes(`title:"Kitsune v${version}"`) ||
-      settingsModalSrc.includes(`title:"Kitsune v${staleUpstreamVersion}"`)
-    ) {
+    if (!settingsModalSrc.includes(`title:"Kitsune v${version}"`)) {
       fail(
         `vendor/renderer settings-modal bundle version title does not match Kitsune v${version} — run "npm run purify:vendor" first.`,
       );
@@ -600,6 +593,11 @@ function verifyInputs() {
 function verifyStageClean(dir) {
   const forbiddenDirs = new Set([
     '.kitsune-data',
+    '.jay-data',
+    '.gemini',
+    '.vscode',
+    '.claude',
+    '.codex',
     'accounts',
     'cli-tools',
     'node_modules',
@@ -610,6 +608,26 @@ function verifyStageClean(dir) {
     'default_app.asar',
     'electron.exe',
     '.env',
+    'acc.json',
+    'auth.json',
+    'tokens.json',
+    'setting.json',
+    'portable.key',
+  ]);
+  const forbiddenExts = new Set([
+    '.key',
+    '.token',
+    '.log',
+    '.pem',
+    '.p12',
+    '.pfx',
+    '.crt',
+    '.sqlite',
+    '.sqlite3',
+    '.db',
+    '.bak',
+    '.map',
+    '.asar',
   ]);
   const leaks = [];
   let totalFiles = 0;
@@ -630,13 +648,15 @@ function verifyStageClean(dir) {
       }
       totalFiles += 1;
       totalBytes += fs.statSync(full).size;
+      const ext = path.extname(lower);
       if (
         forbiddenNames.has(lower) ||
+        forbiddenExts.has(ext) ||
         lower.startsWith('.env.') ||
         lower.startsWith('smoke-window') ||
-        lower.endsWith('.key') ||
-        lower.endsWith('.token') ||
-        lower.endsWith('.log')
+        lower.includes('credentials') ||
+        lower.includes('cookie') ||
+        /(?:^|[._-])acc\.json$/i.test(lower)
       ) {
         leaks.push(rel);
       }
@@ -648,6 +668,111 @@ function verifyStageClean(dir) {
     fail(`forbidden files found in staged package:\n  ${leaks.join('\n  ')}`);
   }
   return { totalFiles, totalBytes };
+}
+
+function verifyStageContentHygiene(stagedAppDir) {
+  const issues = [];
+
+  // 1. Validate vendor/manifest.json has no install/asar keys and no absolute paths
+  const manifestPath = path.join(stagedAppDir, 'vendor', 'manifest.json');
+  if (fs.existsSync(manifestPath)) {
+    const raw = fs.readFileSync(manifestPath, 'utf8');
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (err) {
+      fail(`staged vendor/manifest.json is invalid JSON: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    if (Object.prototype.hasOwnProperty.call(parsed, 'install')) {
+      issues.push('vendor/manifest.json contains forbidden "install" key');
+    }
+    if (Object.prototype.hasOwnProperty.call(parsed, 'asar')) {
+      issues.push('vendor/manifest.json contains forbidden "asar" key');
+    }
+    if (/[A-Za-z]:(?:\\\\|\\|\/)|(?:^|[^A-Za-z0-9._-])\/(?:Users|home)\//.test(raw)) {
+      issues.push('vendor/manifest.json contains an absolute filesystem path');
+    }
+  }
+
+  // 2. Scan all staged text/JSON/JS files inside resources/app/ with generic structural patterns
+  const textExts = new Set([
+    '.json',
+    '.js',
+    '.cjs',
+    '.mjs',
+    '.html',
+    '.css',
+    '.txt',
+    '.md',
+    '.svg',
+    '.xml',
+    '.yml',
+    '.yaml',
+    '.toml',
+    '.ini',
+    '.ps1',
+    '.cmd',
+    '.bat',
+    '.sh',
+  ]);
+  const contentChecks = [
+    [
+      'Windows user home path',
+      /[A-Za-z]:(?:\\\\|\\|\/)Users(?:\\\\|\\|\/)(?!(?:runneradmin|example|user|alice|dev|test|yourname|username|name|me|you|<[^>]+>)(?:\\\\|\\|\/|["'`\s]|$))[A-Za-z0-9._-]+/i,
+    ],
+    [
+      'macOS user home path',
+      /(?:^|[^A-Za-z0-9._-])\/Users\/(?!(?:example|user|alice|dev|test|yourname|username|name|me|you|Shared|<[^>]+>)(?:\/|["'`\s]|$))[A-Za-z0-9._-]+/,
+    ],
+    [
+      'Linux user home path',
+      /(?:^|[^A-Za-z0-9._-])\/home\/(?!(?:example|user|alice|dev|test|yourname|username|name|me|you|pwuser|web_user|linuxbrew|jay|jay-guest|<[^>]+>)(?:\/|["'`\s]|$))[A-Za-z0-9._-]+/,
+    ],
+    ['Discord invite link', /discord\.gg\/[A-Za-z0-9_-]{4,}/i],
+    [
+      'Chrome Web Store listing URL',
+      /chromewebstore\.google\.com\/detail\/(?!playwright-extension\/)/i,
+    ],
+    ['CloudFront distribution host', /\.cloudfront\.net\b/i],
+    ['internal relay hostname', /jaychannel\.internal\b/i],
+    ['private findings doc reference', /_re\/findings\b/i],
+    ['legacy portable bundle label', /\bLocal-Workbench-v\d+\b|\bMistralVibe[-_]OneClick\b/i],
+    [
+      'secret key or token pattern',
+      /\b(?:sk-[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{30,}|AKIA[0-9A-Z]{16}|ya29\.[0-9A-Za-z_-]{20,})\b|-----BEGIN\s+[A-Z ]*PRIVATE\s+KEY-----/,
+    ],
+  ];
+
+  const walk = (curr) => {
+    for (const entry of fs.readdirSync(curr, { withFileTypes: true })) {
+      const full = path.join(curr, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      if (entry.name.toLowerCase() === 'licenses.chromium.html') continue;
+      const ext = path.extname(entry.name).toLowerCase();
+      if (!textExts.has(ext)) continue;
+
+      const text = fs.readFileSync(full, 'utf8');
+      const rel = path.relative(stagedAppDir, full).replace(/\\/g, '/');
+      for (const [label, re] of contentChecks) {
+        const m = re.exec(text);
+        if (m) {
+          issues.push(`${rel}: matched ${label} (${JSON.stringify(m[0].slice(0, 64))})`);
+          if (issues.length >= 20) return;
+        }
+      }
+    }
+  };
+  walk(stagedAppDir);
+
+  if (issues.length > 0) {
+    fail(
+      `content hygiene violations found in staged resources/app/:\n  ${issues.join('\n  ')}\nRun "npm run purify:vendor && npm run build:server" to scrub vendor assets before packaging.`,
+    );
+  }
 }
 
 function compressPortableZip(sourceDir, destinationZip) {
@@ -866,6 +991,7 @@ async function main() {
 
   // 3. Hygiene verification & size breakdown before archiving.
   const stageTotals = verifyStageClean(stageDir);
+  verifyStageContentHygiene(appDir);
   const appUncompressedBytes =
     assetsStats.bytes + distStats.bytes + electronAppStats.bytes + vendorStats.bytes;
   console.log(

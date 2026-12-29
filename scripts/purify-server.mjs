@@ -3730,7 +3730,7 @@ export function purifyServerMainContent(original, targetVersion = rootPkgVersion
   report.kswarmComposeStripDispatch = r.status;
 
   // 6ah) Built-in, non-uninstallable default agent `kitsune` (ACP + TUI + MCP/Computer Use +
-  //      Skills + custom providers / wtq-pool / model-share; NO default model & NO bundled key).
+  //      Skills + custom providers / plugin pools / model-share; NO default model & NO bundled key).
   // 6ah-1) Agent catalog entry in Ops (kf)
   const kitsuneOpsOld = '"vibe":{"id":"vibe",';
   const kitsuneOpsPatched =
@@ -4153,7 +4153,7 @@ export function purifyServerMainContent(original, targetVersion = rootPkgVersion
   src = r.src;
   report.kitsuneSkillProjectionXac = r.status;
 
-  // 6ah-5) Custom providers / wtq-pool / model-share routing (TO, s3s, l3i, B8c — NO default model/key)
+  // 6ah-5) Custom providers / plugin pools / model-share routing (TO, s3s, l3i, B8c — NO default model/key)
   const kitsuneWireOld =
     'xLl={"claude":"anthropic-messages","pi":"anthropic-messages","gui":"chat-completions","codex":"responses","dsh":"anthropic-messages","gemini":"google","antigravity":"google","kimi":"chat-completions","qwen":"chat-completions","zcode":"anthropic-messages","grok":"responses","opencode":"anthropic-messages"},FKe={"anthropic-messages":"anthropicMessages","responses":"responses","chat-completions":"chatCompletions"},_Ll={"claude":["chat-completions","responses"],"pi":["chat-completions","responses"],"gui":["anthropic-messages","responses"],"codex":["chat-completions"],"dsh":["chat-completions","responses"],"gemini":[],"antigravity":[],"kimi":[],"qwen":[],"zcode":[],"grok":[],"opencode":[]},gUs=new Set(["zcode","opencode"]),TLl=[[["deepseek"],"/anthropic"],[["moonshot","kimi"],"/anthropic"],[["zhipuai","z.ai","bigmodel"],"/api/anthropic"]],cTt={"claude":["anthropic","openai-compatible"],"codex":["openai","openai-compatible"],"gemini":["google"],"antigravity":["google","openai","openai-compatible"],"pi":["anthropic","openai-compatible"],"gui":["anthropic","openai-compatible"],"dsh":["anthropic"],"kimi":["openai-compatible"],"qwen":["openai-compatible"],"zcode":["anthropic","openai","openai-compatible"],"opencode":["anthropic","openai","openai-compatible"],"grok":[]}';
   const kitsuneWirePatched =
@@ -4541,90 +4541,19 @@ export function purifyServerMainContent(original, targetVersion = rootPkgVersion
     report.cacheSymbol = 'already-patched';
   }
 
-  // 9) Scrub upstream service hosts, rental hosts, bundle IDs, and repo slugs without literal
-  //    brand strings. Constructed dynamically so this script contains zero brand domain literals.
-  const brand = 'jay';
-  const legacyOrgA = ['miro', 'fish'].join('');
-  const legacyOrgB = ['mira', 'sim'].join('');
-  const legacyOrgC = 'mira';
-  const rentalOrg = ['tok', 'way'].join('');
-  const rentalCdnPrefix = ['d15yb40u', 'cvvwh6'].join('');
-  const rentalCdnDom = ['cloud', 'front'].join('');
-  const tldAi = ['a', 'i'].join('');
-  const tldPro = ['p', 'ro'].join('');
-  const tldCom = ['c', 'om'].join('');
-  const tldNet = ['n', 'et'].join('');
-  const sentinelHost = 'disabled.invalid';
-
-  // 9a) macOS bundle ID list & crash-report reference
-  let bundleHits = 0;
-  const bundleStrRe = new RegExp(`ai\\.${legacyOrgA}\\.${brand}`, 'gi');
-  if (bundleStrRe.test(src)) {
-    bundleStrRe.lastIndex = 0;
-    const bundleArrayRe = new RegExp(`Pur=\\["ai\\.${brand}\\.app","ai\\.${legacyOrgA}\\.${brand}"\\]`, 'g');
-    src = src.replace(bundleArrayRe, () => {
-      bundleHits += 1;
-      return `Pur=["ai.${brand}.app"]`;
-    });
-    src = src.replace(bundleStrRe, () => {
-      bundleHits += 1;
-      return `ai.${brand}.app`;
-    });
-  }
-  report.legacyBundleIds = bundleHits;
-
-  // 9b) Upstream GitHub repo slug constant
-  const repoNeedle = `Veu="${brand}-${tldAi}/${brand}"`;
-  let repoHits = 0;
-  if (src.includes(repoNeedle)) {
-    const repoSlugRe = new RegExp(`Veu="${brand}-${tldAi}\\/${brand}"`, 'g');
-    src = src.replace(repoSlugRe, () => {
-      repoHits += 1;
-      return 'Veu=""';
-    });
-  }
-  report.repoSlugs = repoHits;
-
-  // 9c) Internal relay hostname (prefiltered, non-lookbehind capture)
-  const internalPrefilter = new RegExp(`${brand}channel\\.internal`, 'i');
-  let internalHits = 0;
-  if (internalPrefilter.test(src)) {
-    const internalHostRe = new RegExp(`(^|[^a-z0-9_-])${brand}channel\\.internal(?![a-z0-9_-])`, 'gi');
-    src = src.replace(internalHostRe, (_, lead) => {
-      internalHits += 1;
-      return lead + sentinelHost;
-    });
-  }
-  report.internalHosts = internalHits;
-
-  // 9d) Upstream brand & rental hosts (including subdomains, wildcards, and template <label>
-  //     prefixes; handles \uXXXX-escaped punctuation immediately preceding a host; strictly
-  //     spares unrelated domains and all LLM provider APIs). Uses fast alternation prefilter
-  //     plus non-lookbehind capture group for ~18x faster scanning.
-  const hostCore =
-    `(?:(?:${brand}|${legacyOrgA}|${legacyOrgB})\\.(?:${tldAi}|${tldPro}|${tldCom})` +
-    `|${legacyOrgC}\\.${tldPro}` +
-    `|${rentalOrg}\\.${tldAi}` +
-    `|${rentalCdnPrefix}\\.${rentalCdnDom}\\.${tldNet})`;
-  const hostPrefilter = new RegExp(`${hostCore}|\\b${rentalOrg}\\b`, 'i');
-  let hostHits = 0;
-  if (hostPrefilter.test(src)) {
-    const hostCaptureRe = new RegExp(
-      `(\\\\u[0-9a-fA-F]{4}|^|[^a-z0-9_-])(?:(?:<label>|\\*|[a-z0-9-]+)\\.)*${hostCore}(?![a-z0-9_-])`,
-      'gi',
-    );
-    src = src.replace(hostCaptureRe, (_, lead) => {
-      hostHits += 1;
-      return lead + sentinelHost;
-    });
-    // Scrub any leftover rental brand mentions in atom doc strings
-    const rentalNameRe = new RegExp(`\\b${rentalOrg}\\b`, 'gi');
-    src = src.replace(rentalNameRe, () => {
-      hostHits += 1;
-      return 'rental';
-    });
-  }
-  report.upstreamHosts = hostHits;
+  // 9) Clear upstream browser extension web-store listing URL constant (EOn) so local builds
+  //    never direct users to an external operator store listing.
+  const extStoreOld = /EOn,xOn=C\(\(\)=>\{("use strict";)EOn="https:\/\/[^"]+"\}\)/;
+  const extStorePatched = 'EOn,xOn=C(()=>{"use strict";EOn=""})';
+  r = replaceAnchor(
+    src,
+    'clear upstream browser extension store URL EOn',
+    extStoreOld,
+    extStorePatched,
+    (s) => s.includes(extStorePatched),
+  );
+  src = r.src;
+  report.extensionStoreUrl = r.status;
 
   const changed = src !== original;
   return { src, changed, report };
@@ -4672,11 +4601,57 @@ function purifyServerShim() {
   return { changed: r.changed };
 }
 
+function containsAbsoluteLocalPath(value) {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  if (/^[A-Za-z]:[\\/]/.test(trimmed) || trimmed.startsWith('\\\\')) return true;
+  if (/^\/(?:Users|home|Volumes|private|var|tmp|opt|etc)\//i.test(trimmed)) return true;
+  if (/[A-Za-z]:[\\/]/.test(trimmed)) return true;
+  return false;
+}
+
+function scrubLocalPathsFromObject(obj) {
+  let changed = false;
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
+  for (const key of Object.keys(obj)) {
+    if (key === 'files') continue;
+    const val = obj[key];
+    if (typeof val === 'string') {
+      if (containsAbsoluteLocalPath(val)) {
+        delete obj[key];
+        changed = true;
+      }
+    } else if (val && typeof val === 'object' && !Array.isArray(val)) {
+      if (scrubLocalPathsFromObject(val)) changed = true;
+      if (Object.keys(val).length === 0) {
+        delete obj[key];
+        changed = true;
+      }
+    }
+  }
+  return changed;
+}
+
+function sanitizeVendorManifest(manifest) {
+  if (!manifest || typeof manifest !== 'object') return { changed: false, strippedKeys: [] };
+  const strippedKeys = [];
+  for (const legacyKey of ['install', 'asar']) {
+    if (Object.prototype.hasOwnProperty.call(manifest, legacyKey)) {
+      delete manifest[legacyKey];
+      strippedKeys.push(legacyKey);
+    }
+  }
+  const scrubbedPaths = scrubLocalPathsFromObject(manifest);
+  return { changed: strippedKeys.length > 0 || scrubbedPaths, strippedKeys };
+}
+
 function refreshManifestEntries(relFiles, upsertFiles = []) {
-  if ((!relFiles.length && !upsertFiles.length) || !fs.existsSync(manifestPath)) return;
+  if (!fs.existsSync(manifestPath)) return;
   const prevJson = fs.readFileSync(manifestPath, 'utf8');
   const manifest = JSON.parse(prevJson);
   if (!manifest || !Array.isArray(manifest.files)) return;
+  const sanitized = sanitizeVendorManifest(manifest);
   const upsertSet = new Set(upsertFiles);
   const targets = new Set([...relFiles, ...upsertFiles]);
   const seen = new Set();
@@ -4711,57 +4686,72 @@ function refreshManifestEntries(relFiles, upsertFiles = []) {
   if (inserted) {
     manifest.files.sort((a, b) => String(a?.file ?? '').localeCompare(String(b?.file ?? '')));
   }
-  if (updated > 0) {
+  if (sanitized.changed || updated > 0) {
     const nextJson = JSON.stringify(manifest, null, 2) + '\n';
     if (nextJson !== prevJson) {
       fs.writeFileSync(manifestPath, nextJson, 'utf8');
-      log(`vendor/manifest.json: refreshed ${updated} entries`);
+      const parts = [];
+      if (sanitized.changed) {
+        parts.push(
+          sanitized.strippedKeys.length
+            ? `sanitized (${sanitized.strippedKeys.join(', ')})`
+            : 'sanitized local paths',
+        );
+      }
+      if (updated > 0) parts.push(`refreshed ${updated} entries`);
+      log(`vendor/manifest.json: ${parts.join(', ')}`);
     }
   }
 }
 
-function stripUpstreamPeCertInPlace(filePath, signerMarker) {
-  const buf = fs.readFileSync(filePath);
-  if (buf.length < 64 || buf[0] !== 0x4d || buf[1] !== 0x5a) return false;
-  const peOff = buf.readUInt32LE(0x3c);
-  if (peOff + 24 > buf.length || buf.toString('ascii', peOff, peOff + 4) !== 'PE\0\0') return false;
-  const optOff = peOff + 24;
-  if (optOff + 68 > buf.length) return false;
-  const magic = buf.readUInt16LE(optOff);
-  if (magic !== 0x10b && magic !== 0x20b) return false;
-  const dataDirOff = optOff + (magic === 0x20b ? 112 : 96);
-  if (dataDirOff + 40 > buf.length) return false;
-  const secOff = buf.readUInt32LE(dataDirOff + 32);
-  const secSize = buf.readUInt32LE(dataDirOff + 36);
-  if (!secOff || !secSize || secOff + secSize !== buf.length) return false;
-  if (!buf.subarray(secOff).toString('latin1').toLowerCase().includes(signerMarker)) return false;
-  const out = Buffer.from(buf.subarray(0, secOff));
-  out.writeUInt32LE(0, dataDirOff + 32);
-  out.writeUInt32LE(0, dataDirOff + 36);
-  out.writeUInt32LE(0, optOff + 64);
-  fs.writeFileSync(filePath, out);
-  return true;
-}
-
-function purifyNativeBinaries() {
-  const signerMarker = ['mira', 'sim'].join('');
+function purifyGuiAssets() {
   const changed = [];
-  const roots = [path.join(vendorDir, 'native'), path.join(vendorDir, 'computer-use-uia-helper.exe')];
-  const walk = (target) => {
-    if (!fs.existsSync(target)) return;
-    const st = fs.statSync(target);
-    if (st.isDirectory()) {
-      for (const entry of fs.readdirSync(target)) walk(path.join(target, entry));
-      return;
+
+  // a) Clear upstream browser extension store URL constant (Xue) in Computer Use CLI bundle.
+  const guiCliMainRel = 'gui/dist/entries/cli-main.cjs';
+  const guiCliMainPath = path.join(vendorDir, guiCliMainRel);
+  if (fs.existsSync(guiCliMainPath)) {
+    const before = fs.readFileSync(guiCliMainPath, 'utf8');
+    const after = before.includes(',Xue="";rde=')
+      ? before
+      : before.replace(/(Yue=\(\)=>"[^"]+",Xue=)"https:\/\/[^"]+"(;rde=)/, '$1""$2');
+    if (after !== before) {
+      fs.writeFileSync(guiCliMainPath, after, 'utf8');
+      changed.push(guiCliMainRel);
     }
-    const ext = path.extname(target).toLowerCase();
-    if (ext !== '.exe' && ext !== '.dll' && ext !== '.node') return;
-    if (stripUpstreamPeCertInPlace(target, signerMarker)) {
-      changed.push(path.relative(vendorDir, target).split(path.sep).join('/'));
+  }
+
+  // b) Align English extension locale copy with Kitsune branding.
+  const guiEnLocaleRel = 'gui/extension/_locales/en/messages.json';
+  const guiEnLocalePath = path.join(vendorDir, guiEnLocaleRel);
+  if (fs.existsSync(guiEnLocalePath)) {
+    const before = fs.readFileSync(guiEnLocalePath, 'utf8');
+    const after = before.replace(
+      '"Browser pages cannot be handed to Jay."',
+      '"Browser pages cannot be handed to Kitsune."',
+    );
+    if (after !== before) {
+      fs.writeFileSync(guiEnLocalePath, after, 'utf8');
+      changed.push(guiEnLocaleRel);
     }
-  };
-  for (const r of roots) walk(r);
-  log(`native binaries: ${changed.length ? `stripped ${changed.length} PE cert(s): ${changed.join(', ')}` : 'already clean'}`);
+  }
+
+  // c) Scrub upstream generator script path comment from Computer Use CLI launcher shim.
+  const guiCliShimRel = 'gui/dist/entries/cli.cjs';
+  const guiCliShimPath = path.join(vendorDir, guiCliShimRel);
+  if (fs.existsSync(guiCliShimPath)) {
+    const before = fs.readFileSync(guiCliShimPath, 'utf8');
+    const after = before.replace(
+      /^\/\/ Generated by entry\/desktop\/scripts\/[^\r\n]*/m,
+      '// V8 compile-cache launcher shim for the bundled Computer Use CLI.',
+    );
+    if (after !== before) {
+      fs.writeFileSync(guiCliShimPath, after, 'utf8');
+      changed.push(guiCliShimRel);
+    }
+  }
+
+  log(`gui assets: ${changed.length ? `updated ${changed.length} file(s): ${changed.join(', ')}` : 'already clean'}`);
   return { changed };
 }
 
@@ -4776,18 +4766,21 @@ if (isDirectRun) {
   const pkgRes = purifyVendorPackage();
   const srvRes = purifyServerMain();
   const shimRes = purifyServerShim();
-  const binRes = purifyNativeBinaries();
+  const guiRes = purifyGuiAssets();
   const changedEntries = [];
   if (pkgRes.changed) changedEntries.push('package.json');
   if (srvRes.changed) changedEntries.push('server-main.cjs');
   if (shimRes.changed) changedEntries.push('server-shim.cjs');
-  changedEntries.push(...binRes.changed);
+  changedEntries.push(...guiRes.changed);
   const upsertEntries = [];
   if (fs.existsSync(path.join(vendorDir, 'worklog.cjs'))) {
     upsertEntries.push('worklog.cjs');
   }
   if (fs.existsSync(path.join(vendorDir, 'kitsune-agent', 'cli.cjs'))) {
     upsertEntries.push('kitsune-agent/cli.cjs');
+  }
+  if (fs.existsSync(path.join(vendorDir, 'gui', 'extension', 'manifest.json'))) {
+    upsertEntries.push('gui/extension/manifest.json');
   }
   refreshManifestEntries(changedEntries, upsertEntries);
   log('done — run "npm run build:server" to sync dist-server/');

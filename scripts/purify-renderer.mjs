@@ -15,7 +15,6 @@ const vendorDir = process.env.KITSUNE_VENDOR_DIR
 const rendererDir = path.join(vendorDir, 'renderer');
 const assetsDir = path.join(rendererDir, 'assets');
 const verifyAll = process.argv.includes('--verify');
-const rentalPortal = ['Tok', 'way'].join('');
 const rootPkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
 const rootPkgVersion =
   typeof rootPkg?.version === 'string' && rootPkg.version.trim() ? rootPkg.version.trim() : null;
@@ -609,6 +608,32 @@ editFile('assets/desktop-app-CxaLn7oG.js', (s, f) => {
       '"appearance.shell":{alias:["モダン","クラシック","新しいインターフェース","切り替え","チャット","メッセージ"]},"appearance.notifySound":{',
   });
 
+  // External community invite URL, feedback community links, and rental claim dialog
+  s = patchOnce(s, f, {
+    label: 'clear external community invite URL nz',
+    find: /const nz=\{discord:"https:\/\/[^"]+"\},sz=/,
+    replace: 'const nz={discord:""},sz=',
+    already: 'const nz={discord:""},sz=',
+  });
+  s = patchOnce(s, f, {
+    label: 'stub $K feedback community links',
+    find: 'function $K({client:e,t:n,locale:s,qrImage:a,from:o}){const[r,i]=u.useState(!1)',
+    replace: 'function $K({client:e,t:n,locale:s,qrImage:a,from:o}){return null;const[r,i]=u.useState(!1)',
+    already: 'function $K({client:e,t:n,locale:s,qrImage:a,from:o}){return null;',
+  });
+  s = patchOnce(s, f, {
+    label: 'stub YK rental claim dialog',
+    find: 'function YK({link:e,client:n,inSpace:s,onClose:a}){const o=D(p=>p.locale)',
+    replace: 'function YK({link:e,client:n,inSpace:s,onClose:a}){return null;const o=D(p=>p.locale)',
+    already: 'function YK({link:e,client:n,inSpace:s,onClose:a}){return null;',
+  });
+  s = patchOnce(s, f, {
+    label: 'neutralize rental.claim command registration',
+    find: /Fe\("rental\.claim","[^"]+",T=>\{const A=QK\(T\);return A\?\(w\(A\),\{text:"open"\}\):\{ok:!1,text:"bad seed"\}\}\)/,
+    replace: 'Fe("rental.claim","Disabled in local mode",()=>({ok:!1,text:"disabled"}))',
+    already: 'Fe("rental.claim","Disabled in local mode",()=>({ok:!1,text:"disabled"}))',
+  });
+
   return s;
 });
 
@@ -676,7 +701,7 @@ editFile('assets/reading-zoom-qwdZ1T5c.js', (s, f) => {
     already: 'd.copy&&t.jsx(te,{onSelect:d.copy,children:l("app.copy")}),d.hand&&t.jsx(te,',
   });
 
-  // v1.2.1 prune #2: Files member filter (`成员 >` + `M mid2556 1` submenu) & active people chip
+  // v1.2.1 prune #2: Files member filter (`成员 >` + member submenu) & active people chip
   s = patchUnique(s, f, {
     label: 'v121 remove member filter submenu in uk',
     find: 'children:ta(b.agent)},b.agent))}),(e?.people.length??0)>0&&t.jsx(Xe,{label:o("l.person"),hint:r.people.length?String(r.people.length):void 0,children:e.people.slice(0,40).map(b=>t.jsx(we,{checked:r.people.includes(b.uid),hint:String(b.n),icon:t.jsx(To,{person:{userId:b.uid,label:b.name??b.uid},size:18}),onSelect:as(()=>y({people:Pn(r.people,b.uid)})),children:t.jsx(mk,{uid:b.uid,kept:b.name})},b.uid))}),l&&t.jsxs(t.Fragment,{children:[t.jsx(Ae,{}),',
@@ -947,24 +972,6 @@ editFile('assets/locked-section-Dwrh7pYh.js', (s, f) => {
     replace: ',!1&&w&&d&&Oe.push({key:"board",icon:e.jsx(Lm,{...Xe}),title:s("traffic.globalLbTitle"),',
     already: ',!1&&w&&d&&Oe.push({key:"board",icon:e.jsx(Lm,{...Xe}),title:s("traffic.globalLbTitle"),',
   });
-  s = patchOnce(s, f, {
-    label: 'scrub rental portal brand name in account number tooltips',
-    find: new RegExp(
-      `"Account number, the same on every ${rentalPortal} page","アカウント番号（${rentalPortal} の各ページと同じ番号）"`,
-    ),
-    replace: '"Account number, the same on every rental page","アカウント番号（レンタルの各ページと同じ番号）"',
-    already: '"Account number, the same on every rental page","アカウント番号（レンタルの各ページと同じ番号）"',
-  });
-  s = patchOnce(s, f, {
-    label: 'scrub rental portal brand name in delete-rental confirm copy',
-    find: new RegExp(
-      `export a new code from ${rentalPortal} to use it again\\.\",\"このレンタルアカウントをここから削除しますか？リース期間には影響しません。再び使うには ${rentalPortal} から新しいコードをエクスポートしてください。\"`,
-    ),
-    replace:
-      'export a new code from the rental portal to use it again.","このレンタルアカウントをここから削除しますか？リース期間には影響しません。再び使うにはレンタルポータルから新しいコードをエクスポートしてください。"',
-    already:
-      'export a new code from the rental portal to use it again.","このレンタルアカウントをここから削除しますか？リース期間には影響しません。再び使うにはレンタルポータルから新しいコードをエクスポートしてください。"',
-  });
   return s;
 });
 
@@ -1162,14 +1169,6 @@ editFile('assets/triage-pending-lCQ0IVcJ.js', (s, f) => {
     replace: 'function Yvs(){return;if(lG||Date.now()-JNe<Vvs)return;',
     already: 'function Yvs(){return;',
   });
-  s = patchOnce(s, f, {
-    label: 'scrub rental portal brand name in invalid lease banner',
-    find: new RegExp(
-      `s\\?"無効になりました。${rentalPortal} から新しいコードを再エクスポートしてください":"No longer valid; export a new code from ${rentalPortal}"`,
-    ),
-    replace: 's?"無効になりました。新しいコードを再エクスポートしてください":"No longer valid; export a new code"',
-    already: 's?"無効になりました。新しいコードを再エクスポートしてください":"No longer valid; export a new code"',
-  });
 
   // Account-change -> catalog refresh (centralized in bDt)
   s = patchUnique(s, f, {
@@ -1309,6 +1308,12 @@ editFile('assets/back-link-CjrrYOzb.js', (s, f) => {
     find: /u\?\.openSite\?u\.openSite\(P\):window\.open\(`https:\/\/[^`]+\$\{P\}`,"_blank","noopener,noreferrer"\)/,
     replace: 'u?.openSite&&u.openSite(P)',
     already: 'u?.openSite&&u.openSite(P)',
+  });
+  s = patchOnce(s, f, {
+    label: 'clear upstream browser extension store URL Wm',
+    find: /const Wm="https:\/\/[^"]+";function hw\(e,n\)\{/,
+    replace: 'const Wm="";function hw(e,n){',
+    already: 'const Wm="";function hw(e,n){',
   });
 
   // Prevent invalid/stale effort when effortByModel[model] is explicitly empty or refreshed

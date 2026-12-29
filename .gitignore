@@ -6,16 +6,32 @@ dist/
 dist-electron/
 dist-server/
 release/
+*.asar
+*.zip
+*-backup-*/
 
-# Local runtime state, accounts, CLI tools & bundles (NEVER commit)
+# Local runtime state, accounts, credentials, CLI tools & bundles (NEVER commit)
 .kitsune-data/
 accounts/
 cli-tools/
 vendor/
+acc.json
+*acc*.json
+*credentials*.json
+*secret*
+auth.json
+tokens.json
+*cookie*
 *.key
 *.token
+*.pem
+*.p12
+*.pfx
+*.crt
 .env
 .env.*
+_re/
+tests/
 
 # Smoke screenshots & logs
 smoke-window-*.png

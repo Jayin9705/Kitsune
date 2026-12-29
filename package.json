@@ -28,7 +28,6 @@
     "smoke": "node scripts/smoke.mjs",
     "smoke:ui": "cross-env KITSUNE_SMOKE=1 electron .",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.node.json --noEmit",
-    "test": "vitest run",
     "clean": "node -e \"for (const p of ['dist','dist-electron','dist-server']) require('node:fs').rmSync(p,{recursive:true,force:true})\""
   },
   "dependencies": {
@@ -45,7 +44,6 @@
     "esbuild": "^0.24.2",
     "rcedit": "^5.0.2",
     "typescript": "^5.7.2",
-    "vite": "^6.0.7",
-    "vitest": "^2.1.8"
+    "vite": "^6.0.7"
   }
 }

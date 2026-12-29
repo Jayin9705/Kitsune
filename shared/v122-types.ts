@@ -42,7 +42,7 @@ export type UpdatePackageKind = 'app' | 'portable';
 export interface UpdaterConfig {
   /** Automatically check GitHub Releases shortly after app launch. */
   autoCheckOnStart: boolean;
-  /** Optional GitHub download mirror/proxy prefix (e.g. "https://gh-proxy.com/"). Empty = direct GitHub. */
+  /** Optional GitHub download mirror/proxy prefix (e.g. "https://mirror.example/"). Empty = direct GitHub. */
   mirrorPrefix: string;
 }
 

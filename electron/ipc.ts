@@ -201,8 +201,8 @@ function safeSend(win: BrowserWindow | null | undefined, channel: string, ...arg
 /**
  * Safe inert return shapes for workbench IPC channels that are disabled or not backed by
  * dedicated native modules (updates, remote/cloud links, tray, screenshot, SSH, etc.).
- * Preserving valid shapes keeps the workbench renderer bootable while cloud/update/rental
- * features remain completely inert.
+ * Preserving valid shapes keeps the workbench renderer bootable while disabled cloud and
+ * remote account features remain completely inert.
  */
 function buildShapeDefaults(productVersion: string): Record<string, unknown> {
   const upToDate: UpdateStatus = {
