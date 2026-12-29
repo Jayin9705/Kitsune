@@ -21,7 +21,8 @@ const nativeDir = path.join(path.dirname(backendEntry), 'native');
 const nodePath = fs.existsSync(nativeDir)
   ? [nativeDir, process.env.NODE_PATH].filter(Boolean).join(path.delimiter)
   : process.env.NODE_PATH;
-const home = path.join(root, '.kitsune-data', 'home');
+const stateRoot = process.env.KITSUNE_STATE_ROOT?.trim();
+const home = path.join(stateRoot ? path.resolve(stateRoot) : path.join(root, '.kitsune-data'), 'home');
 const runDir = path.join(home, 'run');
 
 if (!fs.existsSync(backendEntry)) {
@@ -117,6 +118,9 @@ const ok = Boolean(health) && state?.status === 200;
 console.log(JSON.stringify({ ok, port, health, token: token ? `${token.slice(0, 10)}…` : null, state }, null, 2));
 if (!ok) console.log('[smoke] backend banner tail:\n' + banner.split('\n').slice(-12).join('\n'));
 
+const exited = new Promise((resolve) => child.once('exit', resolve));
 child.kill();
-await sleep(400);
+await Promise.race([exited, sleep(5000)]);
+fs.rmSync(tokenPath, { force: true });
+fs.rmSync(path.join(home, 'internal-ports', `${child.pid}.json`), { force: true });
 process.exit(ok ? 0 : 1);

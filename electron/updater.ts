@@ -34,6 +34,8 @@ export interface GitHubReleaseAsset {
   size?: number;
   browser_download_url: string;
   content_type?: string;
+  /** `sha256:<hex>`, computed by GitHub and read straight from its API, never through a mirror. */
+  digest?: string | null;
 }
 
 export interface GitHubRelease {
@@ -392,6 +394,11 @@ function findReleaseAssetByName(
  * `manifest.electronVersion === currentElectronVersion`, and the matching asset exists in `release.assets`.
  * Otherwise selects the full `win-x64-portable.zip` with SHA-256 from manifest or release body fallback.
  */
+export function sha256FromAssetDigest(asset: GitHubReleaseAsset): string | undefined {
+  const hex = /^sha256:([0-9a-f]{64})$/i.exec(asset.digest?.trim() ?? '')?.[1];
+  return hex?.toLowerCase();
+}
+
 export function selectReleasePackage(
   release: GitHubRelease,
   manifest: UpdateManifest | null | undefined,
@@ -423,7 +430,7 @@ export function selectReleasePackage(
         assetName: appAsset.name,
         downloadUrl: appAsset.browser_download_url.trim(),
         size: typeof appAsset.size === 'number' && appAsset.size > 0 ? appAsset.size : manifest.appUpdate.size,
-        sha256: manifest.appUpdate.sha256.toLowerCase(),
+        sha256: sha256FromAssetDigest(appAsset) ?? manifest.appUpdate.sha256.toLowerCase(),
       };
     }
   }
@@ -446,7 +453,10 @@ export function selectReleasePackage(
       ? manifest.portableZip.sha256.toLowerCase()
       : undefined;
 
-  const sha256 = manifestSha ?? parseSha256FromReleaseBody(release.body, portableAsset.name);
+  const sha256 =
+    sha256FromAssetDigest(portableAsset) ??
+    manifestSha ??
+    parseSha256FromReleaseBody(release.body, portableAsset.name);
   const size =
     typeof portableAsset.size === 'number' && portableAsset.size > 0
       ? portableAsset.size
@@ -1325,7 +1335,11 @@ export class PortableUpdater {
     }
   }
 
-  private async fetchJsonWithTimeout<T>(url: string, headers: Record<string, string>): Promise<T> {
+  private async fetchJsonWithTimeout<T>(
+    url: string,
+    headers: Record<string, string>,
+    expectedSha256?: string,
+  ): Promise<T> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
     if (typeof timer.unref === 'function') timer.unref();
@@ -1344,7 +1358,12 @@ export class PortableUpdater {
         }
         throw new Error(`GitHub request failed (HTTP ${res.status}).`);
       }
-      return (await res.json()) as T;
+      if (!expectedSha256) return (await res.json()) as T;
+      const bytes = Buffer.from(await res.arrayBuffer());
+      if (crypto.createHash('sha256').update(bytes).digest('hex') !== expectedSha256) {
+        throw new Error('SHA-256 does not match the digest published by GitHub.');
+      }
+      return JSON.parse(bytes.toString('utf8')) as T;
     } finally {
       clearTimeout(timer);
     }
@@ -1358,13 +1377,19 @@ export class PortableUpdater {
     const manifestAsset = findReleaseAssetByName(assets, UPDATE_MANIFEST_ASSET_NAME);
     if (!manifestAsset?.browser_download_url) return null;
 
-    const urls = buildDownloadUrls(manifestAsset.browser_download_url, this.config.mirrorPrefix);
+    // The manifest carries the package hashes, so a mirror may only serve it when GitHub's digest can prove it
+    const digest = sha256FromAssetDigest(manifestAsset);
+    const urls = buildDownloadUrls(
+      manifestAsset.browser_download_url,
+      digest ? this.config.mirrorPrefix : '',
+    );
     for (const url of urls) {
       try {
-        const raw = await this.fetchJsonWithTimeout<unknown>(url, {
-          Accept: 'application/json',
-          'User-Agent': `Kitsune/${this.currentVersion}`,
-        });
+        const raw = await this.fetchJsonWithTimeout<unknown>(
+          url,
+          { Accept: 'application/json', 'User-Agent': `Kitsune/${this.currentVersion}` },
+          digest,
+        );
         const validated = validateUpdateManifest(raw);
         if (validated && normalizeVersion(validated.version) === normalizeVersion(expectedVersion)) {
           return validated;
@@ -1828,6 +1853,11 @@ export class PortableUpdater {
         error: undefined,
       });
 
+      const expectedSha256 = pending.pkg.sha256?.toLowerCase();
+      if (!expectedSha256) {
+        throw new Error('This release has no published SHA-256, so the update cannot be verified.');
+      }
+
       const urls = buildDownloadUrls(pending.pkg.downloadUrl, this.config.mirrorPrefix);
       if (urls.length === 0) {
         throw new Error('No valid download URL available for this release.');
@@ -1875,14 +1905,11 @@ export class PortableUpdater {
         error: undefined,
       });
 
-      if (pending.pkg.sha256) {
-        const expected = pending.pkg.sha256.toLowerCase();
-        if (downloadResult.sha256.toLowerCase() !== expected) {
-          fs.rmSync(zipPath, { force: true });
-          throw new Error(
-            `SHA-256 verification failed (expected ${expected.slice(0, 12)}…, got ${downloadResult.sha256.slice(0, 12)}…).`,
-          );
-        }
+      if (downloadResult.sha256.toLowerCase() !== expectedSha256) {
+        fs.rmSync(zipPath, { force: true });
+        throw new Error(
+          `SHA-256 verification failed (expected ${expectedSha256.slice(0, 12)}…, got ${downloadResult.sha256.slice(0, 12)}…).`,
+        );
       }
 
       await this.extractZip(zipPath, stagingDir, abort.signal);

@@ -2893,12 +2893,20 @@ export function purifyServerMainContent(original, targetVersion = rootPkgVersion
     'function uve(b10){let d10=b10["usage"]?.["turnTotals"],f10=bGe(d10?d10["input"]:b10["usage"]?.["inputTokens"]),g4=!!d10||b10["usage"]?.["cachedInputIncluded"]===false,h10=g4?bGe(d10?d10["cachedInput"]:b10["usage"]?.["cachedInputTokens"]):Math["min"](bGe(b10["usage"]?.["cachedInputTokens"]),f10),j10=g4?f10:f10-h10,k5=bGe(d10?d10["output"]:b10["usage"]?.["outputTokens"]),m10=j10+h10+k5>0,p10=d10?null:b10["usage"]?.["modelMs"],q5=typeof p10=="number"&&Number["isFinite"](p10)&&p10>=0;return{"v":1,"id":b10["sessionId"]+":turn-"+b10["turnId"],"ts":new Date(b10["startedAt"])["toISOString"](),"sessionId":b10["sessionId"],"agent":b10["agent"],"provider":b10["usage"]?.["providerName"]?.["trim"]()||b10["agent"],"viaRelay":false,"leg":"direct","model":b10["model"]??"","status":200,"durationMs":q5?Math["round"](p10):q0t,"reqBytes":0,"resBytes":0,"input":j10,"output":k5,"cacheRead":h10,"cacheWrite":0,"reasoning":bGe(b10["usage"]?.["reasoningTokens"]),...m10?{"usageSource":"agent"}:{},"turnTotal":true,"userId":b10["userId"],"accountId":b10["accountId"],"turnId":b10["turnId"],...b10["by"]?{"by":b10["by"]}:{},"repo":null,"workspace":b10["workspace"]}}';
   const uveV1 =
     'function uve(b10){let d10=b10["usage"]?.["turnTotals"],f10=bGe(d10?d10["input"]:b10["usage"]?.["inputTokens"]),g4=!!d10||b10["usage"]?.["cachedInputIncluded"]===false,h10=g4?bGe(d10?d10["cachedInput"]:b10["usage"]?.["cachedInputTokens"]):Math["min"](bGe(b10["usage"]?.["cachedInputTokens"]),f10),j10=g4?f10:f10-h10,k5=bGe(d10?d10["output"]:b10["usage"]?.["outputTokens"]),m10=j10+h10+k5>0,p10=b10["usage"]?.["modelMs"],q5=typeof p10=="number"&&Number["isFinite"](p10)&&p10>=0,_tf=typeof b10["ttfbMs"]=="number"&&Number["isFinite"](b10["ttfbMs"])&&b10["ttfbMs"]>=0?Math["round"](b10["ttfbMs"]):typeof b10["usage"]?.["ttfbMs"]=="number"&&Number["isFinite"](b10["usage"]["ttfbMs"])&&b10["usage"]["ttfbMs"]>=0?Math["round"](b10["usage"]["ttfbMs"]):null;return{"v":1,"id":b10["sessionId"]+":turn-"+b10["turnId"],"ts":new Date(b10["startedAt"])["toISOString"](),"sessionId":b10["sessionId"],"agent":b10["agent"],"provider":b10["usage"]?.["providerName"]?.["trim"]()||b10["agent"],"viaRelay":false,"leg":"direct","model":b10["model"]??"","status":200,"durationMs":q5?Math["round"](p10):q0t,..._tf!=null?{"ttfbMs":_tf}:{},"reqBytes":0,"resBytes":0,"input":j10,"output":k5,"cacheRead":h10,"cacheWrite":0,"reasoning":bGe(b10["usage"]?.["reasoningTokens"]),...m10?{"usageSource":"agent"}:{},"turnTotal":true,"userId":b10["userId"],"accountId":b10["accountId"],"turnId":b10["turnId"],...b10["by"]?{"by":b10["by"]}:{},"repo":null,"workspace":b10["workspace"]}}';
-  const uvePatched =
+  const uveV2 =
     'function uve(b10){let d10=b10["usage"]?.["turnTotals"],f10=bGe(d10?d10["input"]:b10["usage"]?.["inputTokens"]),g4=!!d10||b10["usage"]?.["cachedInputIncluded"]===false,h10=g4?bGe(d10?d10["cachedInput"]:b10["usage"]?.["cachedInputTokens"]):Math["min"](bGe(b10["usage"]?.["cachedInputTokens"]),f10),j10=g4?f10:f10-h10,k5=bGe(d10?d10["output"]:b10["usage"]?.["outputTokens"]),m10=j10+h10+k5>0,p10=b10["usage"]?.["modelMs"],q5=typeof p10=="number"&&Number["isFinite"](p10)&&p10>=0,_tf=typeof b10["ttfbMs"]=="number"&&Number["isFinite"](b10["ttfbMs"])&&b10["ttfbMs"]>=0?Math["round"](b10["ttfbMs"]):typeof b10["usage"]?.["ttfbMs"]=="number"&&Number["isFinite"](b10["usage"]["ttfbMs"])&&b10["usage"]["ttfbMs"]>=0?Math["round"](b10["usage"]["ttfbMs"]):null;return{"v":1,"id":b10["sessionId"]+":turn-"+b10["turnId"],"ts":new Date(b10["startedAt"])["toISOString"](),"sessionId":b10["sessionId"],"agent":b10["agent"],"provider":b10["usage"]?.["providerName"]?.["trim"]()||b10["agent"],"viaRelay":false,"leg":"direct","model":b10["model"]??"","status":200,"durationMs":q5?Math["round"](p10):q0t,..._tf!=null?{"ttfbMs":_tf}:{},"reqBytes":0,"resBytes":0,"input":j10,"output":k5,"cacheRead":h10,"cacheWrite":bGe(d10?.["cacheWrite"]??b10["usage"]?.["cacheWriteTokens"]),"reasoning":bGe(b10["usage"]?.["reasoningTokens"]),...m10?{"usageSource":"agent"}:{},"turnTotal":true,"userId":b10["userId"],"accountId":b10["accountId"],"turnId":b10["turnId"],...b10["by"]?{"by":b10["by"]}:{},"repo":null,"workspace":b10["workspace"]}}';
+  // An input count that already includes the cache also includes cache writes; count them once
+  const uvePatched = uveV2
+    .replace(
+      'j10=g4?f10:f10-h10,',
+      '_cw=bGe(d10?.["cacheWrite"]??b10["usage"]?.["cacheWriteTokens"]),j10=g4?f10:Math["max"](0,f10-h10-_cw),',
+    )
+    .replace('m10=j10+h10+k5>0', 'm10=j10+h10+_cw+k5>0')
+    .replace('"cacheWrite":bGe(d10?.["cacheWrite"]??b10["usage"]?.["cacheWriteTokens"])', '"cacheWrite":_cw');
   r = replaceAnyAnchor(
     src,
     'uve() persist ttfbMs, cacheWrite & preserve modelMs with turnTotals',
-    [uveV1, uveOld],
+    [uveV2, uveV1, uveOld],
     uvePatched,
     (s) => s.includes(uvePatched),
   );
@@ -2918,6 +2926,50 @@ export function purifyServerMainContent(original, targetVersion = rootPkgVersion
   );
   src = r.src;
   report.pricingDeepseekV4Flash = r.status;
+
+  // 6y-2c) mTi: Kimi K3 rates from https://platform.kimi.ai/docs/pricing/chat (K3.2 Flash was billed as K3)
+  const mTiKimiOld =
+    '{"pattern":/kimi-k3\\.1/i,"price":{"input":2,"output":10,"cacheRead":.2,"cacheWrite5m":2,"cacheWrite1h":2}},{"pattern":/kimi-k3|kimi-code\\/k3|moonshot.*k3/i,"price":{"input":3,"output":15,"cacheRead":.3,"cacheWrite5m":.3,"cacheWrite1h":.3}}';
+  const mTiKimiPatched =
+    '{"pattern":/k3\\.2[- ]?flash/i,"price":{"input":.3,"output":1.2,"cacheRead":.006,"cacheWrite5m":.3,"cacheWrite1h":.6}},{"pattern":/kimi-k3\\.1.*highspeed/i,"price":{"input":4,"output":20,"cacheRead":.2,"cacheWrite5m":4,"cacheWrite1h":8}},{"pattern":/kimi-k3\\.1/i,"price":{"input":2,"output":10,"cacheRead":.2,"cacheWrite5m":2,"cacheWrite1h":4}},{"pattern":/kimi-k3|kimi-code\\/k3|moonshot.*k3/i,"price":{"input":3,"output":15,"cacheRead":.3,"cacheWrite5m":3,"cacheWrite1h":6}}';
+  r = replaceAnchor(src, 'mTi Kimi K3 series rates', mTiKimiOld, mTiKimiPatched, (s) =>
+    s.includes(mTiKimiPatched),
+  );
+  src = r.src;
+  report.pricingKimiK3 = r.status;
+
+  // 6y-2d) ACP agents (OpenCode, Grok, CodeBuddy, Hermes, Kimi fallback) don't say whether inputTokens
+  //        includes the cache or outputTokens includes thinking. Derive both from totalTokens.
+  const acpTurnUsageOld = '["turnUsage"](a10,b10){return z8(a10,b10)}';
+  const acpTurnUsagePatched =
+    '["turnUsage"](a10,b10){let _b=z8(a10,b10);if(!b10||typeof b10!="object")return _b;let _n=(..._v)=>_v["find"](_x=>typeof _x=="number"&&Number["isFinite"](_x)&&_x>=0)??null,_in=_b["inputTokens"],_out=_b["outputTokens"],_cr=_b["cachedInputTokens"]??0,_cw=_n(b10["cacheWriteTokens"],b10["cachedWriteTokens"],b10["cached_write_tokens"]),_th=_n(b10["reasoningTokens"],b10["thoughtTokens"],b10["thought_tokens"]),_tot=_n(b10["totalTokens"],b10["total_tokens"]),_ca=_cr+(_cw??0),_ex=_tot!=null&&_in!=null&&_out!=null?_tot-_in-_out:null,_inc=typeof b10["cachedInputIncluded"]=="boolean"?b10["cachedInputIncluded"]:_in==null?null:!(_ca>_in||_ca>0&&_ex!=null&&(_ex===_ca||_ex===_ca+(_th??0)));if(_th&&_ex!=null&&_ex===(_inc===false?_ca:0)+_th)_out+=_th;return{..._b,"outputTokens":_out,"turnOutputTokens":_out,..._inc!=null?{"cachedInputTokens":_cr,"cachedInputIncluded":_inc}:{},..._cw!=null?{"cacheWriteTokens":_cw}:{},..._th!=null?{"reasoningTokens":_th}:{}}}';
+  r = replaceAnchor(src, 'ACP base turnUsage cache & thinking accounting', acpTurnUsageOld, acpTurnUsagePatched, (s) =>
+    s.includes(acpTurnUsagePatched),
+  );
+  src = r.src;
+  report.telemetryAcpTurnUsage = r.status;
+
+  // 6y-2e) Kimi promptUsage: keep fresh input, cache reads and cache writes apart
+  const kimiUsageOld =
+    '{"inputTokens":c10["inputOther"]+c10["inputCacheRead"]+c10["inputCacheCreation"],"outputTokens":c10["output"],"cachedReadTokens":c10["inputCacheRead"]}';
+  const kimiUsagePatched =
+    '{"inputTokens":c10["inputOther"],"outputTokens":c10["output"],"cachedReadTokens":c10["inputCacheRead"],"cacheWriteTokens":c10["inputCacheCreation"],"cachedInputIncluded":false}';
+  r = replaceAnchor(src, 'Kimi promptUsage cache split', kimiUsageOld, kimiUsagePatched, (s) =>
+    s.includes(kimiUsagePatched),
+  );
+  src = r.src;
+  report.telemetryKimiUsage = r.status;
+
+  // 6y-2f) Pi M2c: cache writes were added to fresh input
+  const piUsageOld =
+    'c10["input"]=(c10["input"]??0)+(f10??0)+(b10["cacheWrite"]??0),c10["cached"]=(c10["cached"]??0)+(h10??0),j10>0?{"inputTokens":f10,"outputTokens":g4,"cachedInputTokens":h10,"cachedInputIncluded":false,"turnTotals":{"input":c10["input"],"output":c10["turnOutput"],"cachedInput":c10["cached"]},';
+  const piUsagePatched =
+    'c10["input"]=(c10["input"]??0)+(f10??0),c10["cacheWrite"]=(c10["cacheWrite"]??0)+(b10["cacheWrite"]??0),c10["cached"]=(c10["cached"]??0)+(h10??0),j10>0?{"inputTokens":f10,"outputTokens":g4,"cachedInputTokens":h10,"cacheWriteTokens":b10["cacheWrite"]??0,"cachedInputIncluded":false,"turnTotals":{"input":c10["input"],"output":c10["turnOutput"],"cachedInput":c10["cached"],"cacheWrite":c10["cacheWrite"]},';
+  r = replaceAnchor(src, 'Pi turnTotals cache write split', piUsageOld, piUsagePatched, (s) =>
+    s.includes(piUsagePatched),
+  );
+  src = r.src;
+  report.telemetryPiUsage = r.status;
 
   // 6y-3) OMi/DMi/LMi persist ttfbMs for direct turns & first Claude/Codex call of turn
   const omiLmiOld =

@@ -65,6 +65,8 @@ export interface JayUpdateBridge {
   shell?: {
     openExternal?: (url: string) => Promise<boolean>;
   };
+  /** The full workbench preload exposes this at the top level and returns nothing. */
+  openExternal?: (url: string) => void;
   getServerInfo?: () => Promise<ServerInfo | null> | ServerInfo | null;
   onServerStatus?: (cb: (info: ServerInfo) => void) => (() => void) | void;
 }
@@ -827,6 +829,10 @@ export function openExternalUrl(url: string): void {
         window.open(clean, '_blank', 'noopener,noreferrer');
       }
     });
+    return;
+  }
+  if (jay?.openExternal) {
+    jay.openExternal(clean);
     return;
   }
   if (typeof window !== 'undefined' && canOpenExternal(clean)) {

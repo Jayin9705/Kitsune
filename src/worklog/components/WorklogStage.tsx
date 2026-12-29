@@ -5,7 +5,7 @@
  * with Ctrl+S, first-run onboarding canvas, and overlays (Settings, AddEntry, Backfill, Digest, Activity).
  */
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { WorklogEntry } from '../../../shared/worklog-types';
 import { copyTextToClipboard, revealPathInExplorer } from '../api';
 import { fmt, formatShortTimestamp, getDict } from '../i18n';
@@ -149,17 +149,31 @@ export function WorklogStageView({
     void worklogStore.ensureBootstrapped();
   }, []);
 
-  // Sync sourceDraft whenever currentDoc changes
+  // The saved text the draft was started from
+  const draftBaseRef = useRef({ docKey: '', markdown: '' });
+  const docKey = `${state.currentDoc?.workspacePath ?? ''}\n${state.currentDoc?.date ?? ''}`;
+  const savedMarkdown = state.currentDoc?.markdown ?? '';
+
+  // Follow currentDoc, but keep an unsaved draft when a background job updates the same document
   useEffect(() => {
-    setSourceDraft(state.currentDoc?.markdown ?? '');
+    const base = draftBaseRef.current;
+    if (base.docKey === docKey && sourceDraft !== base.markdown && sourceDraft !== savedMarkdown) return;
+    draftBaseRef.current = { docKey, markdown: savedMarkdown };
+    setSourceDraft(savedMarkdown);
     setConfirmDeleteEntryId(null);
     setConfirmDeleteDoc(false);
-  }, [state.currentDoc?.workspacePath, state.currentDoc?.date, state.currentDoc?.markdown]);
+  }, [docKey, savedMarkdown]);
 
   const isSourceDirty =
     state.viewMode === 'source' &&
     !!state.currentDoc &&
-    sourceDraft !== (state.currentDoc.markdown ?? '');
+    sourceDraft !== savedMarkdown;
+  const isDraftOutdated = isSourceDirty && draftBaseRef.current.markdown !== savedMarkdown;
+
+  const resetDraft = (markdown: string) => {
+    draftBaseRef.current = { docKey, markdown };
+    setSourceDraft(markdown);
+  };
 
   // Ctrl+S / Cmd+S shortcut in source mode
   useEffect(() => {
@@ -234,7 +248,12 @@ export function WorklogStageView({
     if (!doc) return;
     setSavingDoc(true);
     try {
-      await worklogStore.saveCurrentDoc(sourceDraft);
+      const submitted = sourceDraft;
+      if (await worklogStore.saveCurrentDoc(submitted)) {
+        const markdown = worklogStore.getSnapshot().currentDoc?.markdown ?? submitted;
+        draftBaseRef.current = { docKey, markdown };
+        setSourceDraft((current) => (current === submitted ? markdown : current));
+      }
     } finally {
       setSavingDoc(false);
     }
@@ -437,7 +456,11 @@ export function WorklogStageView({
               <div className="wl-source-bar">
                 <div className="wl-source-bar-left">
                   <span className="wl-source-hint">{dict.sourceHint}</span>
-                  {isSourceDirty && <span className="wl-badge wl-badge-warn">{dict.unsavedChanges}</span>}
+                  {isSourceDirty && (
+                    <span className="wl-badge wl-badge-warn">
+                      {isDraftOutdated ? dict.draftOutdated : dict.unsavedChanges}
+                    </span>
+                  )}
                 </div>
 
                 <div className="wl-inline-actions">
@@ -474,7 +497,7 @@ export function WorklogStageView({
                     type="button"
                     className="wl-btn wl-btn-ghost wl-btn-xs"
                     disabled={!isSourceDirty}
-                    onClick={() => setSourceDraft(doc.markdown || '')}
+                    onClick={() => resetDraft(savedMarkdown)}
                   >
                     <IconUndo size={12} />
                     <span>{dict.discard}</span>

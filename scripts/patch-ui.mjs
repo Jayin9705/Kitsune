@@ -255,15 +255,6 @@ const INJECTED_HELPERS = [
   'if(ms<=3e3)return{cls:"warn",label:zh?"正常":ja?"通常":"Normal"};',
   'return{cls:"err",label:zh?"偏慢":ja?"低速":"Slow"};',
   '}',
-  'function kitsuneCacheSavingsPct(read,write,fresh){',
-  'if(arguments.length===1){const p=read;if(typeof p!=="number"||!Number.isFinite(p)||p<=0)return 0;return Math.round(Math.max(0,Math.min(100,p))*0.9);}',
-  'const r=typeof read==="number"&&Number.isFinite(read)&&read>0?read:0;',
-  'const w=typeof write==="number"&&Number.isFinite(write)&&write>0?write:0;',
-  'const f=typeof fresh==="number"&&Number.isFinite(fresh)&&fresh>0?fresh:0;',
-  'const denom=r+w+f;',
-  'if(denom<=0)return 0;',
-  'return Math.max(0,Math.min(100,Math.round(((0.9*r-0.25*w)/denom)*100)));',
-  '}',
   'function kitsuneFmtCost(usd){',
   'if(typeof usd!=="number"||!Number.isFinite(usd)||usd<=0)return null;',
   'return usd<0.01?`$${usd.toFixed(4)}`:usd<10?`$${usd.toFixed(2)}`:`$${usd.toFixed(1)}`;',
@@ -348,51 +339,67 @@ const INJECTED_HELPERS = [
   'kitsuneTtfbMap.delete(key);kitsuneTtfbMap.set(key,ms);',
   'if(kitsuneTtfbMap.size>128){const first=kitsuneTtfbMap.keys().next();if(!first.done)kitsuneTtfbMap.delete(first.value);}',
   '}',
-  'function kitsuneSummarizeTraffic(rows,total){',
-  'const list=Array.isArray(rows)?rows:[];',
-  'const calcRate=typeof Aj==="function"?Aj:(out,dur)=>Number.isFinite(out)&&Number.isFinite(dur)&&out>0&&dur>0?out/(dur/1e3):null;',
-  'const metered=list.filter(o=>o&&o.usage==="metered"&&kitsuneDecodeMs(o)!=null&&kitsuneEffectiveOut(o)>0);',
-  'let peak=null;',
-  'for(const o of metered){const r=calcRate(kitsuneEffectiveOut(o),kitsuneDecodeMs(o));if(r!=null&&(peak==null||r>peak))peak=r;}',
-  'const valid=list.filter(o=>o&&o.usage!=="failed");',
-  'const latestTurn=valid[0]||null;',
-  'const latestMetered=metered[0]||null;',
-  'const latestIsMetered=!!(latestTurn&&latestMetered&&latestTurn===latestMetered);',
-  'let totalInput=0,totalOutput=0,totalReasoning=0,totalCacheRead=0,totalCacheWrite=0,totalCostUsd=0,hasCost=!1;',
-  'for(const o of valid){',
-  'totalInput+=Number(o.input)||0;',
-  'totalOutput+=Number(o.output)||0;',
-  'totalReasoning+=Number(o.reasoning)||0;',
-  'totalCacheRead+=Number(o.cacheRead)||0;',
-  'totalCacheWrite+=Number(o.cacheWrite)||0;',
-  'if(typeof o.costUsd==="number"&&Number.isFinite(o.costUsd)&&o.costUsd>0){totalCostUsd+=o.costUsd;hasCost=!0;}',
+  'function kitsuneSumUsage(rows){',
+  'const u={calls:0,meteredCalls:0,unpricedCalls:0,input:0,output:0,reasoning:0,cacheRead:0,cacheWrite:0,costUsd:0};',
+  'for(const o of rows){',
+  'u.calls++;',
+  'for(const k of ["input","output","reasoning","cacheRead","cacheWrite"])u[k]+=Number(o[k])||0;',
+  'if(o.usage==="metered"){u.meteredCalls++;if(typeof o.costUsd==="number"&&Number.isFinite(o.costUsd))u.costUsd+=o.costUsd;else u.unpricedCalls++;}',
   '}',
-  'const latestTtfbMs=latestTurn&&typeof latestTurn.ttfbMs==="number"&&Number.isFinite(latestTurn.ttfbMs)&&latestTurn.ttfbMs>=0?latestTurn.ttfbMs:null;',
+  'return u;',
+  '}',
+  'function kitsuneUsageView(u,agent){',
+  'if(!u||!u.calls)return null;',
+  'const fresh=Number(u.input)||0,read=Number(u.cacheRead)||0,write=Number(u.cacheWrite)||0,think=Number(u.reasoning)||0;',
+  'const out=kitsuneEffectiveOut({agent,output:u.output,reasoning:think}),prompt=fresh+read+write;',
+  'return{fresh,read,write,think,out,total:prompt+out,hitPct:prompt>0?read/prompt*100:null,costUsd:Number(u.costUsd)||0,metered:u.meteredCalls||0,unpriced:u.unpricedCalls||0};',
+  '}',
+  'function kitsuneCostText(v,zh,ja){',
+  'if(!v||v.metered<=0)return"—";',
+  'if(v.unpriced>=v.metered)return zh?"无标价":ja?"価格なし":"No price";',
+  'return`${v.unpriced>0?"≥":"≈"} ${kitsuneFmtCost(v.costUsd)??"$0"}`;',
+  '}',
+  'function kitsuneSummarizeTraffic(rows,total,sessionTotals){',
+  'const list=Array.isArray(rows)?rows:[];',
+  'const rate=set=>{let out=0,ms=0;for(const o of set){out+=kitsuneEffectiveOut(o);ms+=kitsuneDecodeMs(o);}return ms>0&&out>0?out/(ms/1e3):null;};',
+  'const timed=o=>o.usage==="metered"&&kitsuneDecodeMs(o)!=null&&kitsuneEffectiveOut(o)>0;',
+  'const valid=list.filter(o=>o&&o.usage!=="failed"),newest=valid[0]||null;',
+  'const turn=newest?valid.filter(o=>o===newest||newest.turnId!=null&&o.turnId===newest.turnId):[];',
+  'const metered=valid.filter(timed),turnTimed=turn.filter(timed);',
+  'const first=turn[turn.length-1];',
+  'const durations=turn.map(o=>o.durationMs).filter(ms=>typeof ms==="number"&&ms>0);',
   'const extra={',
-  'peak,',
-  'latestIsMetered,',
-  'latestDurationMs:latestTurn&&typeof latestTurn.durationMs==="number"&&latestTurn.durationMs>0?latestTurn.durationMs:null,',
-  'latestMeteredDurationMs:latestMetered&&typeof latestMetered.durationMs==="number"&&latestMetered.durationMs>0?latestMetered.durationMs:null,',
-  'latestTtfbMs,',
-  'latestModel:latestTurn?.model||null,',
-  'latestEffort:latestTurn?.effort||null,',
-  'latestInput:latestTurn?Number(latestTurn.input)||0:null,',
-  'latestOutput:latestTurn?Number(latestTurn.output)||0:null,',
-  'latestReasoning:latestTurn?Number(latestTurn.reasoning)||0:null,',
-  'latestCacheRead:latestTurn?Number(latestTurn.cacheRead)||0:null,',
-  'latestCacheWrite:latestTurn?Number(latestTurn.cacheWrite)||0:null,',
-  'totalInput,totalOutput,totalReasoning,totalCacheRead,totalCacheWrite,',
-  'totalCostUsd:hasCost?totalCostUsd:null,',
+  'agent:newest?.agent||null,',
+  'latestTurnId:newest?.turnId??null,',
+  'latestModel:newest?.model||null,',
+  'latestEffort:newest?.effort||null,',
+  'latestIsMetered:turnTimed.length>0,',
+  'latestDurationMs:durations.length?durations.reduce((a,b)=>a+b,0):null,',
+  'latestTtfbMs:typeof first?.ttfbMs==="number"&&Number.isFinite(first.ttfbMs)&&first.ttfbMs>=0?first.ttfbMs:null,',
+  'turn:kitsuneUsageView(kitsuneSumUsage(turn),newest?.agent),',
+  'session:kitsuneUsageView(sessionTotals??kitsuneSumUsage(valid),newest?.agent),',
   'totalRows:Math.max(Number(total)||0,list.length),',
   '};',
-  'if(!metered.length){',
-  'const st=list.some(o=>o&&o.usage==="pending")?"pending":valid.length?"untimed":"none";',
-  'return{state:st,...extra};',
+  'if(!metered.length)return{state:list.some(o=>o&&o.usage==="pending")?"pending":valid.length?"untimed":"none",...extra};',
+  'return{state:"known",latest:rate(turnTimed.length?turnTimed:metered.slice(0,1)),average:rate(metered),calls:metered.length,of:extra.totalRows,...extra};',
   '}',
-  'const latest=calcRate(kitsuneEffectiveOut(latestMetered),kitsuneDecodeMs(latestMetered));',
-  'const avg=calcRate(metered.reduce((a,o)=>a+kitsuneEffectiveOut(o),0),metered.reduce((a,o)=>a+(kitsuneDecodeMs(o)||0),0));',
-  'if(latest==null||avg==null)return{state:"untimed",...extra};',
-  'return{state:"known",latest,average:avg,calls:metered.length,of:Math.max(Number(total)||0,list.length),...extra};',
+  'let kitsuneUsageSeq=0;',
+  'async function kitsuneLoadUsage(client,sessionKey){',
+  'const sid=sessionKey.slice(sessionKey.indexOf(":")+1),toMs=Date.now(),fromMs=toMs-toMs%864e5-365*864e5;',
+  'const base={fromMs,toMs,filter:{sessions:[sid]}},tag=`ctx-usage-${toMs}-${++kitsuneUsageSeq}`;',
+  'const ask=(type,reply,extra,id)=>ft(client,{type,...base,...extra,reqId:id},reply,{match:m=>m.reqId===id});',
+  'const loadRows=async()=>{',
+  'const rows=[];let cursor=0,total=0;',
+  'for(;;){',
+  'const page=await ask("listTrafficCalls","trafficCalls",{cursor,limit:500},`${tag}-c${cursor}`);',
+  'rows.push(...page.rows);total=page.total;',
+  'const newest=rows.find(o=>o.usage!=="failed"),last=rows[rows.length-1];',
+  'if(page.nextCursor==null||newest&&(newest.turnId==null||last.turnId!==newest.turnId))return{rows,total};',
+  'cursor=page.nextCursor;',
+  '}',
+  '};',
+  'const[stats,calls]=await Promise.all([ask("getTrafficStats","trafficStats",{bucket:"week",groupBy:"kind",lean:!0},`${tag}-s`),loadRows()]);',
+  'return kitsuneSummarizeTraffic(calls.rows,calls.total,stats.stats.totals);',
   '}',
   'function kitsuneParseResetTs(v){',
   'if(v==null)return NaN;',
@@ -516,7 +523,7 @@ const INJECTED_HELPERS = [
   'const a=ir()?.client??null;',
   'return a&&e?t.jsx(kitsuneLeftQuotaInner,{client:a,agent:e,model:n,t:s}):null;',
   '});',
-  'const kitsuneRightHud=d.memo(function kitsuneRightHud({gauge:e,busy:n,sessionKey:s,modelLabel:ml,effort:ef,t:a}){',
+  'const kitsuneRightHud=d.memo(function kitsuneRightHud({gauge:e,busy:n,sessionKey:s,modelLabel:ml,effort:ef,compactAt,t:a}){',
   'const[tr,setTr]=d.useState(null);',
   'const[cliTtfb,setCliTtfb]=d.useState(()=>s?kitsuneTtfbMap.get(s)??null:null);',
   'const[liveTps,setLiveTps]=d.useState(null);',
@@ -625,17 +632,14 @@ const INJECTED_HELPERS = [
   '},[onBd]);',
   'const hideBd=d.useCallback(()=>{bdSeqRef.current+=1;setBd({state:"off"});},[]);',
   'if(!e)return null;',
+  'const L=(z,j,n0)=>zh?z:ja?j:n0;',
   'const r=Number.isFinite(e.percent)?Math.max(0,e.percent):0;',
   'const compacted=!!e.compacted,overflow=!compacted&&r>100,ctxTier=compacted?"ok":kitsuneCtxTier(r);',
   'const winTok=typeof e.windowTokens==="number"&&e.windowTokens>0?e.windowTokens:null;',
   'const remTok=winTok!=null&&!compacted?Math.max(0,winTok-usedTok):null;',
-  'const spd=tr&&tr.state==="known"?tr:null;',
-  'const cacheObj=!compacted&&e.cache?e.cache:null;',
-  'const cacheRead=cacheObj?.read??tr?.latestCacheRead??null;',
-  'const cacheWrite=cacheObj?(cacheObj.write??null):(tr?.latestCacheWrite??null);',
-  'const cacheFresh=cacheObj?.fresh??tr?.latestInput??null;',
-  'const hitPct=cacheObj?.hitPercent??(cacheRead!=null&&cacheFresh!=null&&(cacheRead+(cacheWrite||0)+cacheFresh)>0?(cacheRead/(cacheRead+(cacheWrite||0)+cacheFresh))*100:null);',
-  'const hasCacheSec=hitPct!=null||cacheRead!=null||tr?.latestOutput!=null;',
+  'const spd=tr&&tr.state==="known"?tr:null,turnU=tr?.turn??null,sessU=tr?.session??null;',
+  'const isPrevTurn=!!(n&&turnU&&liveTaskId&&tr.latestTurnId!==liveTaskId);',
+  'const hitPct=turnU?turnU.hitPct:compacted?null:e.cache?.hitPercent??null;',
   'const ttfbMs=n?(liveTtfbMs??cliTtfb??null):(tr?.latestTtfbMs??cliTtfb??null);',
   'const ttfbSec=kitsuneFmtSec(ttfbMs),ttfbInfo=kitsuneTtfbTier(ttfbMs,zh,ja);',
   'const isLiveSpeed=!!(n&&liveTps!=null);',
@@ -643,26 +647,23 @@ const INJECTED_HELPERS = [
   'const isLiveDur=!!(n&&liveElapsedMs!=null&&liveElapsedMs>0);',
   'const durInfo=kitsuneFmtDurationMs(isLiveDur?liveElapsedMs:(tr?.latestDurationMs??null));',
   'const turns=typeof e.turns==="number"&&e.turns>0?e.turns:0;',
-  'const subModel=ml||tr?.latestModel||null;',
-  'const subEffort=ef||tr?.latestEffort||null;',
-  'const subTurns=turns>0?(zh?`第 ${turns} 轮`:ja?`第 ${turns} ターン`:`Turn ${turns}`):null;',
-  'const subtitle=[subModel,subEffort,subTurns].filter(Boolean).join(" · ");',
-  'const popTitle=zh?"上下文与推理监控":ja?"コンテキスト＆推論モニター":"Context & Inference Monitor";',
-  'const cacheWord=zh?"缓存":ja?"キャッシュ":"cache";',
+  'const subTurns=turns>0?L(`第 ${turns} 轮`,`第 ${turns} ターン`,`Turn ${turns}`):null;',
+  'const subtitle=[ml||tr?.latestModel,ef||tr?.latestEffort,subTurns].filter(Boolean).join(" · ");',
+  'const popTitle=L("上下文与用量","コンテキストと使用量","Context & Usage");',
+  'const cacheWord=L("缓存","キャッシュ","cache");',
   'const ctxPctBar=compacted?"0%":`${r>0&&r<10?r.toFixed(1):Math.round(r)}%`;',
   'const bdOpen=!!onBd&&bd.state!=="off";',
   'const bdData=bd.state==="ok"?bd.b:bd.state==="loading"?bd.prev:null;',
-  'const totalAllIn=(tr?.totalInput||0)+(tr?.totalCacheRead||0)+(tr?.totalCacheWrite||0);',
-  'const totalOut=tr?.totalOutput||0,totalReas=tr?.totalReasoning||0;',
-  'const costStr=kitsuneFmtCost(tr?.totalCostUsd??null);',
-  'const showCum=totalAllIn>0||totalOut>0;',
-  'const segTotal=(cacheRead||0)+(cacheWrite||0)+(cacheFresh||0);',
-  'const savedPct=segTotal>0?kitsuneCacheSavingsPct(cacheRead||0,cacheWrite||0,cacheFresh||0):0;',
-  'const hasSpeedSeg=displayTps!=null;',
-  'const hasCacheSeg=hitPct!=null;',
+  'const hasSpeedSeg=displayTps!=null,hasCacheSeg=hitPct!=null;',
+  'const fullTok=v=>`${Math.round(v).toLocaleString("en-US")} tokens`;',
+  'const tokCell=v=>v==null?t.jsx("span",{className:"kitsune-use-num is-empty",children:"—"}):t.jsx("span",{className:"kitsune-use-num",title:fullTok(v),children:kitsuneFmtTok(v)});',
+  'const useRow=(label,dot,pick,cls)=>t.jsxs("div",{className:`kitsune-use-row${cls?` ${cls}`:""}`,children:[t.jsxs("span",{className:"kitsune-use-lbl",children:[dot&&t.jsx("span",{className:`kitsune-dot is-${dot}`}),label]}),tokCell(turnU?pick(turnU):null),tokCell(sessU?pick(sessU):null)]});',
+  'const textRow=(label,a0,b0,cls,title)=>t.jsxs("div",{className:`kitsune-use-row ${cls}`,title,children:[t.jsx("span",{className:"kitsune-use-lbl",children:label}),t.jsx("span",{className:"kitsune-use-num",children:a0}),t.jsx("span",{className:"kitsune-use-num",children:b0})]});',
+  'const pctText=u=>u?.hitPct==null?"—":`${u.hitPct.toFixed(1)}%`;',
+  'const stat=(label,val,unit,sub,cls)=>t.jsxs("div",{className:"kitsune-stat",children:[t.jsx("span",{className:"kitsune-stat-lbl",children:label}),t.jsxs("span",{className:`kitsune-stat-val${cls?` is-${cls}`:""}`,children:[val??"—",val!=null&&unit&&t.jsx("small",{children:unit})]}),sub&&t.jsx("span",{className:"kitsune-stat-sub",children:sub})]});',
   'const ariaLbl=`${popTitle} · ${compacted?"0%":`${r.toFixed(1)}%`}${hasSpeedSeg?` · ${isLiveSpeed?"~":""}${y4(displayTps)} t/s`:""}${hasCacheSeg?` · ${Math.round(hitPct)}% ${cacheWord}`:""}`;',
   'const onInteract=()=>{e.onDiscoverCommands?.();if(stRef.current.load&&Date.now()-stRef.current.lastAt>1500)triggerRefresh(!1);};',
-  'return t.jsx(Qo,{side:"top",align:"end",width:bdOpen?384:360,maxHeight:Math.max(280,(typeof window<"u"?window.innerHeight:720)-100),clickOnly:!0,sheetTitle:popTitle,sheetZoom:!1,cardClassName:"kitsune-pop-card",content:({close:cl})=>t.jsxs("div",{className:"kitsune-hpop","data-kitsune-hud-popover":"",children:[',
+  'return t.jsx(Qo,{side:"top",align:"end",width:bdOpen?384:344,maxHeight:Math.max(280,(typeof window<"u"?window.innerHeight:720)-100),clickOnly:!0,sheetTitle:popTitle,sheetZoom:!1,cardClassName:"kitsune-pop-card",content:({close:cl})=>t.jsxs("div",{className:"kitsune-hpop","data-kitsune-hud-popover":"",children:[',
   't.jsxs("div",{className:"kitsune-hpop-hd",children:[',
   't.jsxs("div",{className:"kitsune-hpop-hd-l",children:[',
   't.jsx("div",{className:"kitsune-pop-title",children:popTitle}),',
@@ -671,83 +672,42 @@ const INJECTED_HELPERS = [
   'e.onCompact&&!compacted&&t.jsx(iS,{onShown:e.onCompactShown}),',
   'e.onCompact&&!compacted&&t.jsxs("button",{type:"button",disabled:!!e.compacting,className:"kitsune-hpop-compact",onClick:()=>{cl(),e.onCompact?.()},children:[',
   't.jsx(rS,{}),',
-  't.jsx("span",{children:e.compacting?(zh?"压缩中...":ja?"圧縮中...":"Compacting..."):(zh?"压缩对话":ja?"会話圧縮":"Compact")})',
+  't.jsx("span",{children:e.compacting?L("压缩中...","圧縮中...","Compacting..."):L("压缩对话","会話圧縮","Compact")})',
   ']})',
   ']}),',
   't.jsxs("div",{className:"kitsune-hpop-sec",children:[',
   't.jsxs("div",{className:"kitsune-hpop-ctx-top",children:[',
   't.jsxs("div",{className:"kitsune-hpop-ctx-tok",children:[',
-  't.jsx("strong",{title:compacted?"0 tokens":`${Math.round(usedTok).toLocaleString("en-US")} tokens`,children:compacted?"0":kitsuneFmtTok(usedTok)}),',
-  'winTok!=null&&t.jsxs("span",{className:"kitsune-hpop-ctx-win",title:`${Math.round(winTok).toLocaleString("en-US")} tokens`,children:[" / ",kitsuneFmtWinTok(winTok)]})',
+  't.jsx("strong",{title:fullTok(compacted?0:usedTok),children:compacted?"0":kitsuneFmtTok(usedTok)}),',
+  'winTok!=null&&t.jsxs("span",{className:"kitsune-hpop-ctx-win",title:fullTok(winTok),children:[" / ",kitsuneFmtWinTok(winTok)]})',
   ']}),',
-  't.jsxs("div",{className:"kitsune-hpop-ctx-pct",children:[',
-  't.jsx("span",{className:"kitsune-hpop-ctx-num",style:compacted?void 0:{color:Eh(r)},children:compacted?"—":`${r.toFixed(1)}%`}),',
-  '!compacted&&t.jsx("span",{className:"kitsune-hpop-ctx-lbl",children:zh?"已用":ja?"使用済み":"used"})',
-  ']})',
+  't.jsx("span",{className:"kitsune-hpop-ctx-num",style:compacted?void 0:{color:Eh(r)},children:compacted?"—":`${r.toFixed(1)}%`})',
   ']}),',
   't.jsxs("div",{className:"kitsune-hpop-bar","aria-hidden":"true",children:[',
   't.jsx("div",{className:"kitsune-hpop-track",children:!compacted&&t.jsx("div",{className:"kitsune-hpop-fill",style:{width:`${Math.min(100,r)}%`,background:Eh(r)}})}),',
-  't.jsx("span",{className:"kitsune-hpop-tick"})',
+  'compactAt!=null&&t.jsx("span",{className:"kitsune-hpop-tick",style:{left:`${compactAt}%`}})',
   ']}),',
   't.jsxs("div",{className:"kitsune-hpop-ctx-bot",children:[',
-  't.jsx("span",{className:overflow?"kitsune-txt-warn":"",title:remTok!=null?`${Math.round(remTok).toLocaleString("en-US")} tokens`:void 0,children:compacted?a("hub.contextGaugeAfterCompact"):overflow?`⚠ ${a("hub.contextOverflow")}`:remTok!=null?(zh?t.jsxs(t.Fragment,{children:["剩余可用 ",t.jsx("strong",{children:kitsuneFmtTok(remTok)})," tokens"]}):ja?t.jsxs(t.Fragment,{children:["残り ",t.jsx("strong",{children:kitsuneFmtTok(remTok)})," tokens"]}):t.jsxs(t.Fragment,{children:[t.jsx("strong",{children:kitsuneFmtTok(remTok)})," tokens remaining"]})):""}),',
-  't.jsx("span",{className:e.compacting?"kitsune-txt-warn":"",children:e.compacting?a("hub.autoCompacting"):(zh?"自动压缩阈值 85%":ja?"自動圧縮しきい値 85%":"Auto-compact 85%")})',
+  't.jsx("span",{className:overflow?"kitsune-txt-warn":"",children:compacted?a("hub.contextGaugeAfterCompact"):overflow?`⚠ ${a("hub.contextOverflow")}`:remTok!=null?L(`剩余 ${kitsuneFmtTok(remTok)}`,`残り ${kitsuneFmtTok(remTok)}`,`${kitsuneFmtTok(remTok)} left`):""}),',
+  'e.compacting?t.jsx("span",{className:"kitsune-txt-warn",children:a("hub.autoCompacting")}):compactAt!=null&&t.jsx("span",{children:L(`${compactAt}% 时自动压缩`,`${compactAt}% で自動圧縮`,`Auto-compacts at ${compactAt}%`)})',
   ']})',
   ']}),',
-  't.jsxs("div",{className:"kitsune-hpop-sec",children:[',
-  't.jsxs("div",{className:"kitsune-hpop-sec-hd",children:[',
-  't.jsx("span",{children:zh?"推理速度与延迟（本轮）":ja?"推論速度・レイテンシ":"Inference Speed & Latency"}),',
-  'spd&&spd.calls>0&&t.jsx("span",{className:"kitsune-hpop-sec-meta",children:zh?`${spd.calls} 次计速`:ja?`${spd.calls} 回計測`:`${spd.calls} calls`})',
+  '(turnU||sessU)&&t.jsxs("div",{className:"kitsune-hpop-sec kitsune-use",children:[',
+  't.jsxs("div",{className:"kitsune-use-row is-head",children:[t.jsx("span",{className:"kitsune-use-lbl",children:"Token"}),t.jsx("span",{children:isPrevTurn?L("上一轮","前回","Last turn"):L("本轮","今回","This turn")}),t.jsx("span",{children:L("本会话","会話全体","Session")})]}),',
+  'useRow(L("合计","合計","Total"),null,u=>u.total,"is-total"),',
+  'turnU?.total>0&&t.jsx("div",{className:"kitsune-cache-bar","aria-hidden":"true",children:[["read","ok"],["write","info"],["fresh","muted"],["out","accent"]].map(([k,c])=>turnU[k]>0&&t.jsx("span",{className:`kitsune-cb is-${c}`,style:{flexGrow:turnU[k]}},k))}),',
+  'useRow(L("缓存读取","キャッシュ読取","Cache read"),"ok",u=>u.read),',
+  '(turnU?.write>0||sessU?.write>0)&&useRow(L("缓存写入","キャッシュ書込","Cache write"),"info",u=>u.write),',
+  'useRow(L("新输入","新規入力","New input"),"muted",u=>u.fresh),',
+  'useRow(L("输出","出力","Output"),"accent",u=>u.out),',
+  '(turnU?.think>0||sessU?.think>0)&&useRow(L("其中思考","うち思考","of which thinking"),null,u=>u.think,"is-sub"),',
+  'textRow(L("缓存命中率","キャッシュ率","Cache hit rate"),pctText(turnU),pctText(sessU),"is-rule"),',
+  'textRow(L("费用估算","推定費用","Est. cost"),kitsuneCostText(turnU,zh,ja),kitsuneCostText(sessU,zh,ja),"is-cost",L("按模型公开标价估算，不是实际扣费","公開価格による推定で、実際の請求額ではありません","Estimated from public list prices, not your actual bill"))',
   ']}),',
-  't.jsxs("div",{className:"kitsune-kpi-grid",children:[',
-  't.jsxs("div",{className:"kitsune-kpi",children:[',
-  't.jsxs("div",{className:"kitsune-kpi-top",children:[',
-  't.jsx("span",{children:zh?"首字延迟 TTFT":ja?"初回応答 TTFT":"TTFT"}),',
-  'ttfbInfo&&t.jsx("span",{className:`kitsune-kpi-tag is-${ttfbInfo.cls}`,children:ttfbInfo.label})',
-  ']}),',
-  't.jsx("div",{className:"kitsune-kpi-val",children:ttfbSec!=null?t.jsxs(t.Fragment,{children:[t.jsx("span",{className:`kitsune-kpi-num${ttfbInfo?` is-${ttfbInfo.cls}`:""}`,children:ttfbSec}),t.jsx("span",{className:"kitsune-kpi-unit",children:"s"})]}):t.jsx("span",{className:"kitsune-kpi-empty",children:"—"})})',
-  ']}),',
-  't.jsxs("div",{className:"kitsune-kpi",children:[',
-  't.jsxs("div",{className:"kitsune-kpi-top",children:[',
-  't.jsx("span",{children:zh?"输出速度 TPS":ja?"出力速度 TPS":"Output Speed"}),',
-  't.jsx("span",{className:"kitsune-kpi-sub",children:isLiveSpeed?(zh?"实时估算":ja?"リアルタイム推定":"Live est."):spd&&!spd.latestIsMetered?(zh?"上次计速":ja?"前回計測":"Last timed"):(zh?"最近一轮":ja?"最新":"Latest")})',
-  ']}),',
-  't.jsx("div",{className:"kitsune-kpi-val",children:displayTps!=null?t.jsxs(t.Fragment,{children:[t.jsx("span",{className:"kitsune-kpi-num",children:`${isLiveSpeed?"~":""}${y4(displayTps)}`}),t.jsx("span",{className:"kitsune-kpi-unit",children:"tok/s"})]}):t.jsx("span",{className:"kitsune-kpi-empty",children:"—"})})',
-  ']}),',
-  't.jsxs("div",{className:"kitsune-kpi",children:[',
-  't.jsx("div",{className:"kitsune-kpi-top",children:t.jsx("span",{children:zh?"会话均值 / 峰值":ja?"平均 / 最大":"Avg / Peak"})}),',
-  't.jsx("div",{className:"kitsune-kpi-val",children:spd?t.jsxs(t.Fragment,{children:[t.jsx("span",{className:"kitsune-kpi-num",children:y4(spd.average)}),t.jsx("span",{className:"kitsune-kpi-slash",children:"/"}),t.jsx("span",{className:"kitsune-kpi-peak",children:y4(spd.peak??spd.average)}),t.jsx("span",{className:"kitsune-kpi-unit",children:"tok/s"})]}):t.jsx("span",{className:"kitsune-kpi-empty",children:"—"})})',
-  ']}),',
-  't.jsxs("div",{className:"kitsune-kpi",children:[',
-  't.jsxs("div",{className:"kitsune-kpi-top",children:[',
-  't.jsx("span",{children:zh?"本轮总耗时":ja?"所要時間":"Turn Duration"}),',
-  't.jsx("span",{className:"kitsune-kpi-sub",children:isLiveDur?(zh?"进行中":ja?"実行中":"Running"):durInfo?((tr?.latestReasoning||0)>0?(zh?"含思考":ja?"思考含む":"incl. think"):(zh?"本轮":ja?"今回":"Latest")):(tr&&tr.totalRows>0&&!tr.latestIsMetered?(zh?"本轮未计速":ja?"今回未計測":"Untimed"):(zh?"本轮":ja?"今回":"Latest"))})',
-  ']}),',
-  't.jsx("div",{className:"kitsune-kpi-val",children:durInfo?t.jsxs(t.Fragment,{children:[t.jsx("span",{className:"kitsune-kpi-num",children:durInfo.val}),durInfo.unit&&t.jsx("span",{className:"kitsune-kpi-unit",children:durInfo.unit})]}):t.jsx("span",{className:"kitsune-kpi-empty",children:"—"})})',
-  ']})',
-  ']})',
-  ']}),',
-  'hasCacheSec&&t.jsxs("div",{className:"kitsune-hpop-sec",children:[',
-  't.jsxs("div",{className:"kitsune-hpop-sec-hd",children:[',
-  't.jsx("span",{children:zh?"提示词缓存与 Token 明细":ja?"キャッシュ＆トークン明細":"Prompt Cache & Tokens"}),',
-  'hitPct!=null&&t.jsx("span",{className:"kitsune-cache-badge",children:zh?`命中 ${u6(hitPct)}${savedPct>0?` · 省 ~${savedPct}%`:""}`:ja?`ヒット ${u6(hitPct)}${savedPct>0?` · 約${savedPct}%節減`:""}`:`Hit ${u6(hitPct)}${savedPct>0?` · ~${savedPct}% saved`:""}`})',
-  ']}),',
-  'segTotal>0&&t.jsxs("div",{className:"kitsune-cache-bar","aria-hidden":"true",children:[',
-  '(cacheRead||0)>0&&t.jsx("span",{className:"kitsune-cb-read",style:{flexGrow:cacheRead}}),',
-  '(cacheWrite||0)>0&&t.jsx("span",{className:"kitsune-cb-write",style:{flexGrow:cacheWrite}}),',
-  '(cacheFresh||0)>0&&t.jsx("span",{className:"kitsune-cb-fresh",style:{flexGrow:cacheFresh}})',
-  ']}),',
-  't.jsxs("div",{className:"kitsune-tok-grid",children:[',
-  'cacheRead!=null&&t.jsxs("div",{className:"kitsune-tok-row",children:[t.jsxs("span",{className:"kitsune-tok-lbl",children:[t.jsx("span",{className:"kitsune-dot is-ok"}),zh?"缓存读取":ja?"読取キャッシュ":"Cache read"]}),t.jsx("span",{className:"kitsune-tok-val",children:kitsuneFmtTok(cacheRead)})]}),',
-  'cacheWrite!=null&&t.jsxs("div",{className:"kitsune-tok-row",children:[t.jsxs("span",{className:"kitsune-tok-lbl",children:[t.jsx("span",{className:"kitsune-dot is-info"}),zh?"缓存写入":ja?"書込キャッシュ":"Cache write"]}),t.jsx("span",{className:"kitsune-tok-val",children:kitsuneFmtTok(cacheWrite)})]}),',
-  'cacheFresh!=null&&t.jsxs("div",{className:"kitsune-tok-row",children:[t.jsxs("span",{className:"kitsune-tok-lbl",children:[t.jsx("span",{className:"kitsune-dot is-muted"}),zh?"未缓存输入":ja?"新規入力":"Uncached"]}),t.jsx("span",{className:"kitsune-tok-val",children:kitsuneFmtTok(cacheFresh)})]}),',
-  'tr?.latestOutput!=null&&t.jsxs("div",{className:"kitsune-tok-row",children:[t.jsxs("span",{className:"kitsune-tok-lbl",children:[t.jsx("span",{className:"kitsune-dot is-accent"}),(tr.latestReasoning||0)>0?(zh?"思考 / 输出":ja?"思考 / 出力":"Think / Out"):(zh?"本轮输出":ja?"出力":"Output")]}),t.jsx("span",{className:"kitsune-tok-val",children:(tr.latestReasoning||0)>0?`${kitsuneFmtTok(tr.latestReasoning)} / ${kitsuneFmtTok(tr.latestOutput)}`:kitsuneFmtTok(tr.latestOutput)})]})',
-  ']})',
-  ']}),',
-  '(showCum||onBd)&&t.jsxs("div",{className:"kitsune-hpop-foot",children:[',
-  'showCum&&t.jsxs("div",{className:"kitsune-hpop-cum",children:[',
-  't.jsx("span",{children:zh?`累计：总入(含缓存) ${kitsuneFmtTok(totalAllIn)} · 出 ${kitsuneFmtTok(totalOut)}${totalReas>0?` · 思 ${kitsuneFmtTok(totalReas)}`:""}`:ja?`累計: 総入力(キャッシュ含) ${kitsuneFmtTok(totalAllIn)} · 出力 ${kitsuneFmtTok(totalOut)}${totalReas>0?` · 思考 ${kitsuneFmtTok(totalReas)}`:""}`:`Total: In (incl. cache) ${kitsuneFmtTok(totalAllIn)} · Out ${kitsuneFmtTok(totalOut)}${totalReas>0?` · Think ${kitsuneFmtTok(totalReas)}`:""}`}),',
-  'costStr&&t.jsx("span",{className:"kitsune-hpop-cost",children:`≈ ${costStr}`})',
+  't.jsxs("div",{className:"kitsune-hpop-sec kitsune-stats",children:[',
+  'stat(L("首字延迟","初回応答","First token"),ttfbSec,"s",ttfbInfo?.label,ttfbInfo?.cls),',
+  'stat(L("输出速度","出力速度","Speed"),displayTps!=null?`${isLiveSpeed?"~":""}${y4(displayTps)}`:null,"tok/s",isLiveSpeed?L("实时估算","リアルタイム推定","Live est."):spd&&!spd.latestIsMetered?L("上次计速","前回計測","Last timed"):spd?L(`平均 ${y4(spd.average)}`,`平均 ${y4(spd.average)}`,`avg ${y4(spd.average)}`):null),',
+  'stat(isLiveDur?L("已用时","経過時間","Elapsed"):L("模型耗时","モデル時間","Model time"),durInfo?.val,durInfo?.unit,isLiveDur?L("进行中","実行中","Running"):null)',
   ']}),',
   'onBd&&t.jsxs("div",{className:"kitsune-hpop-bd",children:[',
   'bd.state==="off"&&t.jsxs("button",{type:"button",className:"kitsune-hpop-bd-btn",onClick:runBd,children:[',
@@ -757,7 +717,6 @@ const INJECTED_HELPERS = [
   'bd.state==="loading"&&!bdData&&t.jsx("div",{className:"kitsune-hpop-bd-msg",role:"status",children:a("hub.contextBreakdownLoading")}),',
   'bd.state==="error"&&t.jsxs("div",{className:"kitsune-hpop-bd-err",children:[t.jsx("span",{children:bd.error}),t.jsx("button",{type:"button",className:"kitsune-hpop-bd-act",onClick:runBd,children:a("hub.contextBreakdownRefresh")}),t.jsx("button",{type:"button",className:"kitsune-hpop-bd-act",onClick:hideBd,children:a("hub.contextBreakdownHide")})]}),',
   'bdData&&t.jsx("div",{className:"kitsune-hpop-bd-panel",children:t.jsx(_ce,{b:bdData,t:a,phone:!1,footer:t.jsxs(t.Fragment,{children:[t.jsx("button",{type:"button",onClick:runBd,disabled:bd.state==="loading",className:"kitsune-hpop-bd-act",children:bd.state==="loading"?a("hub.contextBreakdownLoading"):a("hub.contextBreakdownRefresh")}),t.jsx("button",{type:"button",onClick:hideBd,className:"kitsune-hpop-bd-act",children:a("hub.contextBreakdownHide")})]})})})',
-  ']})',
   ']})',
   ']}),children:t.jsxs("button",{type:"button","data-composer-hud":"","data-composer-context-gauge":!0,"data-composer-stats":"","aria-label":ariaLbl,onPointerEnter:onInteract,onPointerDown:onInteract,onFocus:onInteract,className:"kitsune-pill kitsune-hud-capsule",children:[',
   'hasSpeedSeg&&t.jsxs("span",{className:"kitsune-hud-seg is-speed","data-composer-speed":"",children:[n?t.jsx("span",{className:"kitsune-live-dot","aria-hidden":"true"}):t.jsx(kitsuneBoltIcon,{}),t.jsx("span",{className:"kitsune-hud-val",children:`${isLiveSpeed?"~":""}${y4(displayTps)}`}),t.jsx("span",{className:"kitsune-hud-unit",children:"t/s"})]}),',
@@ -1887,6 +1846,14 @@ editRendererFile('assets/back-link-CjrrYOzb.js', (s, f) => {
     already: 'function Bce(e,n){return kitsuneSummarizeTraffic(e,n)}',
   });
 
+  // 3a3. Session totals come from the whole ledger; the old loader summed only the newest 200 calls
+  s = patchOnce(s, f, {
+    label: 'load session usage from full ledger totals',
+    find: 'function Wce(e,n){return async()=>{const s=n.slice(n.indexOf(":")+1),a=Date.now(),r=a-zce,o=`ctx-speed-${s}-${a}`,i=await ft(e,{type:"listTrafficCalls",fromMs:r,toMs:a,filter:{sessions:[s]},cursor:0,limit:Fce,reqId:o},"trafficCalls",{match:l=>l.reqId===o||l.reqId==null&&l.fromMs===r&&l.toMs===a});return Bce(i.rows,i.total)}}',
+    replace: 'function Wce(e,n){return()=>kitsuneLoadUsage(e,n)}',
+    already: 'function Wce(e,n){return()=>kitsuneLoadUsage(e,n)}',
+  });
+
   // 3b. Inject kitsuneLeftQuota & kitsuneRightHud helpers right before oS (upgrades v1..v8 cleanly)
   {
     const anchor = 'const Vce=232,Yce=248;function oS(';
@@ -1968,6 +1935,13 @@ editRendererFile('assets/back-link-CjrrYOzb.js', (s, f) => {
     replace:
       '!Bn&&t.jsxs("div",{className:"kitsune-composer-footer kitsune-composer-footer-v5","data-composer":"session-git",children:[t.jsxs("div",{className:"kitsune-foot-left","data-composer-foot-left":"",children:[U?t.jsxs(t.Fragment,{children:[U.onWorkdir&&(U.workspaces.length>0||U.onAddWorkspace)&&t.jsx(sce,{git:U,t:n}),t.jsx(Xne,{git:U,t:n}),U.worktree&&t.jsx(ZN,{armed:U.worktree.armed,busy:U.worktree.busy,onToggle:U.worktree.onToggle,t:n,className:"-ml-1.5"})]}):L?t.jsxs(t.Fragment,{children:[t.jsx(Yne,{workspace:L,checkout:V,...Ze&&J?{onOpen:()=>Ze(J),openLabel:As(n("composer.openWorkspace"),"files.toggle")}:{}}),t.jsx(Zue,{sessionKey:Se??null,busy:o,currentWorkspace:L,currentCheckout:V,currentWorkdir:J??null,t:n})]}):null,t.jsx(kitsuneLeftQuota,{agent:p,model:x,t:n}),t.jsx(DW,{sessionKey:Se??null})]}),t.jsx("div",{className:"kitsune-foot-right","data-composer-foot-right":"",children:t.jsx(kitsuneRightHud,{gauge:we,busy:o,sessionKey:Se??null,modelLabel:lo??x??null,effort:g??null,t:n})})]})',
     already: 'className:"kitsune-composer-footer kitsune-composer-footer-v5","data-composer":"session-git"',
+  });
+
+  s = patchOnce(s, f, {
+    label: 'pass the configured auto-compact threshold to the usage panel',
+    find: 'modelLabel:lo??x??null,effort:g??null,t:n})',
+    replace: 'modelLabel:lo??x??null,effort:g??null,compactAt:Fn?.autoCompactPercent??(p==="kitsune"?85:null),t:n})',
+    already: 'compactAt:Fn?.autoCompactPercent??(p==="kitsune"?85:null)',
   });
 
   // 3g. Expose turn count, live first-byte signals (incl. liveTaskId/liveTtfbMs), and live token/usage counts on Sxe contextGauge
@@ -2608,56 +2582,49 @@ ${CSS_MARKER}
 .kitsune-hpop-compact:disabled{opacity:.55;cursor:default}
 .kitsune-hpop-sec{display:flex;flex-direction:column;gap:7px;padding:10px 13px;border-bottom:1px solid var(--edge-subtle)}
 .kitsune-hpop-sec:last-child{border-bottom:none}
-.kitsune-hpop-sec-hd{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;font-weight:500;color:var(--th-fg-4)}
-.kitsune-hpop-sec-meta{font-family:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,monospace);font-variant-numeric:tabular-nums;font-size:10px;font-weight:400;color:var(--th-fg-5)}
 .kitsune-hpop-ctx-top{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
 .kitsune-hpop-ctx-tok{font-family:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,monospace);font-variant-numeric:tabular-nums;font-size:13.5px;color:var(--th-fg)}
 .kitsune-hpop-ctx-win{font-size:12px;font-weight:400;color:var(--th-fg-5)}
-.kitsune-hpop-ctx-pct{display:inline-flex;align-items:baseline;gap:4px}
 .kitsune-hpop-ctx-num{font-family:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,monospace);font-variant-numeric:tabular-nums;font-size:13px;font-weight:600}
-.kitsune-hpop-ctx-lbl{font-size:10.5px;color:var(--th-fg-5)}
 .kitsune-hpop-bar{position:relative;padding:2px 0}
 .kitsune-hpop-track{width:100%;height:6px;border-radius:999px;background:color-mix(in oklab,var(--th-fg-4) 18%,transparent);overflow:hidden}
 .kitsune-hpop-fill{height:100%;border-radius:999px;transition:width .2s ease}
-.kitsune-hpop-tick{position:absolute;left:85%;top:0;bottom:0;width:1.5px;border-radius:1px;background:var(--th-err);opacity:.7;pointer-events:none}
+.kitsune-hpop-tick{position:absolute;top:0;bottom:0;width:1.5px;border-radius:1px;background:var(--th-err);opacity:.7;pointer-events:none}
 .kitsune-hpop-ctx-bot{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:10.5px;color:var(--th-fg-5)}
+.kitsune-use{gap:6px}
+.kitsune-use-row{display:grid;grid-template-columns:minmax(0,1fr) 76px 76px;align-items:center;column-gap:10px;font-size:11.5px;line-height:1.3;color:var(--th-fg-3)}
+.kitsune-use-row>span+span{text-align:right}
+.kitsune-use-row.is-head{font-size:10.5px;color:var(--th-fg-5)}
+.kitsune-use-lbl{display:inline-flex;align-items:center;gap:6px;min-width:0;white-space:nowrap}
+.kitsune-use-num{font-family:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,monospace);font-variant-numeric:tabular-nums;font-weight:500;color:var(--th-fg-2);white-space:nowrap}
+.kitsune-use-num.is-empty{color:var(--th-fg-5)}
+.kitsune-use-row.is-total .kitsune-use-lbl{font-weight:600;color:var(--th-fg)}
+.kitsune-use-row.is-total .kitsune-use-num{font-size:14px;font-weight:600;color:var(--th-fg)}
+.kitsune-use-row.is-sub{font-size:10.5px;color:var(--th-fg-5)}
+.kitsune-use-row.is-sub .kitsune-use-lbl{padding-left:12px}
+.kitsune-use-row.is-sub .kitsune-use-num{color:var(--th-fg-4)}
+.kitsune-use-row.is-rule{margin-top:2px;padding-top:7px;border-top:1px solid var(--edge-subtle)}
+.kitsune-cache-bar{display:flex;gap:2px;height:5px;width:100%;margin:1px 0 3px;border-radius:999px;overflow:hidden;background:color-mix(in oklab,var(--th-fg-4) 14%,transparent)}
+.kitsune-cb{min-width:3px;border-radius:999px}
+.kitsune-cb.is-ok{background:var(--th-ok)}
+.kitsune-cb.is-info{background:var(--th-info)}
+.kitsune-cb.is-muted{background:var(--th-fg-5)}
+.kitsune-cb.is-accent{background:var(--th-accent)}
+.kitsune-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.kitsune-stat{display:flex;flex-direction:column;gap:3px;min-width:0}
+.kitsune-stat-lbl,.kitsune-stat-sub{font-size:10.5px;color:var(--th-fg-5);white-space:nowrap}
+.kitsune-stat-val{font-family:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,monospace);font-variant-numeric:tabular-nums;font-size:13.5px;font-weight:600;line-height:1.2;color:var(--th-fg);white-space:nowrap}
+.kitsune-stat-val small{margin-left:3px;font-size:10px;font-weight:400;color:var(--th-fg-5)}
+.kitsune-stat-val.is-ok{color:var(--th-ok)}
+.kitsune-stat-val.is-warn{color:var(--th-warn)}
+.kitsune-stat-val.is-err{color:var(--th-err)}
 .kitsune-hpop-ctx-bot strong{font-family:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,monospace);font-variant-numeric:tabular-nums;font-weight:600;color:var(--th-fg-2)}
 .kitsune-txt-warn{color:var(--th-warn)}
-.kitsune-kpi-grid{display:grid;grid-template-columns:1fr 1fr;gap:6px}
-.kitsune-kpi{display:flex;flex-direction:column;gap:4px;padding:7px 9px;border-radius:7px;border:1px solid var(--edge-subtle);background:color-mix(in oklab,var(--th-control-bg) 42%,transparent)}
-.kitsune-kpi-top{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:10px;color:var(--th-fg-5)}
-.kitsune-kpi-sub{font-size:10px;color:var(--th-fg-5)}
-.kitsune-kpi-tag{font-size:10px;font-weight:600}
-.kitsune-kpi-tag.is-ok{color:var(--th-ok)}
-.kitsune-kpi-tag.is-warn{color:var(--th-warn)}
-.kitsune-kpi-tag.is-err{color:var(--th-err)}
-.kitsune-kpi-val{display:flex;align-items:baseline;gap:3px;font-family:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,monospace);font-variant-numeric:tabular-nums;line-height:1.15}
-.kitsune-kpi-num{font-size:13.5px;font-weight:600;color:var(--th-fg)}
-.kitsune-kpi-num.is-ok{color:var(--th-ok)}
-.kitsune-kpi-num.is-warn{color:var(--th-warn)}
-.kitsune-kpi-num.is-err{color:var(--th-err)}
-.kitsune-kpi-slash{font-size:11px;color:var(--th-fg-5)}
-.kitsune-kpi-peak{font-size:11.5px;font-weight:500;color:var(--th-fg-4)}
-.kitsune-kpi-unit{font-size:10px;color:var(--th-fg-5)}
-.kitsune-kpi-empty{font-size:13px;color:var(--th-fg-5)}
-.kitsune-cache-badge{display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;border:1px solid var(--th-badge-ok-border);background:var(--th-badge-ok-bg);color:var(--th-badge-ok-text);font-family:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,monospace);font-variant-numeric:tabular-nums;font-size:10px;font-weight:600}
-.kitsune-cache-bar{display:flex;gap:2px;height:6px;width:100%;border-radius:999px;overflow:hidden;background:color-mix(in oklab,var(--th-fg-4) 14%,transparent)}
-.kitsune-cb-read{background:var(--th-ok);min-width:3px;border-radius:999px}
-.kitsune-cb-write{background:var(--th-info);min-width:3px;border-radius:999px}
-.kitsune-cb-fresh{background:color-mix(in oklab,var(--th-fg-4) 44%,transparent);min-width:3px;border-radius:999px}
-.kitsune-tok-grid{display:grid;grid-template-columns:1fr 1fr;gap:5px 14px}
-.kitsune-tok-row{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0}
-.kitsune-tok-lbl{display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--th-fg-4);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.kitsune-tok-val{font-family:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,monospace);font-variant-numeric:tabular-nums;font-size:11px;font-weight:600;color:var(--th-fg-2);white-space:nowrap}
 .kitsune-dot{width:6px;height:6px;border-radius:999px;flex-shrink:0}
 .kitsune-dot.is-ok{background:var(--th-ok)}
 .kitsune-dot.is-info{background:var(--th-info)}
 .kitsune-dot.is-muted{background:var(--th-fg-5)}
 .kitsune-dot.is-accent{background:var(--th-accent)}
-.kitsune-hpop-foot{display:flex;flex-direction:column}
-.kitsune-hpop-cum{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 13px;font-family:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,monospace);font-variant-numeric:tabular-nums;font-size:10.5px;color:var(--th-fg-5);border-bottom:1px solid var(--edge-subtle)}
-.kitsune-hpop-cum:last-child{border-bottom:none}
-.kitsune-hpop-cost{font-weight:600;color:var(--th-fg-3);white-space:nowrap}
 .kitsune-hpop-bd{display:flex;flex-direction:column}
 .kitsune-hpop-bd-btn{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;padding:8px 13px;border:none;background:transparent;color:var(--th-fg-4);font-size:11px;text-align:left;cursor:pointer;transition:background-color .15s ease,color .15s ease}
 .kitsune-hpop-bd-btn:hover{background:var(--layer-hover);color:var(--th-fg-2)}

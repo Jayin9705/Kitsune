@@ -76,6 +76,7 @@ export interface WorklogDict {
   moduleAll: string;
   clearFilter: string;
   unsavedChanges: string;
+  draftOutdated: string;
   savedDoc: string;
   deletedDoc: string;
   deletedEntry: string;
@@ -288,6 +289,7 @@ const ZH_CN: WorklogDict = {
   moduleAll: '全部',
   clearFilter: '清除筛选',
   unsavedChanges: '有未保存修改',
+  draftOutdated: '后台已更新此日志，保存会覆盖新内容',
   savedDoc: '日志已保存',
   deletedDoc: '已删除当日日志',
   deletedEntry: '已删除该条目',
@@ -493,6 +495,7 @@ const EN: WorklogDict = {
   moduleAll: 'All',
   clearFilter: 'Clear filter',
   unsavedChanges: 'Unsaved changes',
+  draftOutdated: 'Updated in the background; saving overwrites it',
   savedDoc: 'Work log saved',
   deletedDoc: 'Daily work log deleted',
   deletedEntry: 'Entry deleted',

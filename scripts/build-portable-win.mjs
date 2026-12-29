@@ -26,6 +26,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { rcedit } from 'rcedit';
+import { isAllowedVendorRelPath } from './fetch-vendor.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const pkgPath = path.join(root, 'package.json');
@@ -120,6 +121,7 @@ function copyTree(src, dst, filterFn = () => true) {
   let bytes = 0;
   const walk = (from, to) => {
     const stat = fs.lstatSync(from);
+    if (stat.isSymbolicLink()) fail(`refusing to package a symbolic link: ${from}`);
     if (stat.isDirectory()) {
       fs.mkdirSync(to, { recursive: true });
       for (const entry of fs.readdirSync(from)) {
@@ -150,7 +152,17 @@ function verifyInputs() {
     [path.join(vendorDir, 'preload.cjs'), 'Run "npm run fetch:vendor" first.'],
     [path.join(vendorDir, 'agents.json'), 'Run "npm run fetch:vendor" first.'],
     [path.join(vendorDir, 'package.json'), 'Run "npm run fetch:vendor" first.'],
+    [path.join(vendorDir, 'manifest.json'), 'Run "npm run fetch:vendor" first.'],
     [path.join(vendorDir, 'renderer', 'index.html'), 'Run "npm run fetch:vendor && npm run purify:vendor" first.'],
+    [path.join(vendorDir, 'renderer', 'integrity.json'), 'Run "npm run purify:vendor" first.'],
+    ...[
+      'worklog-ui.js',
+      'kitsune-extras-ui.js',
+      'desktop-app-CxaLn7oG.js',
+      'triage-pending-lCQ0IVcJ.js',
+      'back-link-CjrrYOzb.js',
+      'settings-modal-CejBoFnQ.js',
+    ].map((name) => [path.join(vendorDir, 'renderer', 'assets', name), 'Run "npm run purify:vendor" first.']),
     [path.join(vendorDir, 'native', 'node-pty', 'package.json'), 'Run "npm run fetch:vendor" to bundle native PTY support.'],
     [path.join(vendorDir, 'native', 'node-pty', 'lib', 'index.js'), 'Run "npm run fetch:vendor" to bundle native PTY support.'],
     [path.join(vendorDir, 'native', 'node-pty', 'prebuilds', 'win32-x64', 'conpty.node'), 'Run "npm run fetch:vendor" to bundle Windows ConPTY addon.'],
@@ -214,7 +226,7 @@ function verifyInputs() {
 
   // Verify purified renderer integrity manifest before packaging.
   const integrityPath = path.join(vendorDir, 'renderer', 'integrity.json');
-  if (fs.existsSync(integrityPath)) {
+  {
     const manifest = JSON.parse(fs.readFileSync(integrityPath, 'utf8'));
     const entries = manifest.files && typeof manifest.files === 'object' ? manifest.files : manifest;
     let checked = 0;
@@ -230,6 +242,15 @@ function verifyInputs() {
     }
     if (mismatches > 0) fail(`vendor/renderer/integrity.json has ${mismatches} mismatches.`);
     console.log(`[build-portable] verified renderer integrity (${checked} files)`);
+  }
+
+  const vendorManifest = JSON.parse(fs.readFileSync(path.join(vendorDir, 'manifest.json'), 'utf8'));
+  const stale = vendorManifest.files.filter((entry) => {
+    const target = path.join(vendorDir, entry.file);
+    return !fs.existsSync(target) || sha256File(target) !== entry.sha256;
+  });
+  if (stale.length > 0) {
+    fail(`vendor/manifest.json does not match: ${stale.map((entry) => entry.file).join(', ')}`);
   }
 
   // Verify vendor/package.json version matches root package.json.
@@ -530,7 +551,7 @@ function verifyInputs() {
 
   const rendererAssetsDir = path.join(vendorDir, 'renderer', 'assets');
   const desktopAppBundle = path.join(rendererAssetsDir, 'desktop-app-CxaLn7oG.js');
-  if (fs.existsSync(desktopAppBundle)) {
+  {
     const desktopAppSrc = fs.readFileSync(desktopAppBundle, 'utf8');
     if (
       desktopAppSrc.includes('uz(r,n.mode==="remote",') ||
@@ -541,7 +562,7 @@ function verifyInputs() {
   }
 
   const triagePendingBundle = path.join(rendererAssetsDir, 'triage-pending-lCQ0IVcJ.js');
-  if (fs.existsSync(triagePendingBundle)) {
+  {
     const triagePendingSrc = fs.readFileSync(triagePendingBundle, 'utf8');
     if (
       !triagePendingSrc.includes('case"accounts":{const i=r.agent;') ||
@@ -557,7 +578,7 @@ function verifyInputs() {
   }
 
   const backLinkBundle = path.join(rendererAssetsDir, 'back-link-CjrrYOzb.js');
-  if (fs.existsSync(backLinkBundle)) {
+  {
     const backLinkSrc = fs.readFileSync(backLinkBundle, 'utf8');
     if (
       !backLinkSrc.includes(
@@ -580,7 +601,7 @@ function verifyInputs() {
   }
 
   const settingsModalBundle = path.join(rendererAssetsDir, 'settings-modal-CejBoFnQ.js');
-  if (fs.existsSync(settingsModalBundle)) {
+  {
     const settingsModalSrc = fs.readFileSync(settingsModalBundle, 'utf8');
     if (!settingsModalSrc.includes(`title:"Kitsune v${version}"`)) {
       fail(
@@ -609,8 +630,14 @@ function verifyStageClean(dir) {
     'electron.exe',
     '.env',
     'acc.json',
+    'accounts.json',
     'auth.json',
+    'token.json',
     'tokens.json',
+    'shell.json',
+    'updater.json',
+    'model-share.json',
+    'agent-dispatch-workers.json',
     'setting.json',
     'portable.key',
   ]);
@@ -655,6 +682,7 @@ function verifyStageClean(dir) {
         lower.startsWith('.env.') ||
         lower.startsWith('smoke-window') ||
         lower.includes('credentials') ||
+        lower.includes('secret') ||
         lower.includes('cookie') ||
         /(?:^|[._-])acc\.json$/i.test(lower)
       ) {
@@ -787,11 +815,21 @@ function compressPortableZip(sourceDir, destinationZip) {
     }
     return;
   }
+  // CreateFromDirectory writes `\\` separators on .NET Framework, so name every entry explicitly
+  const psQuote = (value) => `'${value.replace(/'/g, "''")}'`;
   const psScript = [
     "$ErrorActionPreference = 'Stop'",
+    'Add-Type -AssemblyName System.IO.Compression',
     'Add-Type -AssemblyName System.IO.Compression.FileSystem',
-    `if (Test-Path -LiteralPath '${destinationZip.replace(/'/g, "''")}') { Remove-Item -LiteralPath '${destinationZip.replace(/'/g, "''")}' -Force }`,
-    `[System.IO.Compression.ZipFile]::CreateFromDirectory('${sourceDir.replace(/'/g, "''")}', '${destinationZip.replace(/'/g, "''")}', [System.IO.Compression.CompressionLevel]::Optimal, $true)`,
+    `$base = ${psQuote(path.dirname(sourceDir) + path.sep)}`,
+    `$dest = ${psQuote(destinationZip)}`,
+    'if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Force }',
+    "$zip = [System.IO.Compression.ZipFile]::Open($dest, 'Create')",
+    'try { ' +
+      `foreach ($f in Get-ChildItem -LiteralPath ${psQuote(sourceDir)} -Recurse -File -Force) { ` +
+      "$name = $f.FullName.Substring($base.Length).Replace('\\', '/'); " +
+      '[void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $f.FullName, $name, [System.IO.Compression.CompressionLevel]::Optimal) ' +
+      '} } finally { $zip.Dispose() }',
   ].join('; ');
 
   const res = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript], {
@@ -971,9 +1009,11 @@ async function main() {
   // electron/backend.ts automatically resolves vendor/server-shim.cjs when dist-server/ is omitted,
   // while electron/agents.ts vendorInfo() and vendor/manifest.json both expect vendor/server-main.cjs.
   // This saves ~18 MB uncompressed without breaking any runtime or UI diagnostics.
-  const vendorStats = copyTree(vendorDir, path.join(appDir, 'vendor'), (rel) => {
+  const vendorStats = copyTree(vendorDir, path.join(appDir, 'vendor'), (rel, fullPath) => {
     const lower = rel.toLowerCase();
     if (lower.endsWith('.map') || lower.endsWith('.log')) return false;
+    if (rel === 'manifest.json' || fs.lstatSync(fullPath).isDirectory()) return true;
+    if (!isAllowedVendorRelPath(rel)) fail(`unexpected file in vendor/: ${rel}`);
     return true;
   });
 

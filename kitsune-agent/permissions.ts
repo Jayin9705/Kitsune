@@ -169,6 +169,29 @@ export function isPathInsideWorkspace(
   return targetNorm.startsWith(rootPrefix);
 }
 
+const OUTSIDE_ENV_NAMES =
+  '(?:HOME|HOMEPATH|HOMEDRIVE|USERPROFILE|TEMP|TMP|TMPDIR|(?:LOCAL)?APPDATA|PROGRAMDATA|ALLUSERSPROFILE|' +
+  'PROGRAMFILES(?:\\(X86\\))?|PROGRAMW6432|PUBLIC|SYSTEMROOT|SYSTEMDRIVE|WINDIR|ONEDRIVE|XDG_[A-Z_]+)';
+
+/**
+ * Locations outside the workspace that a command names without spelling out a path. This is a
+ * prompt trigger, not a sandbox: a script can still build any path at run time.
+ */
+const OUTSIDE_LOCATION_RE = new RegExp(
+  [
+    `[%!]${OUTSIDE_ENV_NAMES}(?::[^%!]*)?[%!]`,
+    `\\$(?:env:)?${OUTSIDE_ENV_NAMES}\\b`,
+    `\\$\\{(?:env:)?${OUTSIDE_ENV_NAMES}\\b`,
+    `\\benv:\\\\?${OUTSIDE_ENV_NAMES}\\b`,
+    `\\bprocess\\.env(?:\\.|\\[\\s*["'\`])${OUTSIDE_ENV_NAMES}\\b`,
+    `\\b(?:environ|getenv|GetEnvironmentVariable)\\b[^\\w\\n]{0,4}(?:get\\W{1,3})?${OUTSIDE_ENV_NAMES}\\b`,
+    '\\b(?:homedir|tmpdir|expanduser|gettempdir|GetFolderPath|GetTempPath)\\s*\\(',
+    '\\bPath\\.home\\s*\\(',
+    '\\b(?:powershell|pwsh)(?:\\.exe)?\\b[^\\n;|&]*\\s-e(?:c|nc|ncodedcommand)?\\s',
+  ].join('|'),
+  'i',
+);
+
 /**
  * Conservative heuristic to detect whether a shell command references paths outside the workspace.
  */
@@ -216,11 +239,10 @@ export function shellCommandEscapesWorkspace(
       }
     }
   }
-  // Home directory tilde or env home escapes
-  if (/(^|[\s"'`=])(~[\\/]|~(?=\s|$)|\$HOME\b|\$env:USERPROFILE\b|%USERPROFILE%)/i.test(command)) {
+  if (/(^|[\s"'`=])~(?:[\\/]|(?=\s|$))/.test(command)) {
     return true;
   }
-  return false;
+  return OUTSIDE_LOCATION_RE.test(command);
 }
 
 export class PermissionManager {

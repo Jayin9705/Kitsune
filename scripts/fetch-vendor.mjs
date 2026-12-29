@@ -237,6 +237,12 @@ export function parseSha256FromReleaseBody(body, assetName) {
   return undefined;
 }
 
+/** Reads GitHub's own `sha256:<hex>` asset digest; it comes from the API, never through a mirror. */
+export function sha256FromAssetDigest(asset) {
+  const digest = typeof asset?.digest === 'string' ? asset.digest.trim() : '';
+  return /^sha256:([0-9a-f]{64})$/i.exec(digest)?.[1].toLowerCase();
+}
+
 function findReleaseAssetByName(assets, expectedName) {
   const exact = assets.find((a) => a.name === expectedName);
   if (exact) return exact;
@@ -274,7 +280,10 @@ export function selectReleaseAsset(release, manifest = null) {
       SHA256_EXACT_RE.test(manifest.appUpdate.sha256)
         ? manifest.appUpdate.sha256.toLowerCase()
         : undefined;
-    const sha256 = manifestSha ?? parseSha256FromReleaseBody(release?.body, appAsset.name);
+    const sha256 =
+      sha256FromAssetDigest(appAsset) ??
+      manifestSha ??
+      parseSha256FromReleaseBody(release?.body, appAsset.name);
     const size =
       typeof appAsset.size === 'number' && appAsset.size > 0
         ? appAsset.size
@@ -305,7 +314,10 @@ export function selectReleaseAsset(release, manifest = null) {
     SHA256_EXACT_RE.test(manifest.portableZip.sha256)
       ? manifest.portableZip.sha256.toLowerCase()
       : undefined;
-  const sha256 = manifestSha ?? parseSha256FromReleaseBody(release?.body, portableAsset.name);
+  const sha256 =
+    sha256FromAssetDigest(portableAsset) ??
+    manifestSha ??
+    parseSha256FromReleaseBody(release?.body, portableAsset.name);
   const size =
     typeof portableAsset.size === 'number' && portableAsset.size > 0
       ? portableAsset.size
@@ -1002,7 +1014,7 @@ export function buildSanitizedManifest(vendorDir, sourceMeta = { kind: 'local-ve
   };
 }
 
-async function fetchJsonWithTimeout(url, headers, fetchImpl = globalThis.fetch) {
+async function fetchJsonWithTimeout(url, headers, fetchImpl = globalThis.fetch, expectedSha256 = undefined) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
   if (typeof timer.unref === 'function') timer.unref();
@@ -1017,7 +1029,12 @@ async function fetchJsonWithTimeout(url, headers, fetchImpl = globalThis.fetch) 
       err.status = res.status;
       throw err;
     }
-    return await res.json();
+    if (!expectedSha256) return await res.json();
+    const bytes = Buffer.from(await res.arrayBuffer());
+    if (sha256Buffer(bytes) !== expectedSha256) {
+      throw new Error('SHA-256 does not match the digest published by GitHub');
+    }
+    return JSON.parse(bytes.toString('utf8'));
   } finally {
     clearTimeout(timer);
   }
@@ -1097,13 +1114,16 @@ export async function fetchReleaseFromGitHub({
   const assets = Array.isArray(release.assets) ? release.assets : [];
   const manifestAsset = findReleaseAssetByName(assets, UPDATE_MANIFEST_ASSET_NAME);
   if (manifestAsset?.browser_download_url) {
-    const manifestUrls = buildDownloadUrls(manifestAsset.browser_download_url, mirrorPrefix);
+    // The manifest carries the package hashes, so a mirror may only serve it when GitHub's digest can prove it
+    const digest = sha256FromAssetDigest(manifestAsset);
+    const manifestUrls = buildDownloadUrls(manifestAsset.browser_download_url, digest ? mirrorPrefix : '');
     for (const url of manifestUrls) {
       try {
         const raw = await fetchJsonWithTimeout(
           url,
           { Accept: 'application/json', 'User-Agent': apiHeaders['User-Agent'] },
           fetchImpl,
+          digest,
         );
         const validated = validateUpdateManifest(raw);
         if (validated && normalizeVersion(validated.version) === releaseVersion) {
@@ -1155,20 +1175,33 @@ export async function fetchReleaseFromGitHub({
   };
 }
 
+/** On Windows an antivirus scan can hold a directory open for a moment, which makes rename fail. */
+function renameWithRetry(from, to) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      fs.renameSync(from, to);
+      return;
+    } catch (err) {
+      if (attempt >= 6 || !['EPERM', 'EBUSY', 'EACCES'].includes(err?.code)) throw err;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
+    }
+  }
+}
+
 function replaceDirectoryAtomic(stagingDir, targetDir) {
   const parent = path.dirname(targetDir);
   const backupDir = path.join(parent, `.vendor-bak-${process.pid}-${crypto.randomBytes(4).toString('hex')}`);
   const hadExisting = fs.existsSync(targetDir);
 
   if (hadExisting) {
-    fs.renameSync(targetDir, backupDir);
+    renameWithRetry(targetDir, backupDir);
   }
   try {
-    fs.renameSync(stagingDir, targetDir);
+    renameWithRetry(stagingDir, targetDir);
   } catch (err) {
     if (hadExisting && fs.existsSync(backupDir) && !fs.existsSync(targetDir)) {
       try {
-        fs.renameSync(backupDir, targetDir);
+        renameWithRetry(backupDir, targetDir);
       } catch {
         /* best-effort rollback */
       }
@@ -1379,6 +1412,9 @@ export async function fetchVendor({
       runNodeScript(repoRoot, path.join('scripts', 'purify-server.mjs'));
       runNodeScript(repoRoot, path.join('scripts', 'purify-renderer.mjs'));
       runNodeScript(repoRoot, path.join('scripts', 'patch-ui.mjs'));
+    } else {
+      runNodeScript(repoRoot, path.join('scripts', 'build-worklog-ui.mjs'));
+      runNodeScript(repoRoot, path.join('scripts', 'build-extras-ui.mjs'));
     }
 
     runNodeScript(repoRoot, path.join('scripts', 'build-server.mjs'));

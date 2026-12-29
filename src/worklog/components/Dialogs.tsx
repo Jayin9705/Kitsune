@@ -262,7 +262,12 @@ export function AddEntryModal(): React.ReactElement | null {
     setTitle('');
     setBulletsText('');
     setFilesText('');
-  }, [open, state.selectedWorkspace, state.selectedDocWorkspace, state.selectedDate, state.workspaces, state.config]);
+    // Only on open: background refreshes replace `state.workspaces` and would wipe what the user typed
+  }, [open]);
+
+  useEffect(() => {
+    if (open && !workspacePath && defaultWs) setWorkspacePath(defaultWs);
+  }, [open, workspacePath, defaultWs]);
 
   useEffect(() => {
     if (!open) return;
@@ -487,7 +492,13 @@ export function BackfillDrawer(): React.ReactElement | null {
     setTargetWs(nextWs);
     setSummaryBanner(null);
     setSelectedKeys({});
-  }, [open, state.selectedWorkspace, state.selectedDocWorkspace, state.workspaces]);
+    // Only on open: a background refresh must not clear the result banner or the selection
+  }, [open]);
+
+  const fallbackWs = state.workspaces[0]?.workspacePath || '';
+  useEffect(() => {
+    if (open && !targetWs && fallbackWs) setTargetWs(fallbackWs);
+  }, [open, targetWs, fallbackWs]);
 
   const fetchSessions = async (ws: string) => {
     if (!ws) {
@@ -792,7 +803,13 @@ export function DigestModal({ Markdown }: { Markdown?: HostMarkdownComponent }):
     setToDate(rng.toDate);
     setResult(null);
     setSavedPath(null);
-  }, [open, state.selectedWorkspace, state.selectedDocWorkspace, state.workspaces]);
+    // Only on open: a background refresh must not discard a generated report
+  }, [open]);
+
+  const fallbackWs = state.workspaces[0]?.workspacePath || '';
+  useEffect(() => {
+    if (open && !targetWs && fallbackWs) setTargetWs(fallbackWs);
+  }, [open, targetWs, fallbackWs]);
 
   useEffect(() => {
     if (!open) return;

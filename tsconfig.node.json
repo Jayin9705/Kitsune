@@ -17,5 +17,5 @@
       "@shared/*": ["shared/*"]
     }
   },
-  "include": ["electron", "server", "shared", "scripts"]
+  "include": ["electron", "server", "shared", "scripts", "kitsune-agent"]
 }
