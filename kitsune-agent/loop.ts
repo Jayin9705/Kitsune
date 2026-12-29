@@ -86,35 +86,33 @@ export interface CompactContextResult {
 }
 
 function formatMessagesForSummaryPrompt(messages: Message[], maxChars = 48_000): string {
-  const lines: string[] = [];
-  let total = 0;
-  for (const m of messages) {
-    if (m.role === 'system') continue;
-    const raw = contentToPlainText(m.content).trim();
-    const snippet = raw.length > 2400 ? `${raw.slice(0, 2400)}\n...[truncated]` : raw;
-    let entry: string;
-    if (m.role === 'user') {
-      entry = `USER:\n${snippet}`;
-    } else if (m.role === 'assistant') {
-      const tools =
-        m.toolCalls && m.toolCalls.length > 0
-          ? `\n[Tool calls: ${m.toolCalls.map((t) => t.name).join(', ')}]`
-          : '';
-      entry = `ASSISTANT:${tools}\n${snippet}`;
-    } else {
-      entry = `TOOL (${m.toolName ?? 'tool'}${m.isError ? ', error' : ''}):\n${snippet}`;
-    }
-    if (total + entry.length > maxChars) {
-      const remaining = Math.max(0, maxChars - total);
-      if (remaining > 200) {
-        lines.push(`${entry.slice(0, remaining)}\n...[transcript truncated]`);
+  const entries = messages
+    .filter((m) => m.role !== 'system')
+    .map((m, i) => {
+      // The first message may be an earlier compaction summary, so give it more room
+      const limit = i === 0 ? 10_000 : 2400;
+      const raw = contentToPlainText(m.content).trim();
+      const snippet = raw.length > limit ? `${raw.slice(0, limit)}\n...[truncated]` : raw;
+      if (m.role === 'user') return `USER:\n${snippet}`;
+      if (m.role === 'assistant') {
+        const calls = (m.toolCalls ?? []).map(
+          (t) => `\n[Tool call: ${t.name} ${JSON.stringify(t.arguments ?? {}).slice(0, 300)}]`,
+        );
+        return `ASSISTANT:${calls.join('')}\n${snippet}`;
       }
-      break;
-    }
-    lines.push(entry);
-    total += entry.length;
+      return `TOOL (${m.toolName ?? 'tool'}${m.isError ? ', error' : ''}):\n${snippet}`;
+    });
+  if (entries.length === 0) return '';
+
+  const [first, ...rest] = entries;
+  let total = first.length;
+  let start = rest.length;
+  while (start > 0 && total + rest[start - 1].length <= maxChars) {
+    start--;
+    total += rest[start].length;
   }
-  return lines.join('\n\n---\n\n');
+  const omitted = start > 0 ? [`...[${start} earlier messages omitted]`] : [];
+  return [first, ...omitted, ...rest.slice(start)].join('\n\n---\n\n');
 }
 
 function formatToolTitle(call: ToolCall, serverName?: string): string {
@@ -327,14 +325,18 @@ export class KitsuneAgent {
     const beforeTokens = this.getCurrentContextTokens(sysMsg);
     const startedAt = Date.now();
 
-    this.emit({
-      type: 'compaction_start',
-      trigger,
-      beforeTokens,
-      contextWindow: this.config.contextWindow,
-    });
+    const emitStart = () =>
+      this.emit({
+        type: 'compaction_start',
+        trigger,
+        beforeTokens,
+        contextWindow: this.config.contextWindow,
+      });
+    if (trigger === 'manual') emitStart();
 
     const summarizer = async (olderMessages: Message[]): Promise<string> => {
+      // Reached only when there is something to compact, so auto runs never announce a no-op
+      if (trigger === 'auto') emitStart();
       if (!validateModelConfig(this.config).ok) {
         return buildDeterministicCompactionSummary(olderMessages);
       }
@@ -375,6 +377,7 @@ export class KitsuneAgent {
         keepRecent: opts?.keepRecent ?? (trigger === 'manual' ? 2 : 6),
         aggressive: opts?.aggressive ?? true,
         summarizer,
+        signal: opts?.signal,
       });
 
       const durationMs = Date.now() - startedAt;
@@ -928,10 +931,8 @@ export class KitsuneAgent {
           call: ToolCall;
           meta: { category: ToolCategory; source: 'builtin' | 'mcp' | 'skill'; serverName?: string };
           title: string;
-          allowed: boolean;
-          denyReason?: string;
-          parseError?: string;
-          cancelled?: boolean;
+          /** Set when the call must not run; reported to the model instead of a tool result. */
+          rejection?: { text: string; status: 'failed' | 'denied' };
         }
         const planned: PlannedToolCall[] = [];
         const results = new Map<number, ToolResult>();
@@ -983,28 +984,30 @@ export class KitsuneAgent {
               title,
             });
 
+            const reject = (text: string, status: 'failed' | 'denied' = 'failed') =>
+              planned.push({ index: i, call, meta, title, rejection: { text, status } });
+
             const parseError = (call as ToolCall & { parseError?: string }).parseError;
             if (parseError) {
-              planned.push({
-                index: i,
-                call,
-                meta,
-                title,
-                allowed: false,
-                parseError,
-              });
+              const truncatedHint =
+                llmRes.stopReason === 'max_tokens'
+                  ? ' (model output was truncated at max_tokens)'
+                  : '';
+              reject(
+                `Invalid tool arguments JSON for ${call.name}${truncatedHint}: ${parseError}. Tool was not executed; please retry the tool call with valid JSON arguments.`,
+              );
+              continue;
+            }
+
+            if (!tools.some((t) => t.name === call.name)) {
+              reject(
+                `Unknown tool "${call.name}". Available tools: ${tools.map((t) => t.name).join(', ')}`,
+              );
               continue;
             }
 
             if (abortController.signal.aborted) {
-              planned.push({
-                index: i,
-                call,
-                meta,
-                title,
-                allowed: false,
-                cancelled: true,
-              });
+              reject('Tool execution cancelled.');
               continue;
             }
 
@@ -1019,19 +1022,16 @@ export class KitsuneAgent {
             });
 
             if (evaluation.action === 'allow') {
-              planned.push({ index: i, call, meta, title, allowed: true });
+              planned.push({ index: i, call, meta, title });
               continue;
             }
 
             if (evaluation.action === 'deny') {
-              planned.push({
-                index: i,
-                call,
-                meta,
-                title,
-                allowed: false,
-                denyReason: evaluation.reason ?? `Blocked in "${this.permissions.getMode()}" mode`,
-              });
+              reject(
+                evaluation.reason ??
+                  `${call.name} is blocked in "${this.permissions.getMode()}" mode.`,
+                'denied',
+              );
               continue;
             }
 
@@ -1066,94 +1066,47 @@ export class KitsuneAgent {
             );
 
             if (check.allowed) {
-              planned.push({ index: i, call, meta, title, allowed: true });
+              planned.push({ index: i, call, meta, title });
+            } else if (opts?.permissionHandler) {
+              reject(`Permission denied by user for ${call.name}: ${req.reason}`, 'denied');
             } else {
-              planned.push({
-                index: i,
-                call,
-                meta,
-                title,
-                allowed: false,
-                denyReason: req.reason,
-              });
+              reject(
+                `${call.name} needs approval, but nobody can approve it in this run: ${req.reason}`,
+                'denied',
+              );
             }
           }
 
-          // Phase 2: Execute approved tools (parallel for non-stateful tools; sequential for shell & computer_use)
-          const parallelBatch: PlannedToolCall[] = [];
-          const sequentialBatch: PlannedToolCall[] = [];
+          // Phase 2: Execute in the order the model issued the calls. Neighbouring non-stateful tools
+          // share a parallel group; shell & computer_use always run alone.
+          const isSequential = (item: PlannedToolCall) =>
+            item.meta.category === 'shell' || item.meta.category === 'computer_use';
+          const settleWithoutRunning = (
+            item: PlannedToolCall,
+            text: string,
+            status: 'failed' | 'denied' = 'failed',
+          ) => {
+            const result: ToolResult = { content: [{ type: 'text', text }], isError: true };
+            results.set(item.index, result);
+            this.emit({
+              type: 'tool_call_update',
+              id: item.call.id,
+              name: item.call.name,
+              status,
+              title: item.title,
+              result,
+            });
+          };
 
+          const groups: PlannedToolCall[][] = [];
           for (const item of planned) {
-            if (item.parseError) {
-              const truncatedHint =
-                llmRes.stopReason === 'max_tokens'
-                  ? ' (model output was truncated at max_tokens)'
-                  : '';
-              const parseErrResult: ToolResult = {
-                content: [
-                  {
-                    type: 'text',
-                    text: `Invalid tool arguments JSON for ${item.call.name}${truncatedHint}: ${item.parseError}. Tool was not executed; please retry the tool call with valid JSON arguments.`,
-                  },
-                ],
-                isError: true,
-              };
-              results.set(item.index, parseErrResult);
-              this.emit({
-                type: 'tool_call_update',
-                id: item.call.id,
-                name: item.call.name,
-                status: 'failed',
-                title: item.title,
-                result: parseErrResult,
-              });
+            if (item.rejection) {
+              settleWithoutRunning(item, item.rejection.text, item.rejection.status);
               continue;
             }
-
-            if (item.cancelled) {
-              const cancelledResult: ToolResult = {
-                content: [{ type: 'text', text: 'Tool execution cancelled.' }],
-                isError: true,
-              };
-              results.set(item.index, cancelledResult);
-              this.emit({
-                type: 'tool_call_update',
-                id: item.call.id,
-                name: item.call.name,
-                status: 'failed',
-                title: item.title,
-                result: cancelledResult,
-              });
-              continue;
-            }
-
-            if (!item.allowed) {
-              const deniedResult: ToolResult = {
-                content: [
-                  {
-                    type: 'text',
-                    text: `Permission denied by user for ${item.call.name}: ${item.denyReason ?? 'not approved'}`,
-                  },
-                ],
-                isError: true,
-              };
-              results.set(item.index, deniedResult);
-              this.emit({
-                type: 'tool_call_update',
-                id: item.call.id,
-                name: item.call.name,
-                status: 'denied',
-                title: item.title,
-                result: deniedResult,
-              });
-              continue;
-            }
-
-            if (item.meta.category === 'shell' || item.meta.category === 'computer_use') {
-              sequentialBatch.push(item);
-            } else {
-              parallelBatch.push(item);
-            }
+            const last = groups[groups.length - 1];
+            if (last && !isSequential(item) && !isSequential(last[0])) last.push(item);
+            else groups.push([item]);
           }
 
           const runOne = async (item: PlannedToolCall) => {
@@ -1189,62 +1142,18 @@ export class KitsuneAgent {
             });
           };
 
-          if (parallelBatch.length > 0) {
-            if (abortController.signal.aborted) {
-              for (const item of parallelBatch) {
-                const cancelledResult: ToolResult = {
-                  content: [{ type: 'text', text: 'Tool execution cancelled.' }],
-                  isError: true,
-                };
-                results.set(item.index, cancelledResult);
-                this.emit({
-                  type: 'tool_call_update',
-                  id: item.call.id,
-                  name: item.call.name,
-                  status: 'failed',
-                  title: item.title,
-                  result: cancelledResult,
-                });
-              }
+          for (const group of groups) {
+            // pi-style steering interruption: a queued user steer skips the remaining sequential tools
+            const skipReason = abortController.signal.aborted
+              ? 'Tool execution cancelled.'
+              : isSequential(group[0]) && this.pendingSteers.length > 0
+                ? 'Skipped due to queued user steering message.'
+                : null;
+            if (skipReason) {
+              for (const item of group) settleWithoutRunning(item, skipReason);
             } else {
-              await Promise.all(parallelBatch.map((item) => runOne(item)));
+              await Promise.all(group.map((item) => runOne(item)));
             }
-          }
-          for (const item of sequentialBatch) {
-            if (abortController.signal.aborted) {
-              const cancelledResult: ToolResult = {
-                content: [{ type: 'text', text: 'Tool execution cancelled.' }],
-                isError: true,
-              };
-              results.set(item.index, cancelledResult);
-              this.emit({
-                type: 'tool_call_update',
-                id: item.call.id,
-                name: item.call.name,
-                status: 'failed',
-                title: item.title,
-                result: cancelledResult,
-              });
-              continue;
-            }
-            // pi-style steering interruption: if user steered mid-batch, skip remaining queued sequential tools
-            if (this.pendingSteers.length > 0) {
-              const skippedResult: ToolResult = {
-                content: [{ type: 'text', text: 'Skipped due to queued user steering message.' }],
-                isError: true,
-              };
-              results.set(item.index, skippedResult);
-              this.emit({
-                type: 'tool_call_update',
-                id: item.call.id,
-                name: item.call.name,
-                status: 'failed',
-                title: item.title,
-                result: skippedResult,
-              });
-              continue;
-            }
-            await runOne(item);
           }
 
           const loopGuardNotice =

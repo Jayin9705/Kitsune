@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import type { ContentBlock, ToolDefinition, ToolResult } from './types';
 
 export interface ToolRuntimeContext {
@@ -87,6 +88,55 @@ function capMiddle(text: string, maxChars: number): string {
   const tail = Math.floor(maxChars * 0.45);
   const omitted = text.length - head - tail;
   return `${text.slice(0, head)}\n... [${omitted} chars truncated] ...\n${text.slice(text.length - tail)}`;
+}
+
+/** Collects process output as UTF-8, keeping only the head and tail once it exceeds `maxChars`. */
+function createOutputCollector(maxChars: number) {
+  const decoder = new StringDecoder('utf8');
+  const half = Math.floor(maxChars / 2);
+  let head = '';
+  let tail = '';
+  let omitted = 0;
+  const push = (text: string) => {
+    const room = half - head.length;
+    head += text.slice(0, room);
+    tail += text.slice(room);
+    if (tail.length > half) {
+      omitted += tail.length - half;
+      tail = tail.slice(-half);
+    }
+  };
+  return {
+    write: (chunk: Buffer) => push(decoder.write(chunk)),
+    end: () => {
+      push(decoder.end());
+      return omitted > 0 ? `${head}\n... [${omitted} chars truncated] ...\n${tail}` : head + tail;
+    },
+  };
+}
+
+function hasUtf16Bom(buf: Buffer): boolean {
+  return buf[0] === 0xff && buf[1] === 0xfe;
+}
+
+function decodeTextFile(buf: Buffer): {
+  text: string;
+  encoding: 'utf8' | 'utf16le' | 'gb18030' | 'unknown encoding';
+} {
+  if (hasUtf16Bom(buf)) {
+    return { text: buf.subarray(2).toString('utf16le'), encoding: 'utf16le' };
+  }
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buf);
+    return { text, encoding: 'utf8' };
+  } catch {
+    // not UTF-8
+  }
+  try {
+    return { text: new TextDecoder('gb18030', { fatal: true }).decode(buf), encoding: 'gb18030' };
+  } catch {
+    return { text: buf.toString('utf8'), encoding: 'unknown encoding' };
+  }
 }
 
 function okText(text: string, metadata?: Record<string, unknown>): ToolResult {
@@ -198,14 +248,17 @@ async function execReadFile(
   }
 
   const buf = fs.readFileSync(filePath);
-  if (isBinaryBuffer(buf)) {
+  if (!hasUtf16Bom(buf) && isBinaryBuffer(buf)) {
     return errText(`Binary file detected (${stat.size} bytes) — cannot display as text: ${filePath}`);
   }
 
-  const rawText = buf.toString('utf8');
+  const { text: rawText, encoding } = decodeTextFile(buf);
   const allLines = rawText.split(/\r?\n/);
   const totalLines = allLines.length;
   const startLine = Math.max(1, Math.floor(Number(args.start_line ?? 1) || 1));
+  if (startLine > totalLines) {
+    return errText(`start_line ${startLine} is past the end of ${filePath} (${totalLines} lines).`);
+  }
   const requestedEnd =
     args.end_line !== undefined && Number(args.end_line) > 0
       ? Math.floor(Number(args.end_line))
@@ -228,7 +281,8 @@ async function execReadFile(
     actualEnd = ln;
   }
 
-  const header = `File: ${filePath} (lines ${startLine}-${actualEnd} of ${totalLines})`;
+  const encodingNote = encoding === 'utf8' ? '' : `, ${encoding}`;
+  const header = `File: ${filePath} (lines ${startLine}-${actualEnd} of ${totalLines}${encodingNote})`;
   const footer =
     actualEnd < totalLines
       ? `\n[... ${totalLines - actualEnd} more lines${truncatedByBytes ? ' (byte limit reached)' : ''}; pass start_line=${actualEnd + 1} to continue]`
@@ -267,63 +321,39 @@ async function execEditFile(
   const filePath = resolveToolPath(String(args.path), ctx.cwd);
   if (!fs.existsSync(filePath)) return errText(`File not found: ${filePath}`);
 
-  const original = fs.readFileSync(filePath, 'utf8');
-  const target = args.target;
-  const replacement = args.replacement;
+  const { text: original, encoding } = decodeTextFile(fs.readFileSync(filePath));
+  if (encoding !== 'utf8' && encoding !== 'utf16le') {
+    return errText(
+      `${filePath} is not UTF-8, so editing it here would corrupt it. Convert it to UTF-8 first or edit it with a shell script that keeps its encoding.`,
+    );
+  }
+
+  let target = args.target;
+  let replacement = args.replacement;
   const replaceAll = Boolean(args.replace_all);
 
-  // Count exact matches
-  let count = 0;
-  let searchIdx = 0;
-  while (true) {
-    const found = original.indexOf(target, searchIdx);
-    if (found === -1) break;
-    count++;
-    searchIdx = found + target.length;
+  // Models send \n; follow the file's own line endings when it uses CRLF
+  const hasCrlf = original.includes('\r\n');
+  const onlyCrlf = hasCrlf && !/(?:^|[^\r])\n/.test(original);
+  if (onlyCrlf || (hasCrlf && !original.includes(target))) {
+    target = target.replace(/\r?\n/g, '\r\n');
+    replacement = replacement.replace(/\r?\n/g, '\r\n');
   }
 
+  const parts = original.split(target);
+  const count = parts.length - 1;
   if (count === 0) {
-    // Also try CRLF-normalized matching if the file uses \r\n and target uses \n
-    const crlfTarget = target.includes('\r\n') ? target : target.replace(/\n/g, '\r\n');
-    if (crlfTarget !== target && original.includes(crlfTarget)) {
-      const crlfReplacement = replacement.replace(/\r?\n/g, '\r\n');
-      let crlfCount = 0;
-      let idx = 0;
-      while (true) {
-        const f = original.indexOf(crlfTarget, idx);
-        if (f === -1) break;
-        crlfCount++;
-        idx = f + crlfTarget.length;
-      }
-      if (crlfCount > 1 && !replaceAll) {
-        return errText(
-          `Target matched ${crlfCount} times in ${filePath}. Provide more surrounding context or set replace_all=true.`,
-        );
-      }
-      const updated = replaceAll
-        ? original.split(crlfTarget).join(crlfReplacement)
-        : original.replace(crlfTarget, () => crlfReplacement);
-      fs.writeFileSync(filePath, updated, 'utf8');
-      return okText(
-        `Edited ${filePath} (replaced ${replaceAll ? crlfCount : 1} occurrence${crlfCount === 1 ? '' : 's'}, preserved CRLF).`,
-      );
-    }
     return errText(`Target text not found in ${filePath}. Ensure exact whitespace and indentation.`);
   }
-
   if (count > 1 && !replaceAll) {
     return errText(
       `Target matched ${count} times in ${filePath}. Provide more surrounding lines for a unique match or set replace_all=true.`,
     );
   }
 
-  const updated = replaceAll
-    ? original.split(target).join(replacement)
-    : original.replace(target, () => replacement);
-  fs.writeFileSync(filePath, updated, 'utf8');
-  return okText(
-    `Edited ${filePath} (replaced ${replaceAll ? count : 1} occurrence${(replaceAll ? count : 1) === 1 ? '' : 's'}).`,
-  );
+  const updated = parts.join(replacement);
+  fs.writeFileSync(filePath, encoding === 'utf16le' ? `\uFEFF${updated}` : updated, encoding);
+  return okText(`Edited ${filePath} (replaced ${count} occurrence${count === 1 ? '' : 's'}).`);
 }
 
 async function execListDir(
@@ -699,33 +729,46 @@ async function execShell(
       ]
     : ['-c', `${command}\n__kc=$?\nprintf '\\n${cwdMarker}:%s\\n' "$PWD"\nexit $__kc`];
 
+  // Commands never need the agent's own model credentials
+  const childEnv = { ...(ctx.env ?? process.env) };
+  delete childEnv.KITSUNE_API_KEY;
+  delete childEnv.KITSUNE_API_HEADERS;
+
   return new Promise<ToolResult>((resolve) => {
     const child = spawn(shellCmd, shellArgs, {
       cwd: requestedCwd,
-      env: { ...(ctx.env ?? process.env) },
+      env: childEnv,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
+      // Own process group on POSIX so a timeout can stop the whole tree
+      detached: !isWin,
     });
 
-    let stdout = '';
-    let stderr = '';
+    const stdoutCollector = createOutputCollector(MAX_SHELL_OUTPUT * 2);
+    const stderrCollector = createOutputCollector(MAX_SHELL_OUTPUT * 2);
     let timedOut = false;
     let aborted = false;
     let settled = false;
 
     const killChild = () => {
-      try {
-        if (isWin && child.pid) {
-          const killer = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
-            stdio: 'ignore',
-            windowsHide: true,
-          });
-          killer.unref();
+      if (!child.pid) return;
+      if (isWin) {
+        // taskkill must see the parent alive to walk its children, so only fall back to child.kill()
+        const killer = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
+          stdio: 'ignore',
+          windowsHide: true,
+        });
+        killer.on('error', () => child.kill());
+        killer.unref();
+      } else {
+        try {
+          process.kill(-child.pid, 'SIGKILL');
+        } catch {
+          // already exited
         }
-        child.kill('SIGTERM');
-      } catch {
-        // ignore
       }
+      // A detached grandchild can keep the pipes open; do not wait for it
+      setTimeout(() => finalize(null), 2000).unref();
     };
 
     const timer = setTimeout(() => {
@@ -739,23 +782,16 @@ async function execShell(
     };
     ctx.signal?.addEventListener('abort', onAbort, { once: true });
 
-    const maxCollect = MAX_SHELL_OUTPUT * 2;
-    child.stdout.on('data', (chunk: Buffer) => {
-      if (stdout.length < maxCollect) {
-        stdout += chunk.toString('utf8');
-      }
-    });
-    child.stderr.on('data', (chunk: Buffer) => {
-      if (stderr.length < maxCollect) {
-        stderr += chunk.toString('utf8');
-      }
-    });
+    child.stdout.on('data', stdoutCollector.write);
+    child.stderr.on('data', stderrCollector.write);
 
     const finalize = (exitCode: number | null, errMessage?: string) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       ctx.signal?.removeEventListener('abort', onAbort);
+      let stdout = stdoutCollector.end();
+      const stderr = stderrCollector.end();
 
       // Extract tracked cwd marker from stdout
       const markerPrefix = `${cwdMarker}:`;

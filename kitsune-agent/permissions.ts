@@ -88,7 +88,8 @@ export function normalizePermissionMode(
 
 const DESTRUCTIVE_SHELL_PATTERNS: Array<{ pattern: RegExp; reason: string }> = [
   {
-    pattern: /\brm\s+(-[a-zA-Z]*r[a-zA-Z]*f|-[a-zA-Z]*f[a-zA-Z]*r|--recursive\s+--force)\b/i,
+    pattern:
+      /\brm\b(?=[^\n;|&]*\s(?:-[a-z]*r|--recursive\b))(?=[^\n;|&]*\s(?:-[a-z]*f|--force\b))/i,
     reason: 'Recursive forced deletion (rm -rf)',
   },
   {
@@ -96,7 +97,8 @@ const DESTRUCTIVE_SHELL_PATTERNS: Array<{ pattern: RegExp; reason: string }> = [
     reason: 'Recursive or forced file deletion',
   },
   {
-    pattern: /\b(format|mkfs(\.[a-z0-9]+)?|diskpart|fdisk|dd\s+if=|wipefs)\b/i,
+    pattern:
+      /\bformat(?:\.com)?\s+[a-z]:|\bdd\s+if=|\b(?:format-volume|clear-disk|mkfs(?:\.[a-z0-9]+)?|diskpart|fdisk|wipefs)\b/i,
     reason: 'Disk or filesystem formatting command',
   },
   {
@@ -104,7 +106,12 @@ const DESTRUCTIVE_SHELL_PATTERNS: Array<{ pattern: RegExp; reason: string }> = [
     reason: 'System shutdown/reboot command',
   },
   {
-    pattern: /\bgit\s+(reset\s+--hard|clean\s+-[a-zA-Z]*f|push\s+.*(--force|-f\b)|branch\s+-D)\b/i,
+    pattern: /\bgit\s+(?:reset\s+--hard|clean\s+-[a-z]*f|push\s+.*(?:--force|-f\b))/i,
+    reason: 'Destructive git operation',
+  },
+  {
+    // Case-sensitive: `-d` only deletes merged branches
+    pattern: /\bgit\s+branch\s+-D\b/,
     reason: 'Destructive git operation',
   },
   {
@@ -174,12 +181,20 @@ export function shellCommandEscapesWorkspace(
   if (!isPathInsideWorkspace(cwd, workspaceRoot, platform)) {
     return true;
   }
-  // Parent traversal like `../` or `..\` or `cd ..`
-  if (/(^|[\s"'`=;(&|])\.\.(?:[\\/]|$|\s)/m.test(command)) {
-    // Check if cwd is deeper than workspaceRoot; conservatively flag any `..` traversal when at root
-    // or any multi-level `..` traversal.
-    const rel = path.relative(path.resolve(workspaceRoot), path.resolve(cwd));
-    if (!rel || rel.startsWith('..') || /\.\.[\\/]\.\./.test(command)) {
+  // Follow `cd` through the command and resolve every token containing a `..` segment. Tokens are
+  // also checked against the starting cwd because a `cd` may be scoped to a subshell.
+  let virtualCwd = cwd;
+  let prevToken = '';
+  for (const rawToken of command.split(/[\s"'`;&|()<>=]+/)) {
+    const token = rawToken.replace(/\\/g, '/');
+    const isCdTarget = /^(?:cd|chdir|pushd|set-location|sl)$/i.test(prevToken);
+    prevToken = token;
+    if (!token || (!isCdTarget && !token.split('/').includes('..'))) continue;
+    const fromVirtual = path.resolve(virtualCwd, token);
+    if (!isPathInsideWorkspace(fromVirtual, workspaceRoot, platform)) return true;
+    if (isCdTarget) {
+      virtualCwd = fromVirtual;
+    } else if (!isPathInsideWorkspace(path.resolve(cwd, token), workspaceRoot, platform)) {
       return true;
     }
   }

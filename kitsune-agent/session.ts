@@ -123,7 +123,9 @@ export function buildDeterministicCompactionSummary(olderMessages: Message[]): s
     }
   }
   const joined = lines.join('\n');
-  return joined.length > 6000 ? `${joined.slice(0, 6000)}\n...[older summary truncated]` : joined;
+  return joined.length > 6000
+    ? `${joined.slice(0, 2000)}\n...[middle of summary truncated]...\n${joined.slice(-4000)}`
+    : joined;
 }
 
 /**
@@ -301,6 +303,7 @@ export class SessionStore {
     keepRecent?: number;
     aggressive?: boolean;
     summarizer?: (olderMessages: Message[]) => Promise<string>;
+    signal?: AbortSignal;
   }): Promise<{
     compacted: boolean;
     beforeCount: number;
@@ -369,7 +372,8 @@ export class SessionStore {
         if (!summary) {
           summary = buildDeterministicCompactionSummary(older);
         }
-      } catch {
+      } catch (err) {
+        if (opts.signal?.aborted) throw err;
         summary = buildDeterministicCompactionSummary(older);
       }
     } else {
@@ -406,7 +410,12 @@ export class SessionStore {
     };
   }
 
-  static load(sessionId: string, sessionsDir?: string): SessionStore | null {
+  /** `readOnly` skips crash repair, which appends to a file another process may still be writing. */
+  static load(
+    sessionId: string,
+    sessionsDir?: string,
+    opts?: { readOnly?: boolean },
+  ): SessionStore | null {
     const dir = sessionsDir ?? resolveSessionsDir();
     const safeId = sanitizeSessionId(sessionId);
     const filePath = path.join(dir, `${safeId}.jsonl`);
@@ -415,7 +424,7 @@ export class SessionStore {
     const raw = fs.readFileSync(filePath, 'utf8');
     // If an interrupted write left a partial line without trailing newline,
     // terminate it so future append-only writes never concatenate onto the broken line.
-    if (raw.length > 0 && !raw.endsWith('\n')) {
+    if (!opts?.readOnly && raw.length > 0 && !raw.endsWith('\n')) {
       try {
         fs.appendFileSync(filePath, '\n', 'utf8');
       } catch {
@@ -470,7 +479,7 @@ export class SessionStore {
     }
 
     // Repair dangling tool_calls at the tail of the session (e.g. crash before tool results were written)
-    if (messages.length > 0) {
+    if (!opts?.readOnly && messages.length > 0) {
       let lastNonToolIdx = messages.length - 1;
       while (lastNonToolIdx >= 0 && messages[lastNonToolIdx]?.role === 'tool') {
         lastNonToolIdx--;
@@ -550,7 +559,7 @@ export class SessionStore {
       : null;
 
     for (const id of files) {
-      const loaded = SessionStore.load(id, dir);
+      const loaded = SessionStore.load(id, dir, { readOnly: true });
       if (!loaded) continue;
       const meta = loaded.getMeta();
       if (filterCwd) {
