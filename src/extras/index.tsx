@@ -58,6 +58,11 @@ import {
 } from './PluginPackQuotaHud';
 import { RailUpdateBadge as RailUpdateBadgeInner, type RailUpdateBadgeProps } from './RailUpdateBadge';
 import { SystemExtras as SystemExtrasInner, type SystemExtrasProps } from './SystemExtras';
+import {
+  HomeUsageHeatmap as HomeUsageHeatmapInner,
+  type HomeUsageHeatmapProps,
+  type TrafficWsClient,
+} from './HomeUsageHeatmap';
 
 interface BoundaryProps {
   silent?: boolean;
@@ -307,6 +312,14 @@ export function PluginPackPanelModalHost(props: PluginPackPanelModalHostProps): 
   );
 }
 
+export function HomeUsageHeatmap(props: HomeUsageHeatmapProps): React.ReactElement {
+  return (
+    <ExtrasErrorBoundary silent>
+      <HomeUsageHeatmapInner {...props} />
+    </ExtrasErrorBoundary>
+  );
+}
+
 export { openPluginPanelModal, closePluginPanelModal };
 
 export type {
@@ -315,6 +328,7 @@ export type {
   AgentDispatchResultCardProps,
   AgentDispatchStageProps,
   AgentDispatchToolbarControlProps,
+  HomeUsageHeatmapProps,
   ModelShareCardActionProps,
   ModelShareHubActionProps,
   ModelShareModalProps,
@@ -331,4 +345,5 @@ export type {
   PluginPanelModalTab,
   RailUpdateBadgeProps,
   SystemExtrasProps,
+  TrafficWsClient,
 };

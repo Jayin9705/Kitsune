@@ -11,6 +11,7 @@
   --dim: #6f7079;
   --gold: #e8b96a;
   --gold-dim: #7a6034;
+  --btn-fg: #1a1509;
   --ok: #6fcf97;
   --warn: #e8c46a;
   --err: #e8735f;
@@ -31,6 +32,7 @@
   --dim: #8b8c95;
   --gold: #a2701b;
   --gold-dim: #d8c39b;
+  --btn-fg: #ffffff;
   --ok: #218a52;
   --warn: #9a6f10;
   --err: #b5402d;
@@ -122,7 +124,7 @@ button { font-family: inherit; }
 
 .btn {
   cursor: pointer; border-radius: 8px; padding: 6px 11px; font-size: 12px;
-  background: var(--gold); color: #1a1509; border: 1px solid var(--gold); font-weight: 600;
+  background: var(--gold); color: var(--btn-fg); border: 1px solid var(--gold); font-weight: 600;
 }
 .btn:hover:not(:disabled) { filter: brightness(1.08); }
 .btn:disabled { opacity: .45; cursor: not-allowed; }

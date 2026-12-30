@@ -62,8 +62,8 @@ export function buildTitleBarOverlay(
       : { color: '#00000000', symbolColor: '#e7e7ea', height: WIN_TITLE_BAR_OVERLAY_HEIGHT };
   }
   return theme === 'light'
-    ? { color: '#00000000', symbolColor: '#1f1e1c', height: WIN_TITLE_BAR_OVERLAY_HEIGHT }
-    : { color: '#00000000', symbolColor: '#eeebe5', height: WIN_TITLE_BAR_OVERLAY_HEIGHT };
+    ? { color: '#00000000', symbolColor: '#18181b', height: WIN_TITLE_BAR_OVERLAY_HEIGHT }
+    : { color: '#00000000', symbolColor: '#ecebe7', height: WIN_TITLE_BAR_OVERLAY_HEIGHT };
 }
 
 let cleanupWindowShortcut: (() => void) | null = null;

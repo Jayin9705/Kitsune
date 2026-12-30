@@ -81,6 +81,7 @@ export const V4_PHOSPHOR_LUCIDE_MAP = {
   'refresh-cw': 'arrows-clockwise',
   'maximize-2': 'arrows-out-simple',
   'panel-left': 'sidebar-simple',
+  'panel-left-close': 'sidebar-simple',
   square: 'stop',
 };
 
@@ -239,239 +240,468 @@ export function buildV4DesignCss() {
   src: url(./fonts/jetbrains-mono.woff2) format("woff2");
 }
 
-/* 1. Exact V4 Color Tokens (Light & Dark) mapped to existing app variables */
+/* 1. V4 Component Tokens derived from main's authentic default Light (paper) & Dark (graphite) themes,
+      plus built-in Satin-Gold themes (ivory-gold / obsidian-gold) and preset harmonization */
 :root {
-  --v4-shell: #f8f7f4;
-  --v4-canvas: #ffffff;
-  --v4-inset: #f6f5f2;
-  --v4-on: #ebe8e2;
-  --v4-line: #1f1e1c17;
-  --v4-line-2: #1f1e1c29;
-  --v4-ink: #1f1e1c;
-  --v4-ink-2: #54514b;
-  --v4-ink-3: #67635c;
-  --v4-clay: #a24825;
-  --v4-clay-fill: #b9562f;
-  --v4-clay-ink: #ffffff;
-  --v4-good: #2f7550;
-  --v4-bad: #b3362d;
-  --v4-scrim: #1f1e1c4d;
-  --v4-pop: 0 12px 32px -12px #1f1e1c40;
+  --th-fg-1: var(--th-fg);
+  --th-warn-fg: #1b1b1b;
+  --th-err-fg: #ffffff;
+  --v4-shell: var(--mx-canvas, var(--surface-1));
+  --v4-canvas: var(--mx-panel, var(--surface-0));
+  --v4-inset: #f5f5f6;
+  --v4-elev: var(--surface-elev);
+  --v4-on: var(--surface-3);
+  --v4-line: var(--edge-subtle);
+  --v4-line-2: var(--edge-default);
+  --v4-ink: var(--th-fg);
+  --v4-ink-2: var(--th-fg-2);
+  --v4-ink-3: var(--th-fg-4);
+  --v4-clay: var(--brand-cta-ink);
+  --v4-clay-fill: var(--brand-cta);
+  --v4-clay-ink: var(--brand-cta-fg);
+  --v4-sel: var(--brand-sel);
+  --v4-sel-h: var(--brand-sel-h);
+  --v4-sel-deep: var(--brand-sel-deep);
+  --v4-sel-deep-h: var(--brand-sel-deep-h);
+  --v4-good: var(--th-ok);
+  --v4-bad: var(--th-err);
+  --v4-slash-ink: #245aa3;
+  --v4-slash-tint: #2b6cc4;
+  --v4-slash-bg-op: 0.14;
+  --v4-slash-bd-op: 0.28;
+  --v4-git-dirty: #945b0a;
+  --v4-git-dirty-dot: #b8730e;
+  --v4-scrim: var(--th-overlay);
+  --v4-pop: var(--mx-shadow-float);
   --v4-sans: "Inter Variable", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif;
   --v4-mono: "JetBrains Mono Variable", "JetBrains Mono", Consolas, "Noto Sans CJK SC", monospace;
+}
 
-  /* Map onto existing Kitsune / Tailwind / MX variables */
-  --th-sidebar: var(--v4-shell);
-  --th-rail: var(--v4-shell);
-  --th-surface: var(--v4-canvas);
-  --th-panel: var(--v4-canvas);
-  --th-panel-alt: var(--v4-inset);
-  --th-raised: var(--v4-canvas);
-  --th-header: var(--v4-canvas);
-  --th-modal-bg: var(--v4-canvas);
-  --th-dropdown: var(--v4-canvas);
-  --th-inset: var(--v4-inset);
-  --th-fg: var(--v4-ink);
-  --th-fg-2: var(--v4-ink-2);
-  --th-fg-3: var(--v4-ink-3);
-  --th-fg-4: var(--v4-ink-3);
-  --th-edge: var(--v4-line);
-  --th-edge-h: var(--v4-line-2);
-  --th-control-bg: var(--v4-canvas);
-  --th-control-bg-h: var(--v4-inset);
-  --th-control-border: var(--v4-line-2);
-  --th-control-border-h: var(--v4-line-2);
-  --th-selected-bg: var(--v4-on);
-  --th-selected-bg-h: var(--v4-on);
-  --th-primary: var(--v4-clay-fill);
-  --th-primary-h: var(--v4-clay);
-  --th-primary-fg: var(--v4-clay-ink);
-  --th-ok: var(--v4-good);
-  --th-err: var(--v4-bad);
-  --th-overlay: var(--v4-scrim);
-
-  --surface-0: var(--v4-shell);
-  --surface-1: var(--v4-canvas);
-  --surface-2: var(--v4-inset);
-  --surface-3: var(--v4-on);
-  --surface-elev: var(--v4-canvas);
-  --edge-faint: var(--v4-line);
-  --edge-subtle: var(--v4-line);
-  --edge-default: var(--v4-line-2);
-  --edge-strong: var(--v4-line-2);
-  --layer-hover: color-mix(in srgb, var(--v4-ink) 5%, transparent);
-  --layer-active: var(--v4-on);
-  --layer-selected: var(--v4-on);
-  --layer-selected-h: var(--v4-on);
-  --brand-cta: var(--v4-clay-fill);
-  --brand-cta-ink: var(--v4-clay);
-  --brand-cta-fg: var(--v4-clay-ink);
-  --brand-sel: color-mix(in srgb, var(--v4-clay-fill) 14%, transparent);
-  --brand-sel-h: color-mix(in srgb, var(--v4-clay-fill) 22%, transparent);
-  --brand-sel-deep: color-mix(in srgb, var(--v4-clay-fill) 28%, transparent);
-  --brand-sel-ink: var(--v4-ink);
-  --focus-wash: color-mix(in srgb, var(--v4-clay-fill) 14%, transparent);
-  --focus-line: var(--v4-clay-fill);
-
-  --mx-canvas: var(--v4-canvas);
-  --mx-rail-bg: var(--v4-shell);
-  --mx-col-bg: var(--v4-shell);
-  --mx-hairline: var(--v4-line);
-  --mx-ink: var(--v4-ink);
-  --mx-ink-fg: var(--v4-canvas);
-  --mx-row-hover: color-mix(in srgb, var(--v4-ink) 5%, transparent);
-  --mx-row-on: var(--v4-on);
-  --mx-field: var(--v4-inset);
-  --mx-panel: var(--v4-canvas);
-  --mx-docs-bed: var(--v4-inset);
-  --mx-docs-card: var(--v4-canvas);
-  --mx-tab-on: var(--v4-ink);
-  --mx-ok: var(--v4-good);
-  --mx-danger: var(--v4-bad);
-  --mx-shadow-float: var(--v4-pop);
-  --mx-panel-shadow: var(--v4-pop);
-  --mx-list-w: 256px;
+/* Keep ONLY V4 layout dimensions on messenger shell — preserve main's authentic Light & Dark colors */
+html[data-shell="messenger"],
+html[data-shell="messenger"]:not([data-theme="dark"]),
+html[data-shell="messenger"][data-theme="dark"] {
+  --mx-list-w: 276px;
   --mx-side-w: 400px;
-  --mx-rail-w: 0px;
-  --tile-head-h: 44px;
+  --mx-rail-w: 56px;
+  --tile-head-h: 36px;
+  --mx-panel-shadow: none;
 }
 
 [data-theme="dark"],
 [data-theme=dark] {
-  --v4-shell: #1a1918;
-  --v4-canvas: #22211f;
-  --v4-inset: #2a2926;
-  --v4-on: #353330;
-  --v4-line: #fff8ec17;
-  --v4-line-2: #fff8ec2b;
-  --v4-ink: #eeebe5;
-  --v4-ink-2: #c2beb5;
-  --v4-ink-3: #a8a399;
-  --v4-clay: #e8936e;
-  --v4-clay-fill: #d97a52;
-  --v4-clay-ink: #1f1410;
-  --v4-good: #7dc29c;
-  --v4-bad: #ee8a80;
-  --v4-scrim: #0000008c;
-  --v4-pop: 0 12px 32px -8px #000000a6;
+  --th-warn-fg: #1b1b1b;
+  --th-err-fg: #1b1b1b;
+  --v4-inset: #2a2a2a;
+  --v4-slash-ink: #8ab8ea;
+  --v4-slash-tint: #4f8cd6;
+  --v4-slash-bg-op: 0.18;
+  --v4-slash-bd-op: 0.32;
+  --v4-git-dirty: #dfb05c;
+  --v4-git-dirty-dot: #e4b560;
 }
 
-/* Explicit preset palettes so Light, Solarized, and every Dark preset remain distinct */
-:root[data-theme-name="paper"] {
-  --v4-shell: #f8f7f4;
-  --v4-canvas: #ffffff;
-  --v4-inset: #f6f5f2;
-  --v4-on: #ebe8e2;
-  --v4-line: #1f1e1c17;
-  --v4-line-2: #1f1e1c29;
-  --v4-ink: #1f1e1c;
-  --v4-ink-2: #54514b;
-  --v4-ink-3: #67635c;
-  --v4-clay: #a24825;
-  --v4-clay-fill: #b9562f;
-  --v4-clay-ink: #ffffff;
-  --v4-good: #2f7550;
-  --v4-bad: #b3362d;
-}
+/* Built-in V4 harmonization for upstream presets (preserves their native --th-* / --surface-* tokens) */
 :root[data-theme-name="solarized-light"] {
-  --v4-shell: #eee8d5;
-  --v4-canvas: #fdf6e3;
   --v4-inset: #f5eeda;
   --v4-on: #e4ddca;
-  --v4-line: #002b361a;
-  --v4-line-2: #002b362e;
-  --v4-ink: #073642;
-  --v4-ink-2: #3d5a63;
-  --v4-ink-3: #586e75;
   --v4-clay: #00689f;
   --v4-clay-fill: #268bd2;
   --v4-clay-ink: #fdf6e3;
-  --v4-good: #438139;
-  --v4-bad: #cd4946;
-}
-:root[data-theme-name="graphite"] {
-  --v4-shell: #1a1918;
-  --v4-canvas: #22211f;
-  --v4-inset: #2a2926;
-  --v4-on: #353330;
-  --v4-line: #fff8ec17;
-  --v4-line-2: #fff8ec2b;
-  --v4-ink: #eeebe5;
-  --v4-ink-2: #c2beb5;
-  --v4-ink-3: #a8a399;
-  --v4-clay: #e8936e;
-  --v4-clay-fill: #d97a52;
-  --v4-clay-ink: #1f1410;
 }
 :root[data-theme-name="darcula"] {
-  --v4-shell: #262728;
-  --v4-canvas: #2b2b2b;
   --v4-inset: #303234;
   --v4-on: #3c3f41;
-  --v4-line: #ffffff14;
-  --v4-line-2: #ffffff26;
-  --v4-ink: #f0f1f2;
-  --v4-ink-2: #c9cfd5;
-  --v4-ink-3: #9aa0a6;
   --v4-clay: #ffad6b;
   --v4-clay-fill: #cc7832;
   --v4-clay-ink: #1e1307;
 }
 :root[data-theme-name="one-dark"] {
-  --v4-shell: #21252b;
-  --v4-canvas: #282c34;
   --v4-inset: #2f343e;
   --v4-on: #3a404c;
-  --v4-line: #abb2bf1c;
-  --v4-line-2: #abb2bf30;
-  --v4-ink: #e6ebf2;
-  --v4-ink-2: #c2c9d4;
-  --v4-ink-3: #929aa4;
   --v4-clay: #7cc0f7;
   --v4-clay-fill: #61afef;
   --v4-clay-ink: #081523;
 }
 :root[data-theme-name="dracula"] {
-  --v4-shell: #21222c;
-  --v4-canvas: #282a36;
   --v4-inset: #2f313f;
   --v4-on: #3c3f52;
-  --v4-line: #f8f8f217;
-  --v4-line-2: #f8f8f22b;
-  --v4-ink: #f8f8f2;
-  --v4-ink-2: #cfcfd9;
-  --v4-ink-3: #a1a5ba;
   --v4-clay: #caa6ff;
   --v4-clay-fill: #bd93f9;
   --v4-clay-ink: #170f26;
 }
 :root[data-theme-name="nord"] {
-  --v4-shell: #272c36;
-  --v4-canvas: #2e3440;
   --v4-inset: #353c4a;
   --v4-on: #434c5e;
-  --v4-line: #d8dee91a;
-  --v4-line-2: #d8dee92e;
-  --v4-ink: #eceff4;
-  --v4-ink-2: #c8d0dc;
-  --v4-ink-3: #979da9;
   --v4-clay: #9ccbd7;
   --v4-clay-fill: #88c0d0;
   --v4-clay-ink: #0c1a1f;
 }
 :root[data-theme-name="tokyo-night"] {
-  --v4-shell: #16161e;
-  --v4-canvas: #1a1b26;
   --v4-inset: #222334;
   --v4-on: #2c2f44;
-  --v4-line: #c0caf51a;
-  --v4-line-2: #c0caf52e;
-  --v4-ink: #e8ecfc;
-  --v4-ink-2: #b9c3e8;
-  --v4-ink-3: #929abc;
   --v4-clay: #94b6fb;
   --v4-clay-fill: #7aa2f7;
   --v4-clay-ink: #0a1226;
+}
+
+/* Built-in Satin-Gold Light Theme: 素玉鎏金 (Ivory Gold / 象牙ゴールド) */
+:root[data-theme-name="ivory-gold"] {
+  --th-surface: #fdfcfa;
+  --th-sidebar: #f4f2ed;
+  --surface-0: #fdfcfa;
+  --surface-1: #f4f2ed;
+  --surface-2: #f6f3ed;
+  --surface-3: #ece7dc;
+  --surface-elev: #ffffff;
+  --th-panel: #f6f3ed;
+  --th-panel-h: #ece7dc;
+  --th-panel-alt: #f5f2ec;
+  --th-inset: #f5f2ec;
+  --th-header: #fdfcfae6;
+  --th-modal-bg: #fdfcfa;
+  --th-dropdown: #ffffff;
+  --th-rail: #efece5;
+  --th-control-bg: #ffffff;
+  --th-control-bg-h: #f6f3ed;
+  --th-control-border: rgba(28, 24, 18, 0.16);
+  --th-control-border-h: rgba(28, 24, 18, 0.28);
+  --th-edge: rgba(28, 24, 18, 0.12);
+  --th-edge-h: rgba(28, 24, 18, 0.22);
+  --edge-faint: rgba(28, 24, 18, 0.06);
+  --edge-subtle: rgba(28, 24, 18, 0.08);
+  --edge-default: rgba(28, 24, 18, 0.15);
+  --edge-strong: rgba(28, 24, 18, 0.24);
+  --th-fg: #1c1a17;
+  --th-fg-1: #1c1a17;
+  --th-fg-2: #3f3c35;
+  --th-fg-3: #524e45;
+  --th-fg-4: #5c574d;
+  --th-fg-5: #746f64;
+  --th-fg-faint: #8e887c;
+  --th-fg-6: rgba(28, 26, 23, 0.34);
+  --composer-ink-body: #1c1a17;
+  --composer-ink-agent: #3f3c35;
+  --composer-ink-effort: #3f3c35;
+  --composer-ink-attach: #524e45;
+  --composer-ink-quiet: #746f64;
+  --accent: #8f6922;
+  --accent-text: #7c5a1a;
+  --accent-fg: #ffffff;
+  --accent-dim: rgba(143, 105, 34, 0.55);
+  --th-primary: #8f6922;
+  --th-primary-h: #7a581a;
+  --th-primary-fg: #ffffff;
+  --brand-cta: #8f6922;
+  --brand-cta-ink: #7c5a1a;
+  --brand-cta-fg: #ffffff;
+  --brand-cta-grad: linear-gradient(to bottom, #9c7428, #8f6922);
+  --brand-cta-grad-h: linear-gradient(to bottom, #89641f, #7a581a);
+  --brand-fill: #8f6922;
+  --brand-fill-fg: #ffffff;
+  --brand-accent: #8f6922;
+  --brand-accent-fg: #ffffff;
+  --brand-drag: #8f6922;
+  --brand-glow-a: rgba(143, 105, 34, 0.28);
+  --brand-glow-b: rgba(143, 105, 34, 0.14);
+  --brand-sel: rgba(143, 105, 34, 0.09);
+  --brand-sel-h: rgba(143, 105, 34, 0.14);
+  --brand-sel-deep: rgba(143, 105, 34, 0.12);
+  --brand-sel-deep-h: rgba(143, 105, 34, 0.18);
+  --brand-sel-ink: #1c1a17;
+  --focus-line: #8f6922;
+  --focus-ring: rgba(143, 105, 34, 0.32);
+  --focus-wash: rgba(143, 105, 34, 0.12);
+  --layer-hover: rgba(28, 26, 23, 0.055);
+  --layer-selected: #efeae0;
+  --layer-selected-h: #e7e0d2;
+  --layer-active: #e3dac8;
+  --th-selected-bg: #efeae0;
+  --th-selected-bg-h: #e7e0d2;
+  --pane-bg: #fdfcfa;
+  --tab-strip: #efece5;
+  --th-ok: #217a4d;
+  --th-ok-fg: #ffffff;
+  --th-warn: #9c6d14;
+  --th-warn-fg: #ffffff;
+  --th-err: #b83a32;
+  --th-err-fg: #ffffff;
+  --th-info: #2563c2;
+  --term-bg: #fdfcfa;
+  --term-fg: #2a2722;
+  --term-cursor: #8f6922;
+  --term-cursor-accent: #fdfcfa;
+  --term-selection: rgba(143, 105, 34, 0.24);
+  --syn-keyword: #8f6922;
+  --syn-string: #217a4d;
+  --syn-number: #9c6d14;
+  --syn-comment: #746f64;
+  --syn-func: #2563c2;
+  --syn-type: #7c5a1a;
+  --syn-meta: #5c574d;
+  --v4-shell: #f4f2ed;
+  --v4-canvas: #fdfcfa;
+  --v4-inset: #f5f2ec;
+  --v4-elev: #ffffff;
+  --v4-on: #ebe6db;
+  --v4-line: rgba(28, 24, 18, 0.08);
+  --v4-line-2: rgba(28, 24, 18, 0.15);
+  --v4-ink: #1c1a17;
+  --v4-ink-2: #4f4b43;
+  --v4-ink-3: #706b60;
+  --v4-clay: #7c5a1a;
+  --v4-clay-fill: #8f6922;
+  --v4-clay-ink: #ffffff;
+  --v4-sel: rgba(143, 105, 34, 0.09);
+  --v4-sel-h: rgba(143, 105, 34, 0.14);
+  --v4-sel-deep: #eee8da;
+  --v4-sel-deep-h: #e6decb;
+  --v4-good: #217a4d;
+  --v4-bad: #b83a32;
+}
+
+/* Built-in Satin-Gold Dark Theme: 墨玉鎏金 (Obsidian Gold / 黒曜ゴールド) */
+:root[data-theme-name="obsidian-gold"] {
+  --th-surface: #151619;
+  --th-sidebar: #0e0f11;
+  --surface-0: #151619;
+  --surface-1: #0e0f11;
+  --surface-2: #1c1d21;
+  --surface-3: #25262b;
+  --surface-elev: #222328;
+  --th-panel: #1c1d21;
+  --th-panel-h: #25262b;
+  --th-panel-alt: #191a1e;
+  --th-inset: #1c1d21;
+  --th-header: #151619cc;
+  --th-modal-bg: #18191d;
+  --th-dropdown: #222328;
+  --th-rail: #0b0c0e;
+  --th-control-bg: #1c1d21;
+  --th-control-bg-h: #25262b;
+  --th-control-border: rgba(245, 232, 200, 0.15);
+  --th-control-border-h: rgba(245, 232, 200, 0.26);
+  --th-edge: rgba(245, 232, 200, 0.10);
+  --th-edge-h: rgba(245, 232, 200, 0.20);
+  --edge-faint: rgba(245, 232, 200, 0.06);
+  --edge-subtle: rgba(245, 232, 200, 0.08);
+  --edge-default: rgba(245, 232, 200, 0.15);
+  --edge-strong: rgba(245, 232, 200, 0.24);
+  --th-fg: #f0eee9;
+  --th-fg-1: #f0eee9;
+  --th-fg-2: #c9c5bc;
+  --th-fg-3: #b3afa6;
+  --th-fg-4: #a6a29a;
+  --th-fg-5: #848078;
+  --th-fg-faint: #6a6760;
+  --th-fg-6: rgba(240, 238, 233, 0.30);
+  --composer-ink-body: #f0eee9;
+  --composer-ink-agent: #c9c5bc;
+  --composer-ink-effort: #c9c5bc;
+  --composer-ink-attach: #b3afa6;
+  --composer-ink-quiet: #848078;
+  --accent: #cfa660;
+  --accent-text: #e2be7d;
+  --accent-fg: #14110a;
+  --accent-dim: rgba(207, 166, 96, 0.55);
+  --th-primary: #cfa660;
+  --th-primary-h: #deb874;
+  --th-primary-fg: #14110a;
+  --brand-cta: #cfa660;
+  --brand-cta-ink: #e2be7d;
+  --brand-cta-fg: #14110a;
+  --brand-cta-grad: linear-gradient(to bottom, #dab26d, #cfa660);
+  --brand-cta-grad-h: linear-gradient(to bottom, #e2be7d, #deb874);
+  --brand-fill: #cfa660;
+  --brand-fill-fg: #14110a;
+  --brand-accent: #cfa660;
+  --brand-accent-fg: #14110a;
+  --brand-drag: #cfa660;
+  --brand-glow-a: rgba(207, 166, 96, 0.32);
+  --brand-glow-b: rgba(207, 166, 96, 0.16);
+  --brand-sel: rgba(207, 166, 96, 0.12);
+  --brand-sel-h: rgba(207, 166, 96, 0.18);
+  --brand-sel-deep: rgba(207, 166, 96, 0.16);
+  --brand-sel-deep-h: rgba(207, 166, 96, 0.23);
+  --brand-sel-ink: #f0eee9;
+  --focus-line: #cfa660;
+  --focus-ring: rgba(207, 166, 96, 0.36);
+  --focus-wash: rgba(207, 166, 96, 0.16);
+  --layer-hover: rgba(245, 232, 200, 0.06);
+  --layer-selected: #23211b;
+  --layer-selected-h: #2b2820;
+  --layer-active: #322e24;
+  --th-selected-bg: #23211b;
+  --th-selected-bg-h: #2b2820;
+  --pane-bg: #151619;
+  --tab-strip: #1c1d21;
+  --th-ok: #63c494;
+  --th-ok-fg: #0f1813;
+  --th-warn: #e2b45d;
+  --th-warn-fg: #1a150b;
+  --th-err: #e87d78;
+  --th-err-fg: #1b1111;
+  --th-info: #7db2f0;
+  --term-bg: #151619;
+  --term-fg: #e5e2db;
+  --term-cursor: #cfa660;
+  --term-cursor-accent: #151619;
+  --term-selection: rgba(207, 166, 96, 0.26);
+  --syn-keyword: #cfa660;
+  --syn-string: #63c494;
+  --syn-number: #e2b45d;
+  --syn-comment: #848078;
+  --syn-func: #7db2f0;
+  --syn-type: #e2be7d;
+  --syn-meta: #a6a29a;
+  --v4-shell: #0e0f11;
+  --v4-canvas: #151619;
+  --v4-inset: #1c1d21;
+  --v4-elev: #222328;
+  --v4-on: #25262b;
+  --v4-line: rgba(245, 232, 200, 0.08);
+  --v4-line-2: rgba(245, 232, 200, 0.15);
+  --v4-ink: #f0eee9;
+  --v4-ink-2: #c4c0b7;
+  --v4-ink-3: #8c8880;
+  --v4-clay: #e2be7d;
+  --v4-clay-fill: #cfa660;
+  --v4-clay-ink: #14110a;
+  --v4-sel: rgba(207, 166, 96, 0.12);
+  --v4-sel-h: rgba(207, 166, 96, 0.18);
+  --v4-sel-deep: #232019;
+  --v4-sel-deep-h: #2b271e;
+  --v4-good: #63c494;
+  --v4-bad: #e87d78;
+}
+
+/* Messenger shell + rail/column warm-gold harmonization for built-in Satin-Gold themes */
+html[data-shell="messenger"][data-theme-name="ivory-gold"],
+html[data-shell="messenger"][data-theme-name="obsidian-gold"] {
+  --mx-canvas: var(--surface-1);
+  --mx-panel: var(--surface-0);
+  --mx-hairline: var(--edge-subtle);
+  --mx-badge: var(--brand-cta);
+  --mx-tab-on: var(--brand-cta);
+  --mx-ink: var(--th-primary);
+  --mx-ink-fg: var(--th-primary-fg);
+  --mx-row-on: var(--th-selected-bg);
+  --mx-field: var(--surface-2);
+  --mx-ok: var(--th-ok);
+  --mx-danger: var(--th-err);
+}
+html[data-shell="messenger"][data-theme-name="ivory-gold"] .mx-rail,
+html[data-shell="messenger"][data-theme-name="obsidian-gold"] .mx-rail {
+  --mx-rail-bg: var(--th-rail, var(--surface-1));
+  --mx-rail-hover: var(--layer-hover);
+  --mx-rail-on: var(--th-selected-bg);
+}
+html[data-shell="messenger"][data-theme-name="ivory-gold"] .mx-col,
+html[data-shell="messenger"][data-theme-name="obsidian-gold"] .mx-col {
+  --mx-col-bg: var(--surface-1);
+  --mx-col-hover: var(--layer-hover);
+  --mx-col-on-hover: var(--th-selected-bg-h);
+}
+
+/* Preserve obsidian-gold text ladder inside sidebar/topbar/dock (overrides base dark warm-beige descendant rule) */
+[data-theme="dark"][data-theme-name="obsidian-gold"] :where([data-sidebar-column],[data-app-topbar],[data-dock-column]:not([data-dock-reading])) {
+  --th-fg: #f0eee9;
+  --th-fg-1: #f0eee9;
+  --th-fg-2: #c9c5bc;
+  --th-fg-3: #b3afa6;
+  --th-fg-4: #a6a29a;
+  --th-fg-5: #848078;
+  --th-fg-faint: #6a6760;
+}
+
+/* Bridge custom JSON themes (.kitsune-data/home/themes/*.json) into V4 tokens without overriding explicit JSON --v4-* overrides */
+:root:where([data-theme-name]:not([data-theme-name="paper"]):not([data-theme-name="solarized-light"]):not([data-theme-name="ivory-gold"]):not([data-theme-name="graphite"]):not([data-theme-name="darcula"]):not([data-theme-name="one-dark"]):not([data-theme-name="dracula"]):not([data-theme-name="nord"]):not([data-theme-name="tokyo-night"]):not([data-theme-name="obsidian-gold"])) {
+  --v4-shell: var(--surface-1);
+  --v4-canvas: var(--surface-0);
+  --v4-inset: var(--surface-2);
+  --v4-elev: var(--surface-elev);
+  --v4-on: var(--surface-3);
+  --v4-ink: var(--th-fg);
+  --v4-ink-2: var(--th-fg-2);
+  --v4-ink-3: var(--th-fg-3);
+  --v4-ink-4: var(--th-fg-4);
+  --v4-clay: var(--accent-text);
+  --v4-clay-fill: var(--accent);
+  --v4-clay-ink: var(--accent-fg);
+  --v4-line: color-mix(in srgb, var(--th-fg) 9%, transparent);
+  --v4-line-2: color-mix(in srgb, var(--th-fg) 16%, transparent);
+  --v4-sel: color-mix(in srgb, var(--accent) 12%, transparent);
+  --v4-sel-h: color-mix(in srgb, var(--accent) 18%, transparent);
+  --v4-sel-deep: color-mix(in srgb, var(--accent) 15%, transparent);
+  --v4-sel-deep-h: color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+/* Refined Settings navigation active pill (replaces high-glare inverted bg-fg slab) */
+[data-settings-page][aria-current]:not([aria-current="false"]) {
+  background: var(--v4-sel-deep, var(--v4-on)) !important;
+  color: var(--v4-ink) !important;
+  box-shadow: inset 0 0 0 1px var(--v4-line-2);
+}
+
+/* 1b. Hard Contrast Safety Guards (fix hardcoded #fff / text-white on light-in-dark theme controls) */
+.lite-btn-switch,
+.mx-rail-hint-ok,
+.mx-side-rail .mx-talk-count,
+.mx-side-rail .mx-setup-count,
+.mx-auto-save,
+.mx-top-talk-count,
+.mx-wsp-editor-btn.is-primary,
+.mx-tr-swipe-act.is-snooze,
+.mx-bar-done {
+  color: var(--brand-cta-fg, var(--th-primary-fg, #ffffff)) !important;
+}
+.mx-docs-card.is-picked .mx-docs-cover:after {
+  color: var(--th-primary-fg, #ffffff) !important;
+}
+.mx-docs-pswitch-track.is-on .mx-docs-pswitch-knob {
+  background: var(--brand-cta-fg, var(--th-primary-fg, #ffffff)) !important;
+}
+.mx-tr-badge.is-p0,
+.mx-tr-btn.is-danger,
+.mx-tr-dock-btn.is-danger,
+.mx-btn-danger {
+  color: var(--th-err-fg, #ffffff) !important;
+}
+.bg-\\[var\\(--brand-cta\\)\\].text-white {
+  color: var(--brand-cta-fg, var(--th-primary-fg, #ffffff)) !important;
+}
+.bg-\\[var\\(--accent\\)\\].text-white,
+.bg-\\[var\\(--th-accent\\)\\].text-white {
+  color: var(--accent-fg, var(--th-primary-fg, #ffffff)) !important;
+}
+.bg-\\[var\\(--th-ok\\)\\].text-white {
+  color: var(--th-ok-fg, #ffffff) !important;
+}
+.bg-\\[var\\(--th-warn\\)\\].text-white {
+  color: var(--th-warn-fg, #ffffff) !important;
+}
+.bg-\\[var\\(--th-err\\)\\].text-white {
+  color: var(--th-err-fg, #ffffff) !important;
+}
+[style*="var(--th-primary)"].text-white {
+  color: var(--th-primary-fg, #ffffff) !important;
+}
+[style*="var(--th-warn)"].text-white {
+  color: var(--th-warn-fg, #ffffff) !important;
+}
+
+/* 1c. Soft Blue Slash Command Chips (/swarm, pinned skills, sent-message /cmd) */
+[data-slash-chip],
+[data-composer="skill-pins"] [data-slash-chip] {
+  background: color-mix(in srgb, var(--v4-slash-tint) 14%, transparent) !important;
+  color: var(--v4-slash-ink) !important;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--v4-slash-tint) 28%, transparent);
+}
+[data-theme="dark"] [data-slash-chip],
+[data-theme="dark"] [data-composer="skill-pins"] [data-slash-chip] {
+  background: color-mix(in srgb, var(--v4-slash-tint) 18%, transparent) !important;
+  color: var(--v4-slash-ink) !important;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--v4-slash-tint) 32%, transparent);
 }
 
 /* 2. Typography & Tabular Numerals */
@@ -531,423 +761,97 @@ pre,
   filter: invert(1) hue-rotate(180deg);
 }
 
-/* 5. Unified 256px V4 Sidebar + Outer 36px Window Bar + Inner Conversation Layer */
-.mx-desk {
-  --mx-rail-w: 0px !important;
-  --mx-caption-pad: 36px !important;
-  padding-top: 36px !important;
-  background: var(--v4-shell) !important;
+/* 5. Native Three-Column Frame (.mx-rail + .mx-col + .mx-stage) preserving main & theme tokens */
+.mx-rail-mark svg.v4-i {
+  width: 20px;
+  height: 20px;
 }
-.mx-desk::after {
-  display: none !important;
+
+.mx-col,
+html[data-shell="messenger"] .mx-col,
+html[data-shell="messenger"][data-theme="dark"] .mx-col {
+  width: var(--mx-list-w, 276px);
 }
-.mx-desk-air {
-  height: 36px !important;
-  display: block !important;
-  background: var(--v4-shell) !important;
-  -webkit-app-region: drag !important;
-  pointer-events: auto !important;
-  z-index: 10 !important;
+.mx-col .mx-search,
+html[data-shell="messenger"] .mx-col .mx-search,
+html[data-shell="messenger"][data-theme="dark"] .mx-col .mx-search {
+  border-radius: 8px;
+  background: var(--v4-inset);
+  border: 1px solid var(--v4-line);
+  color: var(--v4-ink-3);
 }
+.mx-col .mx-search input {
+  min-width: 0;
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mx-col .mx-search input::placeholder {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mx-col .mx-search:hover,
+html[data-shell="messenger"][data-theme="dark"] .mx-col .mx-search:hover {
+  background: var(--v4-inset);
+  border-color: var(--v4-line-2);
+}
+.mx-col .mx-search:focus-within,
+html[data-shell="messenger"][data-theme="dark"] .mx-col .mx-search:focus-within {
+  background: var(--v4-canvas);
+  border-color: var(--v4-clay-fill);
+  box-shadow: 0 0 0 3px var(--focus-wash);
+}
+.mx-col .wl-sidebar {
+  flex: 1 1 0%;
+  min-height: 0;
+  width: 100%;
+  max-width: 100%;
+  overflow: hidden;
+  background: transparent;
+  border: 0;
+  margin-top: 0;
+  padding-top: 0;
+  box-sizing: border-box;
+}
+.mx-col .wl-sidebar .wl-search {
+  border-radius: 8px;
+  background: var(--v4-inset);
+  border: 1px solid var(--v4-line);
+}
+.mx-col [data-mx-list-scroll] {
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
+}
+
 .mx-stage,
 [data-tour="stage"] {
-  margin: 0 8px 0 4px !important;
-  border-radius: 12px 12px 0 0 !important;
+  margin: 8px 8px 8px 0 !important;
+  border-radius: 10px !important;
   border: 1px solid var(--v4-line) !important;
-  border-bottom: 0 !important;
-  background: var(--v4-canvas) !important;
+  background: var(--mx-panel, var(--v4-canvas)) !important;
   box-shadow: none !important;
   overflow: hidden !important;
 }
-html[data-v4-sidebar-folded="true"] .mx-col {
-  display: none !important;
-}
-html[data-v4-sidebar-folded="true"] .mx-stage,
-html[data-v4-sidebar-folded="true"] [data-tour="stage"] {
+.mx-col[data-folded] ~ .mx-stage,
+.mx-col[data-mx-peek] ~ .mx-stage {
   margin-left: 8px !important;
 }
-.v4-top-brand {
-  position: fixed;
-  top: 0;
-  left: 0;
-  height: 36px;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 0 10px;
-  z-index: 1300;
-  -webkit-app-region: no-drag !important;
-  pointer-events: auto !important;
+.mx-side:not([data-folded]) {
+  margin: 8px 8px 8px 0 !important;
+  border-radius: 10px;
+  border: 1px solid var(--v4-line);
+  box-shadow: none;
 }
-.mx-rail {
+.mx-side[data-folded] {
+  margin: 0 !important;
+  border: 0 !important;
   width: 0 !important;
-  min-width: 0 !important;
-  max-width: 0 !important;
-  padding: 0 !important;
-  margin: 0 !important;
-  border: 0 !important;
-  overflow: hidden !important;
-  opacity: 0 !important;
-  pointer-events: none !important;
-  position: absolute !important;
-  left: 0;
-  top: 0;
-}
-.mx-col {
-  width: 252px !important;
-  min-width: 252px !important;
-  max-width: 252px !important;
-  height: 100% !important;
-  box-sizing: border-box !important;
-  background: var(--v4-shell) !important;
-  border-right: 0 !important;
-  padding: 4px 8px 8px !important;
-  display: flex !important;
-  flex-direction: column !important;
-  min-height: 0 !important;
-  overflow: hidden !important;
-  position: relative;
-}
-.mx-col-place {
-  display: flex !important;
-  flex-direction: column !important;
-  flex: 1 1 0% !important;
-  min-height: 0 !important;
-  width: 100% !important;
-  max-width: 100% !important;
-  overflow: hidden !important;
-  background: transparent !important;
-}
-.mx-col .wl-sidebar {
-  flex: 1 1 0% !important;
-  min-height: 0 !important;
-  width: 100% !important;
-  max-width: 100% !important;
-  overflow: hidden !important;
-  background: transparent !important;
-  border: 0 !important;
-  border-top: 1px solid var(--v4-line) !important;
-  margin-top: 4px !important;
-  padding-top: 8px !important;
-  box-sizing: border-box !important;
-}
-.mx-col .wl-sidebar .wl-ws-bar {
-  padding: 2px 0 8px !important;
-}
-.mx-col .wl-sidebar .wl-ws-menu {
-  left: 0 !important;
-  right: 0 !important;
-}
-.mx-col .wl-sidebar > :not(.wl-ws-bar) {
-  padding-left: 0 !important;
-  padding-right: 0 !important;
-  margin-left: 0 !important;
-  margin-right: 0 !important;
-  max-width: 100% !important;
-  box-sizing: border-box !important;
-}
-/* Ensure native .mx-col right edge / Worklog inner scroller never leaves a blank vertical gap */
-.mx-col .wl-sidebar [class*="list"],
-.mx-col .wl-sidebar [class*="scroll"],
-.mx-col .wl-sidebar [class*="foot"],
-.mx-col .wl-sidebar [class*="auto"] {
-  width: 100% !important;
-  max-width: 100% !important;
-  box-sizing: border-box !important;
-}
-/* Keep Worklog search icon fixed and input flexible (prevent icon expanding to 100% width) */
-.mx-col .wl-sidebar .wl-search-box,
-.mx-col .wl-sidebar .wl-search-wrap,
-.mx-col .wl-sidebar .wl-search {
-  display: flex !important;
-  align-items: center !important;
-  gap: 8px !important;
-  width: 100% !important;
-  max-width: 100% !important;
-  box-sizing: border-box !important;
-}
-.mx-col .wl-sidebar .wl-search svg,
-.mx-col .wl-sidebar .wl-search-icon {
-  width: 14px !important;
-  height: 14px !important;
-  min-width: 14px !important;
-  max-width: 14px !important;
-  flex: 0 0 14px !important;
-}
-.mx-col .wl-sidebar .wl-search input,
-.mx-col .wl-sidebar .wl-search-input {
-  flex: 1 1 0% !important;
-  min-width: 0 !important;
-  width: auto !important;
-}
-.mx-col .wl-sidebar .wl-ws-trigger {
-  height: 32px !important;
-  border-radius: 7px !important;
-}
-.mx-col [data-mx-list-scroll] {
-  min-width: 0 !important;
-  width: 100% !important;
-  box-sizing: border-box !important;
-}
-/* Hide legacy "会话" / "● 本机" header while keeping [data-mx-local-new] mounted for proxying */
-.mx-col-head,
-.mx-col-title,
-.mx-col-space {
-  height: 0 !important;
-  min-height: 0 !important;
-  margin: 0 !important;
-  padding: 0 !important;
-  overflow: hidden !important;
-  opacity: 0 !important;
-  pointer-events: none !important;
-  position: absolute !important;
-  border: 0 !important;
-}
-.mx-search {
-  height: 30px !important;
-  min-height: 30px !important;
-  margin: 4px 0 8px !important;
-  padding: 0 8px !important;
-  border-radius: 7px !important;
-  background: var(--v4-inset) !important;
-  color: var(--v4-ink-2) !important;
-  border: 1px solid var(--v4-line) !important;
-}
-.mx-col:not([data-v4-search-open="true"]) .mx-search {
-  display: none !important;
 }
 .mx-conv {
-  background: var(--v4-canvas);
-}
-.mx-side-door {
-  display: none !important;
-}
-
-/* V4 Unified Sidebar Chrome (mounted by kitsune-v4-runtime.js, proxies to live React controls) */
-.v4-side-head {
-  height: 40px;
-  min-height: 40px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 0 2px 0 8px;
-  flex: none;
-  -webkit-app-region: no-drag !important;
-}
-.v4-side-brand-img {
-  width: 20px;
-  height: 20px;
-  border-radius: 5px;
-  flex: none;
-  object-fit: cover;
-}
-.v4-side-brand-name {
-  font-size: 14px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
-  color: var(--v4-ink);
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.v4-side-icon-btn {
-  width: 28px;
-  height: 28px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border: 0;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--v4-ink-2);
-  cursor: pointer;
-  flex: none;
-  -webkit-app-region: no-drag;
-}
-.v4-side-icon-btn:hover {
-  background: var(--layer-hover);
-  color: var(--v4-ink);
-}
-.v4-side-icon-btn svg {
-  width: 16px;
-  height: 16px;
-  fill: currentColor;
-}
-.v4-side-nav {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  margin-bottom: 8px;
-  flex: none !important;
-  position: relative;
-  z-index: 2;
-  -webkit-app-region: no-drag !important;
-}
-.v4-side-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  height: 30px;
-  padding: 0 8px;
-  border: 0;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--v4-ink-2);
-  font-family: var(--v4-sans);
-  font-size: 13px;
-  text-align: left;
-  cursor: pointer;
-  flex: none;
-  -webkit-app-region: no-drag !important;
-  transition: background-color 0.12s ease, color 0.12s ease;
-}
-.v4-side-row.is-strong {
-  color: var(--v4-ink);
-}
-.v4-side-row:hover {
-  background: var(--layer-hover);
-  color: var(--v4-ink);
-}
-.v4-side-row[aria-expanded="true"] {
-  background: var(--v4-on);
-  color: var(--v4-ink);
-}
-.v4-side-row svg {
-  width: 16px;
-  height: 16px;
-  fill: currentColor;
-  flex: none;
-}
-.v4-side-row-label {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.v4-side-row-kbd {
-  font-family: var(--v4-sans);
-  font-size: 12px;
-  color: var(--v4-ink-3);
-  flex: none;
-}
-.v4-side-foot {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  margin-top: auto;
-  padding-top: 6px;
-  flex: none;
-  position: relative;
-}
-.v4-more-menu {
-  position: fixed;
-  z-index: 1250;
-  min-width: 196px;
-  padding: 5px;
-  border-radius: 11px;
-  border: 1px solid var(--v4-line-2);
-  background: var(--v4-canvas);
-  box-shadow: var(--v4-pop);
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
-.v4-more-menu[hidden] {
-  display: none !important;
-}
-.v4-more-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  height: 30px;
-  padding: 0 8px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--v4-ink);
-  font-family: var(--v4-sans);
-  font-size: 13px;
-  text-align: left;
-  cursor: pointer;
-}
-.v4-more-item:hover {
-  background: var(--layer-hover);
-}
-
-/* V4 lent-stage (extensions / dispatch) back button */
-.v4-lent-head-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  max-width: 1080px;
-  margin: 0 auto;
-}
-.v4-lent-head-row .mx-col-title {
-  position: static !important;
-  height: auto !important;
-  opacity: 1 !important;
-  overflow: visible !important;
-  margin: 0;
-}
-.v4-ext-back {
-  display: inline-flex;
-  align-items: center;
-  height: 30px;
-  padding: 0 10px;
-  border: 1px solid var(--v4-line);
-  border-radius: 7px;
-  background: transparent;
-  color: var(--v4-ink);
-  font-family: var(--v4-sans);
-  font-size: 12.5px;
-  cursor: pointer;
-  flex: none;
-  -webkit-app-region: no-drag;
-}
-.v4-ext-back:hover {
-  background: var(--layer-hover);
-  border-color: var(--v4-line-2);
-}
-[data-mx-stage="items"],
-[data-mx-stage="workspaces"],
-[data-mx-stage="dispatch"] {
-  display: flex !important;
-  flex-direction: column !important;
-  min-height: 0 !important;
-  min-width: 0 !important;
-  height: 100% !important;
-  overflow: hidden !important;
-}
-[data-mx-stage="items"] > :not([data-v4-stage-back-bar]),
-[data-mx-stage="workspaces"] > :not([data-v4-stage-back-bar]),
-[data-mx-stage="dispatch"] > :not([data-v4-stage-back-bar]) {
-  flex: 1 1 0% !important;
-  min-height: 0 !important;
-  min-width: 0 !important;
-}
-.v4-stage-back-bar {
-  display: flex !important;
-  align-items: center !important;
-  width: 100% !important;
-  height: 44px !important;
-  min-height: 44px !important;
-  max-height: 44px !important;
-  padding: 0 12px 0 14px !important;
-  border-bottom: 1px solid var(--v4-line) !important;
-  background: var(--v4-canvas) !important;
-  flex: none !important;
-  box-sizing: border-box !important;
-  -webkit-app-region: no-drag !important;
-  position: relative;
-  z-index: 2;
-}
-html[data-v4-tools-open="true"] .v4-stage-back-bar {
-  padding-right: 12px !important;
+  background: var(--mx-panel, var(--v4-canvas));
 }
 
 /* Section heads styled as V4 .cap */
@@ -962,67 +866,37 @@ html[data-v4-tools-open="true"] .v4-stage-back-bar {
   color: var(--v4-ink-3);
 }
 
-/* Inner 44px Conversation Top Bar & Flat Solo-Strip Tabs (sits inside inner stage below 36px window bar) */
-[data-testid="solo-strip"] {
-  height: 44px !important;
-  min-height: 44px !important;
-  max-height: 44px !important;
-  padding: 0 10px 0 14px !important;
-  border-bottom: 1px solid var(--v4-line) !important;
-  background: var(--v4-canvas) !important;
-  display: flex !important;
-  align-items: center !important;
-  gap: 4px !important;
-  box-sizing: border-box !important;
-  -webkit-app-region: no-drag !important;
-}
-html[data-v4-tools-open="true"] [data-testid="solo-strip"] {
-  padding-right: 10px !important;
-}
-[data-testid="solo-strip"] button,
-[data-testid="solo-strip"] [role="tab"] {
+/* Low-intrusion unfold button in solo-strip (visible only while .mx-col[data-folded]) */
+[data-v4-unfold-col] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  align-self: center;
+  width: 26px;
+  height: 26px;
+  margin: 0 4px 0 6px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--v4-ink-2);
+  opacity: 1 !important;
+  cursor: pointer;
+  flex: none;
   -webkit-app-region: no-drag;
+  transition: background-color 0.14s ease, color 0.14s ease;
 }
-[data-testid="solo-strip"] [role="tablist"] {
-  align-self: stretch;
-  display: flex;
-  align-items: stretch;
-  min-width: 0;
-  gap: 0;
+[data-v4-unfold-col]:hover {
+  background: var(--layer-hover);
+  color: var(--v4-ink);
 }
-[data-testid="solo-strip"] [role="tab"] {
-  background: transparent !important;
-  border: 0 !important;
-  box-shadow: none !important;
-  border-radius: 0 !important;
-  position: relative;
-  color: var(--v4-ink-3);
-}
-[data-testid="solo-strip"] [role="tab"][aria-selected="true"] {
-  color: var(--v4-ink) !important;
-  font-weight: 500;
-}
-[data-testid="solo-strip"]:not([data-v4-single-tab="true"]) [role="tab"][aria-selected="true"]::after {
-  content: "";
-  position: absolute;
-  left: 10px;
-  right: 10px;
-  bottom: -1px;
-  height: 2px;
-  background: var(--v4-ink);
-}
-/* Single session: plain 13px/600 title, hide close (×) & new (+) buttons */
-[data-testid="solo-strip"][data-v4-single-tab="true"] [role="tab"] {
-  font-size: 13px !important;
-  font-weight: 600 !important;
-  color: var(--v4-ink) !important;
-  padding-left: 0 !important;
-  padding-right: 8px !important;
-  max-width: none !important;
-}
-[data-testid="solo-strip"][data-v4-single-tab="true"] [role="tab"] button,
-[data-testid="solo-strip"][data-v4-single-tab="true"] [data-testid="solo-strip-new"] {
+[data-v4-unfold-col][hidden] {
   display: none !important;
+}
+[data-v4-unfold-col] svg {
+  width: 15px;
+  height: 15px;
+  fill: currentColor;
+  flex: none;
 }
 
 /* Workspace right-side + and ... buttons visible on hover/focus only */
@@ -1071,6 +945,31 @@ html[data-v4-tools-open="true"] [data-testid="solo-strip"] {
   border-color: var(--v4-line-2);
   background: var(--layer-hover);
   color: var(--v4-ink);
+}
+/* Semantic Amber for Dirty Git Diff Pill (• ⑂ repo · branch N) while keeping clean state neutral */
+[data-composer="session-checkouts"],
+[data-session-checkouts-popover] {
+  --accent: var(--v4-git-dirty);
+}
+.kitsune-foot-left [data-composer="session-checkouts"] > button[data-latest] {
+  border-color: color-mix(in srgb, var(--v4-git-dirty) 34%, var(--v4-line));
+  background: color-mix(in srgb, var(--v4-git-dirty) 9%, transparent);
+  color: var(--v4-ink);
+}
+.kitsune-foot-left [data-composer="session-checkouts"] > button[data-latest]:hover {
+  border-color: color-mix(in srgb, var(--v4-git-dirty) 52%, var(--v4-line-2));
+  background: color-mix(in srgb, var(--v4-git-dirty) 14%, transparent);
+  color: var(--v4-ink);
+}
+[data-composer="session-checkouts"] > button[data-latest] > span.rounded-full,
+[data-session-checkouts-group="latest"] span.rounded-full {
+  background: var(--v4-git-dirty-dot) !important;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--v4-git-dirty-dot) 18%, transparent);
+}
+[data-composer="session-checkouts"] > button[data-latest] > span.tabular-nums:last-child,
+[data-session-checkouts-popover] [data-session-checkout][data-latest] span.tabular-nums {
+  color: var(--v4-git-dirty) !important;
+  font-weight: 600;
 }
 .kitsune-lq-tag,
 .kitsune-hud-lbl {
@@ -1123,16 +1022,19 @@ html[data-v4-tools-open="true"] [data-testid="solo-strip"] {
 
 /* 7. Docked Right Tools Panel (400px desktop, 380px & fold sidebar <1100px, single surface <800px) */
 html[data-v4-tools-open="true"] .mx-desk {
-  padding-right: 400px;
+  padding-right: 408px;
 }
 
 /* V4 Responsive Breakpoints (mirrors docs/ui-preview/v4/html/design.css) */
 @media (max-width: 1099px) {
   html[data-v4-tools-open="true"] .mx-desk {
-    padding-right: 380px;
+    padding-right: 388px;
   }
   html[data-v4-tools-open="true"] .mx-col {
     display: none !important;
+  }
+  html[data-v4-tools-open="true"] .mx-stage {
+    margin-left: 8px !important;
   }
   [data-modal-viewport] > [role="dialog"] {
     inset: 24px;
@@ -1183,248 +1085,60 @@ svg.v4-i-sm { width: 12px; height: 12px; flex: none; fill: currentColor; }
   top: 0;
 }
 
-/* V4 New-Session Activity Heatmap Card (matches docs/ui-preview/2-home-light.png, theme-adaptive) */
-.v4-home-wrap {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  width: 100%;
-  max-width: 680px;
-  margin: 0 auto;
-  padding: 12px 16px;
-  box-sizing: border-box;
-  font-family: var(--v4-sans);
-  color: var(--v4-ink);
+/* Native .mx-side drawer close button (artifacts / files / memory / git) */
+.mx-wsart-head {
+  padding: 8px 8px 6px 14px !important;
+  min-height: 36px;
 }
-.v4-home-title {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin: 0 0 22px;
-  font-size: 22px;
-  line-height: 30px;
-  font-weight: 600;
-  letter-spacing: -0.015em;
-  color: var(--v4-ink);
-}
-.v4-home-title img {
+.mx-wsart-head [data-mx-side-close],
+.mx-ws-x-head [data-mx-side-close] {
   width: 28px;
   height: 28px;
   border-radius: 7px;
-  object-fit: cover;
-  flex: none;
-}
-.v4-home-card {
-  width: 100%;
-  padding: 18px;
-  border-radius: 14px;
-  background: var(--v4-inset);
-  border: 1px solid var(--v4-line);
-  box-sizing: border-box;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-.v4-home-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-.v4-home-seg {
+  flex-shrink: 0;
   display: inline-flex;
   align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border-radius: 8px;
-  background: var(--v4-on);
-}
-.v4-home-seg button {
-  height: 26px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--v4-ink-3);
-  font-family: var(--v4-sans);
-  font-size: 12px;
-  font-weight: 500;
+  justify-content: center;
+  color: var(--v4-ink-2);
   cursor: pointer;
   transition: background-color 0.12s ease, color 0.12s ease;
 }
-.v4-home-seg button:hover {
+.mx-wsart-head [data-mx-side-close] {
+  margin-left: auto;
+}
+.mx-wsart-head [data-mx-side-close]:hover,
+.mx-ws-x-head [data-mx-side-close]:hover {
+  background: var(--layer-hover);
   color: var(--v4-ink);
 }
-.v4-home-seg button.is-on {
-  background: var(--v4-canvas);
-  color: var(--v4-ink);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+.mx-wsart-head [data-mx-side-close] svg,
+.mx-ws-x-head [data-mx-side-close] svg {
+  width: 15px;
+  height: 15px;
+  fill: currentColor;
 }
-.v4-home-kpis {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
+
+/* 9. Top-Right Tools Toggle Button & Docked 400px V4 Tools Panel */
+[data-glide-trail]:has(> [data-v4-tools-toggle]) {
+  gap: 4px !important;
+  align-items: center !important;
 }
-@media (max-width: 640px) {
-  .v4-home-kpis {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-.v4-home-kpi {
-  padding: 12px 14px;
-  border-radius: 10px;
-  background: var(--v4-on);
-  border: 1px solid var(--v4-line);
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-}
-.v4-home-kpi-lbl {
-  font-size: 12px;
-  line-height: 16px;
-  color: var(--v4-ink-3);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.v4-home-kpi-val {
-  font-size: 18px;
-  line-height: 24px;
-  font-weight: 600;
-  font-family: var(--v4-mono);
-  color: var(--v4-ink);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.v4-hm-grid {
-  display: grid;
-  grid-template-columns: repeat(28, minmax(0, 1fr));
-  gap: 4px;
-  width: 100%;
-}
-.v4-hm-cell {
-  aspect-ratio: 1;
-  width: 100%;
-  border-radius: 4px;
-  background: color-mix(in srgb, var(--v4-ink) 7%, transparent);
-  transition: transform 0.1s ease, outline-color 0.1s ease;
-  cursor: default;
-}
-.v4-hm-cell[data-lv="1"] { background: color-mix(in srgb, var(--v4-clay-fill) 24%, transparent); }
-.v4-hm-cell[data-lv="2"] { background: color-mix(in srgb, var(--v4-clay-fill) 48%, transparent); }
-.v4-hm-cell[data-lv="3"] { background: color-mix(in srgb, var(--v4-clay-fill) 74%, transparent); }
-.v4-hm-cell[data-lv="4"] { background: var(--v4-clay-fill); }
-.v4-hm-cell:hover {
-  transform: scale(1.18);
-  outline: 1.5px solid var(--v4-ink-2);
-  outline-offset: 0;
-  position: relative;
-  z-index: 2;
-}
-.v4-hm-agents {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 4px 0;
-}
-.v4-hm-agent-row {
-  display: grid;
-  grid-template-columns: 108px minmax(0, 1fr) 64px;
-  align-items: center;
-  gap: 12px;
-  font-size: 12.5px;
-}
-.v4-hm-agent-name {
-  color: var(--v4-ink);
-  font-weight: 500;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.v4-hm-agent-track {
-  height: 8px;
-  border-radius: 999px;
-  background: var(--v4-on);
-  overflow: hidden;
-}
-.v4-hm-agent-fill {
-  height: 100%;
-  border-radius: 999px;
-  background: var(--v4-clay-fill);
-}
-.v4-hm-agent-val {
-  text-align: right;
-  font-family: var(--v4-mono);
-  font-size: 12px;
-  color: var(--v4-ink-3);
-}
-.v4-home-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  font-size: 11.5px;
-  color: var(--v4-ink-3);
-}
-.v4-hm-legend {
+[data-glide-trail]:has(> [data-v4-tools-toggle]) > [data-testid="pane-more"] {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-}
-.v4-hm-legend i {
-  display: inline-block;
-  width: 10px;
-  height: 10px;
-  border-radius: 2.5px;
-}
-.v4-hm-legend i[data-lv="0"] { background: color-mix(in srgb, var(--v4-ink) 7%, transparent); }
-.v4-hm-legend i[data-lv="1"] { background: color-mix(in srgb, var(--v4-clay-fill) 24%, transparent); }
-.v4-hm-legend i[data-lv="2"] { background: color-mix(in srgb, var(--v4-clay-fill) 48%, transparent); }
-.v4-hm-legend i[data-lv="3"] { background: color-mix(in srgb, var(--v4-clay-fill) 74%, transparent); }
-.v4-hm-legend i[data-lv="4"] { background: var(--v4-clay-fill); }
-.v4-home-tip {
-  position: fixed;
-  z-index: 1400;
-  padding: 4px 8px;
-  border-radius: 6px;
-  border: 1px solid var(--v4-line-2);
-  background: var(--v4-canvas);
-  color: var(--v4-ink);
-  box-shadow: var(--v4-pop);
-  font-family: var(--v4-mono);
-  font-size: 11px;
-  pointer-events: none;
-  white-space: nowrap;
-}
-.v4-home-tip[hidden] { display: none !important; }
-.v4-home-overlay {
-  position: fixed;
-  z-index: 40;
-  display: flex;
-  align-items: center;
   justify-content: center;
-  pointer-events: none;
-  box-sizing: border-box;
-  padding: 16px;
 }
-.v4-home-overlay[hidden] { display: none !important; }
-.v4-home-overlay .v4-home-wrap {
-  pointer-events: auto;
-}
-.v4-welcome-orig-hidden { opacity: 0 !important; pointer-events: none !important; }
-
-/* 9. Top-Right Tools Toggle Button & Full-Height Docked 400px V4 Tools Panel */
 [data-v4-tools-toggle] {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
-  margin-left: 4px;
-  margin-right: 4px;
+  align-self: center;
+  width: 26px;
+  height: 26px;
+  margin: 0;
   border: 1px solid transparent;
   border-radius: 7px;
   background: transparent;
@@ -1444,25 +1158,24 @@ svg.v4-i-sm { width: 12px; height: 12px; flex: none; fill: currentColor; }
   border-color: var(--v4-line);
 }
 [data-v4-tools-toggle] svg {
-  width: 16px;
-  height: 16px;
+  width: 15px;
+  height: 15px;
   fill: currentColor;
   flex: none;
 }
 
 .v4-tools-panel {
   position: fixed;
-  top: 36px;
+  top: calc(env(titlebar-area-height, 0px) + 8px);
   right: 8px;
-  bottom: 0;
+  bottom: 8px;
   width: 400px;
   max-width: calc(100vw - 16px);
-  z-index: 1200;
+  z-index: 45;
   display: flex;
   flex-direction: column;
   border: 1px solid var(--v4-line);
-  border-bottom: 0;
-  border-radius: 10px 10px 0 0;
+  border-radius: 10px;
   background: var(--v4-canvas);
   color: var(--v4-ink);
   font-family: var(--v4-sans);
@@ -1478,32 +1191,26 @@ svg.v4-i-sm { width: 12px; height: 12px; flex: none; fill: currentColor; }
 }
 @media (max-width: 799px) {
   .v4-tools-panel {
-    width: 100%;
-    border-left: 0;
+    width: calc(100vw - 16px);
   }
 }
 .v4-tools-hd {
-  height: 44px;
-  min-height: 44px;
+  height: var(--tile-head-h, 36px);
+  min-height: var(--tile-head-h, 36px);
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  padding: 0 10px 0 12px;
+  padding: 0 8px 0 12px;
   border-bottom: 1px solid var(--v4-line);
   flex: none;
   -webkit-app-region: no-drag;
-}
-@media (max-width: 799px) {
-  .v4-tools-hd {
-    padding-right: 8px;
-  }
 }
 .v4-tools-close {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: 26px;
+  height: 26px;
   border: 0;
   border-radius: 7px;
   background: transparent;
@@ -1516,8 +1223,8 @@ svg.v4-i-sm { width: 12px; height: 12px; flex: none; fill: currentColor; }
   color: var(--v4-ink);
 }
 .v4-tools-close svg {
-  width: 16px;
-  height: 16px;
+  width: 15px;
+  height: 15px;
   fill: currentColor;
 }
 .v4-tools-start {
@@ -1583,51 +1290,29 @@ svg.v4-i-sm { width: 12px; height: 12px; flex: none; fill: currentColor; }
   white-space: nowrap;
   flex: none;
 }
-.v4-tools-more-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin-top: 2px;
+.v4-tools-row-badge {
+  margin-left: auto;
+  max-width: 140px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--v4-inset);
+  border: 1px solid var(--v4-line);
+  font-family: var(--v4-mono);
+  font-size: 11px;
+  color: var(--v4-ink-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: none;
 }
-.v4-tools-more-list[hidden] {
-  display: none !important;
-}
-.v4-tools-more-list .v4-tools-row {
-  height: 40px;
-  min-height: 40px;
+.v4-tools-empty {
+  padding: 24px 16px;
+  text-align: center;
   font-size: 13px;
-}
-
-/* 10. Left Sidebar "More" Toggle for Secondary Rail Places */
-.mx-rail-places:not([data-v4-more-open="true"]) [data-v4-secondary-place="true"] {
-  display: none !important;
-}
-[data-v4-rail-more] {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 34px;
-  height: 30px;
-  margin: 2px auto 0;
-  border: 0;
-  border-radius: 7px;
-  background: transparent;
   color: var(--v4-ink-3);
-  cursor: pointer;
-  transition: background-color 0.14s ease, color 0.14s ease;
-}
-[data-v4-rail-more]:hover,
-[data-v4-rail-more][aria-expanded="true"] {
-  background: var(--layer-hover);
-  color: var(--v4-ink);
-}
-[data-v4-rail-more] svg {
-  width: 16px;
-  height: 16px;
-  fill: currentColor;
 }
 
-/* 11. Clean Composer Toolbar Polish (matches main-light.html) */
+/* 10. Clean Composer Toolbar Polish (matches main-light.html) */
 [data-composer="root"] {
   border-radius: 14px;
   border-color: var(--v4-line-2);
@@ -1711,8 +1396,11 @@ function clearPropValue(src, fileLabel, key, stats, exactPrefix = null) {
  *  - Remove `map` (Panoramic/Board) button `t_`, panel, and command `e_` (`messenger.board`),
  *    preserving exported alias `t_ as gh` by returning null.
  *  - Remove Appearance button `Aq` from right-rail `foot` fragment.
+ *  - Show only unpinned places (`x`) in the native More menu (`yP`) in `HP()`.
+ *  - Replace `liteSettingsGlyph` with Phosphor `gear-six.svg`.
+ *  - Roll back any legacy V4 Back button in `dD` extensions lent stage now that `.mx-rail` is visible.
  */
-export function patchV4DesktopApp(s, f, { patchOnce, stats }) {
+export function patchV4DesktopApp(s, f, { patchOnce, stats, rootDir }) {
   s = patchOnce(s, f, {
     label: 'V4: remove panoramic/board button (t_) from map slot',
     find: 'map:t.jsx(t_,{}),',
@@ -1737,14 +1425,37 @@ export function patchV4DesktopApp(s, f, { patchOnce, stats }) {
     replace: 'function IL(e){return e==="asking"||e==="failed"?"waiting":e==="running"||e==="queued"?"running":"done"}',
     already: 'function IL(e){return e==="asking"||e==="failed"?"waiting":e==="running"||e==="queued"?"running":"done"}',
   });
-  // Add a visible Back button to the extensions lent stage (the \"更多\" -> 插件 entry)
+  // Show only unpinned places (`x`) in native More menu (`yP`) inside `HP()`
   s = patchOnce(s, f, {
-    label: 'V4: add Back button to extensions lent stage header (dD)',
-    find: 'children:t.jsx("h2",{className:"mx-col-title",children:s("m.tab.extensions")})',
+    label: 'V4: pass unpinned places (x) to More popover (yP) in HP()',
+    find: 't.jsx(yP,{anchor:w?k:null,open:w,onClose:()=>N(!1),places:h,onGo:M=>{N(!1),a(M.id,"more")}}),',
     replace:
-      'children:t.jsxs("div",{className:"v4-lent-head-row",children:[t.jsx("button",{type:"button",className:"v4-ext-back no-drag",onClick:()=>V.getState().setTab("tasks"),"data-v4-ext-back":"",children:"← 返回"}),t.jsx("h2",{className:"mx-col-title",children:s("m.tab.extensions")})]})',
-    already: '"data-v4-ext-back":""',
+      't.jsx(yP,{anchor:w?k:null,open:w,onClose:()=>N(!1),places:x,/*kitsune-more-unpinned-only*/onGo:M=>{N(!1),a(M.id,"more")}}),',
+    already: '/*kitsune-more-unpinned-only*/',
   });
+  // Replace bottom rail settings icon (`liteSettingsGlyph`) with Phosphor gear-six.svg
+  const gearPath = rootDir ? loadV4IconPath(rootDir, 'gear-six') : null;
+  if (gearPath) {
+    const origSettingsGlyph =
+      'function liteSettingsGlyph(){return t.jsxs("svg",{width:"18",height:"18",viewBox:"0 0 24 24",fill:"none",stroke:"currentColor",strokeWidth:"1.8",strokeLinecap:"round",strokeLinejoin:"round","aria-hidden":"true",children:[t.jsx("circle",{cx:"12",cy:"12",r:"3"}),t.jsx("path",{d:"M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"})]})}';
+    const newSettingsGlyph = `/*kitsune-v4-settings-glyph-v1*/function liteSettingsGlyph(){return t.jsx("svg",{width:"20",height:"20",viewBox:"0 0 256 256",fill:"currentColor",stroke:"none","aria-hidden":"true",children:t.jsx("path",{d:${JSON.stringify(gearPath)}})})}`;
+    s = patchOnce(s, f, {
+      label: 'V4: replace liteSettingsGlyph with Phosphor gear-six.svg',
+      find: origSettingsGlyph,
+      replace: newSettingsGlyph,
+      already: '/*kitsune-v4-settings-glyph-v1*/',
+    });
+  }
+  // Idempotent rollback of legacy V4 Back button in extensions lent stage (dD)
+  const legacyExtBack =
+    'children:t.jsxs("div",{className:"v4-lent-head-row",children:[t.jsx("button",{type:"button",className:"v4-ext-back no-drag",onClick:()=>V.getState().setTab("tasks"),"data-v4-ext-back":"",children:"← 返回"}),t.jsx("h2",{className:"mx-col-title",children:s("m.tab.extensions")})]})';
+  const nativeExtHead = 'children:t.jsx("h2",{className:"mx-col-title",children:s("m.tab.extensions")})';
+  if (s.includes(legacyExtBack)) {
+    s = s.replace(legacyExtBack, nativeExtHead);
+    if (stats) stats.applied += 1;
+  } else if (s.includes(nativeExtHead)) {
+    if (stats) stats.already += 1;
+  }
   // Prevent raw i18n keys (appearance.*.note) from rendering when cleared to ""
   s = patchOnce(s, f, {
     label: 'V4: suppress empty appearance.shell.note key',
@@ -1780,34 +1491,50 @@ export function patchV4DesktopApp(s, f, { patchOnce, stats }) {
       if (stats) stats.already += 1;
     }
   }
+  // Localized built-in theme labels in Cq (compact menu), Eq (Settings Appearance grid), Iq (built-in map + slotted banner), & Search aliases
+  s = patchOnce(s, f, {
+    label: 'V4: support localized label prop in Cq compact theme card',
+    find: 'function Cq({def:e,selected:n,inUse:s,inUseLabel:a,onClick:o,onDelete:r,deleteLabel:i}){return t.jsxs("div",{className:"group relative flex min-w-0",children:[t.jsxs("button",{type:"button",onClick:o,"aria-pressed":n,title:r?e.label:void 0,className:P("flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors duration-[var(--dur-1)]",n?"bg-[var(--th-selected-bg)]":"hover:bg-[var(--surface-3)]"),children:[t.jsx(N1,{swatch:e.swatch}),t.jsx("span",{className:P("min-w-0 flex-1 truncate text-[11px]",n?"text-fg-2 font-medium":"text-fg-4"),children:e.label}),',
+    replace:
+      '/*kitsune-theme-label-cq-v1*/function Cq({def:e,label:lb,selected:n,inUse:s,inUseLabel:a,onClick:o,onDelete:r,deleteLabel:i}){const _lbl=lb??e.label;return t.jsxs("div",{className:"group relative flex min-w-0",children:[t.jsxs("button",{type:"button",onClick:o,"aria-pressed":n,title:r?_lbl:void 0,className:P("flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors duration-[var(--dur-1)]",n?"bg-[var(--th-selected-bg)]":"hover:bg-[var(--surface-3)]"),children:[t.jsx(N1,{swatch:e.swatch}),t.jsx("span",{className:P("min-w-0 flex-1 truncate text-[11px]",n?"text-fg-2 font-medium":"text-fg-4"),children:_lbl}),',
+    already: '/*kitsune-theme-label-cq-v1*/',
+  });
+  s = patchOnce(s, f, {
+    label: 'V4: support localized label prop in Eq Settings theme card',
+    find: 'function Eq({def:e,selected:n,inUse:s,inUseLabel:a,onClick:o,onDelete:r,deleteLabel:i}){const{bg:l,chrome:c,fg:d,accent:p}=e.swatch;return t.jsxs("div",{className:"group relative min-w-0",children:[t.jsxs("button",{type:"button",onClick:o,"aria-pressed":n,title:e.label,className:"tap block w-full text-left","data-theme-card":e.id,children:[t.jsxs("span",{"aria-hidden":"true",className:"relative block h-[46px] overflow-hidden rounded-lg transition-shadow duration-[var(--dur-1)]",style:{background:l,boxShadow:n?"0 0 0 2px var(--focus-line)":"inset 0 0 0 1px rgba(128,128,128,0.35)"},children:[t.jsx("span",{className:"absolute inset-y-0 left-0 w-[27%]",style:{background:c}}),t.jsx("span",{className:"absolute left-[35%] top-[13px] h-[3px] w-[42%] rounded-full",style:{background:d,opacity:.8}}),t.jsx("span",{className:"absolute left-[35%] top-[21px] h-[3px] w-[28%] rounded-full",style:{background:d,opacity:.4}}),t.jsx("span",{className:"absolute bottom-[7px] right-[8px] h-[6px] w-[14px] rounded-[3px]",style:{background:p}})]}),t.jsxs("span",{className:"mt-1.5 flex min-w-0 items-center justify-center gap-1.5",children:[t.jsx("span",{className:P("truncate text-[12px]",n?"font-semibold text-fg":"text-fg-4"),children:e.label}),',
+    replace:
+      '/*kitsune-theme-label-eq-v1*/function Eq({def:e,label:lb,selected:n,inUse:s,inUseLabel:a,onClick:o,onDelete:r,deleteLabel:i}){const _lbl=lb??e.label,{bg:l,chrome:c,fg:d,accent:p}=e.swatch;return t.jsxs("div",{className:"group relative min-w-0",children:[t.jsxs("button",{type:"button",onClick:o,"aria-pressed":n,title:_lbl,className:"tap block w-full text-left","data-theme-card":e.id,children:[t.jsxs("span",{"aria-hidden":"true",className:"relative block h-[46px] overflow-hidden rounded-lg transition-shadow duration-[var(--dur-1)]",style:{background:l,boxShadow:n?"0 0 0 2px var(--focus-line)":"inset 0 0 0 1px rgba(128,128,128,0.35)"},children:[t.jsx("span",{className:"absolute inset-y-0 left-0 w-[27%]",style:{background:c}}),t.jsx("span",{className:"absolute left-[35%] top-[13px] h-[3px] w-[42%] rounded-full",style:{background:d,opacity:.8}}),t.jsx("span",{className:"absolute left-[35%] top-[21px] h-[3px] w-[28%] rounded-full",style:{background:d,opacity:.4}}),t.jsx("span",{className:"absolute bottom-[7px] right-[8px] h-[6px] w-[14px] rounded-[3px]",style:{background:p}})]}),t.jsxs("span",{className:"mt-1.5 flex min-w-0 items-center justify-center gap-1.5",children:[t.jsx("span",{className:P("truncate text-[12px]",n?"font-semibold text-fg":"text-fg-4"),children:_lbl}),',
+    already: '/*kitsune-theme-label-eq-v1*/',
+  });
+  s = patchOnce(s, f, {
+    label: 'V4: pass localized built-in theme label in Iq theme picker grid',
+    find: 'GC.filter(L=>L.family===F).map(L=>t.jsx(We,{def:L,...y(L),onClick:()=>S(L)},L.id))',
+    replace:
+      'GC.filter(L=>L.family===F).map(L=>t.jsx(We,{def:L,label:L.labelKey?e(L.labelKey):L.label,...y(L),onClick:()=>S(L)},L.id))',
+    already: 'GC.filter(L=>L.family===F).map(L=>t.jsx(We,{def:L,label:L.labelKey?e(L.labelKey):L.label,',
+  });
+  s = patchOnce(s, f, {
+    label: 'V4: localize theme name in Iq slotted follow-system banner',
+    find: 'title:e(`appearance.theme.slotted.${h.family}`).replace("{name}",h.label),children:e(`appearance.theme.slotted.${h.family}`).replace("{name}",h.label)',
+    replace:
+      'title:e(`appearance.theme.slotted.${h.family}`).replace("{name}",h.labelKey?e(h.labelKey):h.label),children:e(`appearance.theme.slotted.${h.family}`).replace("{name}",h.labelKey?e(h.labelKey):h.label)',
+    already: 'replace("{name}",h.labelKey?e(h.labelKey):h.label)',
+  });
+  s = patchOnce(s, f, {
+    label: 'V4: add ivory-gold & obsidian-gold aliases to EN/ZH appearance.theme search index',
+    find: 'id:"appearance.theme",section:"appearance",titleKey:"appearance.theme",alias:["theme","主题","dark","light","dark mode","深色","浅色","暗色","夜间","配色","皮肤","nord","dracula"]',
+    replace:
+      'id:"appearance.theme",section:"appearance",titleKey:"appearance.theme",alias:["theme","主题","dark","light","dark mode","深色","浅色","暗色","夜间","配色","皮肤","nord","dracula","素玉鎏金","墨玉鎏金","ivory gold","obsidian gold"]',
+    already: '"素玉鎏金","墨玉鎏金","ivory gold","obsidian gold"',
+  });
+  s = patchOnce(s, f, {
+    label: 'V4: add ivory-gold & obsidian-gold aliases to JA appearance.theme search index',
+    find: '"appearance.theme":{alias:["テーマ","ダーク","ライト","ダークモード","配色"]}',
+    replace:
+      '"appearance.theme":{alias:["テーマ","ダーク","ライト","ダークモード","配色","象牙ゴールド","黒曜ゴールド"]}',
+    already: '"象牙ゴールド","黒曜ゴールド"',
+  });
   return s;
-}
-
-/**
- * Fix: on the "extensions" (插件) page the native UF helper folds the list column,
- * which left V4 users with no navigation at all because V4 hides `.mx-rail`.
- * Keep the unified sidebar mounted for extensions so "更多" / 设置 stay clickable.
- */
-export function patchV4KeepSidebarOnExtensions(s, f, { stats }) {
-  const marker = '/*kitsune-v4-never-inert-col*/';
-  if (s.includes(marker)) {
-    stats.already += 1;
-    return s;
-  }
-  const replace = `b=!1,${marker}v=!1`;
-  const prevPatched =
-    'b=(r==="apps")&&!c||BA(g,y,w),/*kitsune-v4-keep-sidebar-on-extensions*/v=!b&&y';
-  const orig =
-    'b=(r==="extensions"||r==="apps"||r==="dispatch")&&!c||BA(g,y,w),v=!b&&y';
-  if (s.includes(prevPatched)) {
-    stats.applied += 1;
-    return s.replace(prevPatched, replace);
-  }
-  if (s.includes(orig)) {
-    stats.applied += 1;
-    return s.replace(orig, replace);
-  }
-  throw new Error(`[patch-ui] anchor not found in ${f}: V4 never inert col`);
 }
 
 /**
@@ -1920,8 +1647,10 @@ export function patchV4LockedSection(s, f, { patchOnce, stats }) {
  *  - Remove scanHint, magpieTileBlurb, customEndpoint blurb, defaultAgentHint, autoUpdateHint (zh/en/ja)
  *  - Remove all config.agentAdvantage* descriptions (zh/en)
  *  - Remove 7 system.*Hint descriptions (zh/en)
+ *  - Update U3 Light (paper) & Dark (graphite) swatch cards to softened Graphite Mono
+ *  - Color inline composer /cmd SVG chips (S$e / N$e / q5n) & skill/sent-message chips (Oun / t9s) soft blue
  */
-export function patchV4TriagePending(s, f, { stats }) {
+export function patchV4TriagePending(s, f, { patchOnce, stats }) {
   const keys = [
     'scanHint',
     'magpieTileBlurb',
@@ -1966,13 +1695,134 @@ export function patchV4TriagePending(s, f, { stats }) {
     return `${k}:""`;
   });
 
+  // Restore main's default Light (paper) & Dark (graphite) swatches AND register built-in ivory-gold & obsidian-gold
+  if (patchOnce) {
+    s = patchOnce(s, f, {
+      label: 'V4: add ivory-gold & obsidian-gold to built-in reserved theme IDs (y2t)',
+      find: 'const y2t=["paper","solarized-light","graphite","darcula","one-dark","dracula","nord","tokyo-night"],',
+      replace:
+        'const y2t=["paper","solarized-light","ivory-gold","graphite","darcula","one-dark","dracula","nord","tokyo-night","obsidian-gold"],',
+      already: 'const y2t=["paper","solarized-light","ivory-gold","graphite","darcula","one-dark","dracula","nord","tokyo-night","obsidian-gold"],',
+    });
+  }
+  const swatchUpdates = [
+    {
+      finds: [
+        '{id:"paper",label:"Light",family:"light",swatch:{bg:"#ffffff",chrome:"#f3f4f6",fg:"#141418",accent:"#18181b"}}',
+        '{id:"paper",label:"Light",family:"light",swatch:{bg:"#ffffff",chrome:"#f3f4f6",fg:"#181a1f",accent:"#23262d"}}',
+      ],
+      rep: '{id:"paper",label:"Light",family:"light",swatch:{bg:"#ffffff",chrome:"#f7f7f8",fg:"#000000",accent:"#a65c20"}}',
+    },
+    {
+      finds: [
+        '{id:"graphite",label:"Dark",family:"dark",swatch:{bg:"#18181b",chrome:"#111113",fg:"#ededf0",accent:"#dce0e8"}}',
+        '{id:"graphite",label:"Dark",family:"dark",swatch:{bg:"#1e2025",chrome:"#17191d",fg:"#d5d8e0",accent:"#b4bcc9"}}',
+      ],
+      rep: '{id:"graphite",label:"Dark",family:"dark",swatch:{bg:"#1b1b1b",chrome:"#212121",fg:"#ecebe7",accent:"#d97757"}}',
+    },
+  ];
+  for (const { finds, rep } of swatchUpdates) {
+    if (s.includes(rep)) {
+      stats.already += 1;
+    } else {
+      const hit = finds.find((needle) => s.includes(needle));
+      if (hit) {
+        s = s.replace(hit, rep);
+        stats.applied += 1;
+      }
+    }
+  }
+  if (patchOnce) {
+    s = patchOnce(s, f, {
+      label: 'V4: register built-in ivory-gold (素玉鎏金) theme card in U3',
+      find: '{id:"solarized-light",label:"Solarized",family:"light",swatch:{bg:"#fdf6e3",chrome:"#eee8d5",fg:"#073642",accent:"#268bd2"}},',
+      replace:
+        '{id:"solarized-light",label:"Solarized",family:"light",swatch:{bg:"#fdf6e3",chrome:"#eee8d5",fg:"#073642",accent:"#268bd2"}},{id:"ivory-gold",label:"Ivory Gold",labelKey:"theme.name.ivory-gold",family:"light",swatch:{bg:"#fdfcfa",chrome:"#f4f2ed",fg:"#1c1a17",accent:"#8f6922"}},',
+      already: '{id:"ivory-gold",label:"Ivory Gold",labelKey:"theme.name.ivory-gold",',
+    });
+    s = patchOnce(s, f, {
+      label: 'V4: register built-in obsidian-gold (墨玉鎏金) theme card in U3',
+      find: '{id:"tokyo-night",label:"Tokyo Night",family:"dark",swatch:{bg:"#1a1b26",chrome:"#16161e",fg:"#e8ecfc",accent:"#7aa2f7"}}],',
+      replace:
+        '{id:"tokyo-night",label:"Tokyo Night",family:"dark",swatch:{bg:"#1a1b26",chrome:"#16161e",fg:"#e8ecfc",accent:"#7aa2f7"}},{id:"obsidian-gold",label:"Obsidian Gold",labelKey:"theme.name.obsidian-gold",family:"dark",swatch:{bg:"#151619",chrome:"#0e0f11",fg:"#f0eee9",accent:"#cfa660"}}],',
+      already: '{id:"obsidian-gold",label:"Obsidian Gold",labelKey:"theme.name.obsidian-gold",',
+    });
+    s = patchOnce(s, f, {
+      label: 'V4: add EN i18n names for built-in ivory-gold & obsidian-gold',
+      find: '"theme.custom.limit":"Up to {n} custom themes."',
+      replace:
+        '"theme.name.ivory-gold":"Ivory Gold","theme.name.obsidian-gold":"Obsidian Gold","theme.custom.limit":"Up to {n} custom themes."',
+      already: '"theme.name.ivory-gold":"Ivory Gold","theme.name.obsidian-gold":"Obsidian Gold"',
+    });
+    s = patchOnce(s, f, {
+      label: 'V4: add ZH i18n names for built-in ivory-gold & obsidian-gold',
+      find: '"theme.custom.limit":"最多 {n} 个自定义主题。"',
+      replace:
+        '"theme.name.ivory-gold":"素玉鎏金","theme.name.obsidian-gold":"墨玉鎏金","theme.custom.limit":"最多 {n} 个自定义主题。"',
+      already: '"theme.name.ivory-gold":"素玉鎏金","theme.name.obsidian-gold":"墨玉鎏金"',
+    });
+    s = patchOnce(s, f, {
+      label: 'V4: localize Command Palette theme actions via labelKey',
+      find: 'for(const u of mOe())c.push({kind:"action",id:`theme:${u.id}`,label:`${e("palette.theme")}: ${u.label}`,hint:u.id,run:l("theme.name",u.id)});',
+      replace:
+        'for(const u of mOe())c.push({kind:"action",id:`theme:${u.id}`,label:`${e("palette.theme")}: ${u.labelKey?e(u.labelKey):u.label}`,hint:u.id,run:l("theme.name",u.id)});',
+      already: 'label:`${e("palette.theme")}: ${u.labelKey?e(u.labelKey):u.label}`',
+    });
+  }
+
+  // Soft-blue Composer slash command chip (/swarm) in inline SVG (S$e / N$e / q5n) & DOM pills (Oun / t9s)
+  if (patchOnce) {
+    s = patchOnce(s, f, {
+      label: 'V4: read --v4-slash-* blue tokens in S$e()',
+      find: 'function S$e(e){return{ink:e.getPropertyValue("--brand-cta-ink").trim()||"#3b5bdb",tint:e.getPropertyValue("--brand-cta").trim()||"#3b5bdb"}}',
+      replace:
+        '/*kitsune-v4-slash-chip-v1*/function S$e(e){return{ink:e.getPropertyValue("--brand-cta-ink").trim()||"#3b5bdb",tint:e.getPropertyValue("--brand-cta").trim()||"#3b5bdb",slashInk:e.getPropertyValue("--v4-slash-ink").trim()||e.getPropertyValue("--brand-cta-ink").trim()||"#245aa3",slashTint:e.getPropertyValue("--v4-slash-tint").trim()||e.getPropertyValue("--brand-cta").trim()||"#2b6cc4",slashBgOp:e.getPropertyValue("--v4-slash-bg-op").trim()||"0.18",slashBdOp:e.getPropertyValue("--v4-slash-bd-op").trim()||"0.32"}}',
+      already: '/*kitsune-v4-slash-chip-v1*/',
+    });
+    s = patchOnce(s, f, {
+      label: 'V4: destructure slash blue tokens in N$e()',
+      find: 'function N$e(e,t,n,s){const a=getComputedStyle(s),{ink:r,tint:i}=S$e(a),',
+      replace:
+        'function N$e(e,t,n,s){const a=getComputedStyle(s),{ink:r,tint:i,slashInk:si,slashTint:st,slashBgOp:sbo,slashBdOp:sdo}=S$e(a),/*kitsune-v4-slash-nse-v1*/',
+      already: '/*kitsune-v4-slash-nse-v1*/',
+    });
+    s = patchOnce(s, f, {
+      label: 'V4: render token slash chip SVG in soft blue with subtle border in N$e()',
+      find: 'if(t.kind==="token"){const y=Math.round(d*.94*10)/10,A=Math.round(y*.3),S=rve(Mq(t.label),`500 ${y}px ${l}`,y,v-A*2);b=Sw(`500 ${y}px ${l}`,S,y)+A*2,w=`<svg xmlns="http://www.w3.org/2000/svg" width="${b}" height="${u}" viewBox="0 0 ${b} ${u}">${g}<rect x="0" y="${(u-Math.round(y*1.5))/2}" width="${b}" height="${Math.round(y*1.5)}" rx="${Math.round(y*.3)}" style="fill:${Fo(i)};fill-opacity:0.15"/><text x="${A}" y="${f}" font-family="${Fo(l)}" font-size="${y}" font-weight="500" style="fill:${Fo(r)}">${Fo(S)}</text></svg>`}',
+      replace:
+        'if(t.kind==="token"){/*kitsune-v4-slash-svg-v1*/const y=Math.round(d*.94*10)/10,A=Math.round(y*.3),S=rve(Mq(t.label),`500 ${y}px ${l}`,y,v-A*2),rh=Math.round(y*1.5),ry=(u-rh)/2;b=Sw(`500 ${y}px ${l}`,S,y)+A*2,w=`<svg xmlns="http://www.w3.org/2000/svg" width="${b}" height="${u}" viewBox="0 0 ${b} ${u}">${g}<rect x="0.5" y="${ry+.5}" width="${Math.max(1,b-1)}" height="${Math.max(1,rh-1)}" rx="${Math.round(y*.3)}" style="fill:${Fo(st)};fill-opacity:${Fo(sbo)};stroke:${Fo(st)};stroke-opacity:${Fo(sdo)};stroke-width:1"/><text x="${A}" y="${f}" font-family="${Fo(l)}" font-size="${y}" font-weight="500" style="fill:${Fo(si)}">${Fo(S)}</text></svg>`}',
+      already: '/*kitsune-v4-slash-svg-v1*/',
+    });
+    s = patchOnce(s, f, {
+      label: 'V4: include slash blue tokens in OY/q5n live theme-change cache key',
+      find: 'OY.set(x,{word:e,chip:t,px:n,inks:`${r} ${i}`}),x}function q5n(e){const t=e.querySelectorAll("img[data-chip]");if(t.length===0)return;const{ink:n,tint:s}=S$e(getComputedStyle(e)),a=`${n} ${s}`;',
+      replace:
+        'OY.set(x,{word:e,chip:t,px:n,inks:`${r} ${i} ${si} ${st} ${sbo}`}),x}/*kitsune-v4-slash-q5n-v1*/function q5n(e){const t=e.querySelectorAll("img[data-chip]");if(t.length===0)return;const{ink:n,tint:s,slashInk:si,slashTint:st,slashBgOp:sbo}=S$e(getComputedStyle(e)),a=`${n} ${s} ${si} ${st} ${sbo}`;',
+      already: '/*kitsune-v4-slash-q5n-v1*/',
+    });
+    s = patchOnce(s, f, {
+      label: 'V4: tag Oun pinned skill chip with data-slash-chip',
+      find: 'function Oun({name:e,store:t,inline:n,title:s,trailing:a,tag:r}){const i=Run(t);return o.jsxs("span",{title:s??(i?`/${e}（${i}）`:r?`/${e} · ${r}`:`/${e}`),',
+      replace:
+        'function Oun({name:e,store:t,inline:n,title:s,trailing:a,tag:r}){const i=Run(t);return o.jsxs("span",{"data-slash-chip":"",title:s??(i?`/${e}（${i}）`:r?`/${e} · ${r}`:`/${e}`),',
+      already: 'function Oun({name:e,store:t,inline:n,title:s,trailing:a,tag:r}){const i=Run(t);return o.jsxs("span",{"data-slash-chip":"",',
+    });
+    s = patchOnce(s, f, {
+      label: 'V4: tag t9s sent-message slash chip with data-slash-chip',
+      find: 'function t9s({name:e,inline:t}){return o.jsxs("span",{title:`/${e}`,className:k("inline-flex items-center rounded-md bg-[var(--brand-cta)]/15 font-medium text-[var(--brand-cta-ink)] align-baseline",',
+      replace:
+        'function t9s({name:e,inline:t}){return o.jsxs("span",{"data-slash-chip":"",title:`/${e}`,className:k("inline-flex items-center rounded-md bg-[var(--brand-cta)]/15 font-medium text-[var(--brand-cta-ink)] align-baseline",',
+      already: 'function t9s({name:e,inline:t}){return o.jsxs("span",{"data-slash-chip":"",title:`/${e}`,',
+    });
+  }
+
   return s;
 }
 
 /**
- * Patch index-BcOibvcg.js (Japanese translations for system.*Hint & config.agentAdvantage*).
+ * Patch index-BcOibvcg.js (Japanese translations for system.*Hint, config.agentAdvantage*, & built-in gold theme names).
  */
-export function patchV4IndexJa(s, f, { stats }) {
+export function patchV4IndexJa(s, f, { patchOnce, stats }) {
   const keys = [
     'system.modelFallbackHint',
     'system.preventDisplaySleepHint',
@@ -1994,6 +1844,15 @@ export function patchV4IndexJa(s, f, { stats }) {
     stats.applied += 1;
     return `${k}:""`;
   });
+  if (patchOnce) {
+    s = patchOnce(s, f, {
+      label: 'V4: add JA i18n names for built-in ivory-gold & obsidian-gold',
+      find: '"theme.custom.limit":"カスタムテーマは {n} 個までです。"',
+      replace:
+        '"theme.name.ivory-gold":"象牙ゴールド","theme.name.obsidian-gold":"黒曜ゴールド","theme.custom.limit":"カスタムテーマは {n} 個までです。"',
+      already: '"theme.name.ivory-gold":"象牙ゴールド","theme.name.obsidian-gold":"黒曜ゴールド"',
+    });
+  }
   return s;
 }
 
@@ -2004,10 +1863,10 @@ export function patchV4IndexJa(s, f, { stats }) {
 export function patchV4BackLink(s, f, { patchOnce, stats }) {
   if (patchOnce) {
     s = patchOnce(s, f, {
-      label: 'V4: show single session title instead of tab strip when Q.length <= 1',
-      find: 'children:[Q.length?t.jsx("div",{className:"flex h-full min-w-0 flex-1 items-stretch","data-glide-lead":"","data-tab-host":"",children:t.jsx(Wie,{stripId:e.mountKey,',
-      replace: 'children:[Q.length>1?t.jsx("div",{className:"flex h-full min-w-0 flex-1 items-stretch","data-glide-lead":"","data-tab-host":"",children:t.jsx(Wie,{stripId:e.mountKey,',
-      already: 'children:[Q.length>1?t.jsx("div",{className:"flex h-full min-w-0 flex-1 items-stretch","data-glide-lead":"","data-tab-host":"",children:t.jsx(Wie,{stripId:e.mountKey,',
+      label: 'V4: keep tab strip visible for single-tab panes (restore Q.length?)',
+      find: 'children:[Q.length>1?t.jsx("div",{className:"flex h-full min-w-0 flex-1 items-stretch","data-glide-lead":"","data-tab-host":"",children:t.jsx(Wie,{stripId:e.mountKey,',
+      replace: 'children:[Q.length?t.jsx("div",{className:"flex h-full min-w-0 flex-1 items-stretch","data-glide-lead":"","data-tab-host":"",children:t.jsx(Wie,{stripId:e.mountKey,',
+      already: 'children:[Q.length?t.jsx("div",{className:"flex h-full min-w-0 flex-1 items-stretch","data-glide-lead":"","data-tab-host":"",children:t.jsx(Wie,{stripId:e.mountKey,',
     });
     s = patchOnce(s, f, {
       label: 'V4: remove 对话概览 (hub.overview) from top-right pane-menu',
@@ -2154,9 +2013,12 @@ export function patchV4IndexHtml(s, f, { patchOnce }) {
  * Build the self-contained V4 runtime controller script (`assets/kitsune-v4-runtime.js`).
  * Provides:
  *  1. Top-right Tools Toggle Button (`[data-v4-tools-toggle]`) using Phosphor square-split-horizontal.svg
- *  2. 400px (380px <1100px) V4 Tools Start Page popover wired to live `.mx-side-rail` / `[data-mx-side-door]` buttons
- *  3. Left sidebar "更多" toggle for secondary rail places (`items`, `workspaces`, `extensions`, `dispatch`)
- *  4. Subtle marking of secondary composer controls (`kitsune-v4-ui` root class)
+ *     placed inside `[data-glide-trail]` directly left of `[data-testid="pane-more"]`,
+ *     linked to BOTH `.v4-tools-panel` and native `.mx-side` drawers
+ *  2. 400px (380px <1100px) V4 Tools Start Page panel showing ONLY genuinely available tools
+ *     (`文件`, `Git` incl. sub-repo session checkouts, `终端`, `浏览器`, `记忆`, `产物`)
+ *  3. Low-intrusion `[data-v4-unfold-col]` button in `[data-testid="solo-strip"]` or top-left pane header
+ *     shown only while `.mx-col[data-folded]`
  */
 export function buildV4RuntimeJs(rootDir) {
   const icon = (name) => loadV4IconPath(rootDir, name) || '';
@@ -2166,58 +2028,29 @@ export function buildV4RuntimeJs(rootDir) {
     git: icon('git-branch'),
     terminal: icon('terminal-window'),
     browser: icon('globe-simple'),
-    artifacts: icon('package'),
     memory: icon('bookmark-simple'),
-    screen: icon('desktop'),
-    pages: icon('globe-simple'),
-    talk: icon('wifi-high'),
-    more: icon('dots-three'),
-    moreTools: icon('squares-four'),
-    close: icon('x'),
+    artifacts: icon('package'),
     sidebar: icon('sidebar-simple'),
-    newChat: icon('note-pencil'),
-    worklog: icon('note'),
-    search: icon('magnifying-glass'),
-    settings: icon('gear-six'),
   };
 
-  let foxDataUri = '';
-  try {
-    const mainHtml = path.join(rootDir, 'docs', 'ui-preview', 'v4', 'html', 'main-dark.html');
-    if (fs.existsSync(mainHtml)) {
-      const txt = fs.readFileSync(mainHtml, 'utf8');
-      const m = txt.match(/<header><img src="(data:image\/png;base64,[^"]+)"/);
-      if (m) foxDataUri = m[1];
-    }
-  } catch {
-    foxDataUri = '';
-  }
-
   return `// Kitsune V4 Runtime Shell Controller (generated by scripts/patch-ui.mjs)
-// Self-contained ES module — zero React reconciler interference.
+// Self-contained ES module — minimal DOM enhancements without interfering with native React state.
 const V4_ICONS = ${JSON.stringify(icons)};
-const V4_FOX_SRC = ${JSON.stringify(foxDataUri)};
 
-const PRIMARY_TOOLS = [
-  { id: 'files', label: '文件', labelEn: 'Files', kbd: 'Ctrl Shift E', icon: 'files', selectors: ['[data-mx-side-door="ws-files"]'] },
-  { id: 'git', label: 'Git', labelEn: 'Git', kbd: '', icon: 'git', selectors: ['[data-mx-side-door="ws-changes"]'] },
-  { id: 'terminal', label: '终端', labelEn: 'Terminal', kbd: 'Ctrl Shift \`', icon: 'terminal', selectors: ['[data-mx-side-door="terminal"]'], fallbackKey: { key: '\`', code: 'Backquote', ctrlKey: true, shiftKey: true } },
-  { id: 'browser', label: '浏览器', labelEn: 'Browser', kbd: '', icon: 'browser', selectors: ['[data-mx-side-door="browser"]'] },
-];
-
-const MORE_TOOLS = [
-  { id: 'artifacts', label: '产物', labelEn: 'Artifacts', icon: 'artifacts', selectors: ['[data-mx-side-door="ws-artifacts"]'] },
-  { id: 'memory', label: '记忆', labelEn: 'Memory', icon: 'memory', selectors: ['[data-mx-side-door="memory"]'] },
-  { id: 'screen', label: '屏幕', labelEn: 'Screen', icon: 'screen', selectors: ['[data-mx-side-door="screen"]'] },
-  { id: 'pages', label: '网页', labelEn: 'Pages', icon: 'pages', selectors: ['[data-mx-side-door="pages"]'] },
-  { id: 'talk', label: '语音', labelEn: 'Voice', icon: 'talk', selectors: ['[data-mx-side-door="talk"]'] },
-];
-
-const SECONDARY_PLACES = new Set(['items', 'workspaces', 'extensions', 'dispatch']);
+const NO_LIST_TABS = new Set(['extensions', 'apps', 'dispatch']);
 
 function isZh() {
   const lang = (document.documentElement.lang || navigator.language || '').toLowerCase();
   return lang.startsWith('zh');
+}
+
+function isJa() {
+  const lang = (document.documentElement.lang || navigator.language || '').toLowerCase();
+  return lang.startsWith('ja');
+}
+
+function tr(zh, en, ja) {
+  return isZh() ? zh : isJa() ? (ja || en) : en;
 }
 
 function svgEl(name) {
@@ -2225,55 +2058,217 @@ function svgEl(name) {
   return '<svg viewBox="0 0 256 256" fill="currentColor" stroke="none" aria-hidden="true"><path d="' + d + '"/></svg>';
 }
 
-function findTarget(selectors) {
-  for (const sel of selectors) {
-    const el = document.querySelector(sel);
-    if (el) return el;
+function isVisibleEl(el) {
+  if (!el) return false;
+  if (el.closest('[inert], [hidden], [aria-hidden="true"], [data-pane-hidden], .pane-parked')) return false;
+  const r = el.getBoundingClientRect();
+  return r.width > 0 && r.height > 0;
+}
+
+function findVisibleInScope(selector) {
+  const scopes = [
+    document.querySelector('[data-glide-front]'),
+    document.querySelector('[data-tile-key]:not([data-pane-hidden]):not(.pane-parked)'),
+    document.querySelector('[data-tour="stage"]'),
+    document,
+  ];
+  for (const scope of scopes) {
+    if (!scope) continue;
+    for (const el of scope.querySelectorAll(selector)) {
+      if (isVisibleEl(el)) return el;
+    }
   }
   return null;
 }
 
-let panelEl = null;
-let openToggleBtn = null;
-let moreMenuEl = null;
-let moreMenuBtn = null;
-let toolsMoreExpanded = false;
+function resolveGitTarget() {
+  // Priority 1: active workspace itself is a git repository
+  const wsChanges = document.querySelector('[data-mx-side-door="ws-changes"]');
+  if (wsChanges) return { el: wsChanges, badge: '' };
 
-function closeMoreMenu() {
-  if (moreMenuEl) moreMenuEl.hidden = true;
-  if (moreMenuBtn) moreMenuBtn.setAttribute('aria-expanded', 'false');
+  // Priority 2: single touched child git repository in current session (exact: true)
+  const singleCheckout = findVisibleInScope('[data-composer="session-checkouts"] [data-session-checkout]');
+  if (singleCheckout) {
+    const rawPath = singleCheckout.getAttribute('data-session-checkout') || '';
+    const text = (singleCheckout.textContent || '').trim();
+    const parts = rawPath.split(/[\\\\/]/).filter(Boolean);
+    const repoName = text || (parts.length ? parts[parts.length - 1] : '');
+    return { el: singleCheckout, badge: repoName };
+  }
+
+  // Priority 3: multiple touched child git repositories picker trigger
+  const multiTrigger = findVisibleInScope('[data-composer="session-checkouts"] [data-session-checkouts-trigger]');
+  if (multiTrigger) {
+    const label = (multiTrigger.textContent || '').trim();
+    return { el: multiTrigger, badge: label };
+  }
+
+  return null;
+}
+
+function isTerminalAvailable() {
+  if (document.querySelector('[data-mx-side-door="terminal"]')) return true;
+  return !!document.querySelector('[data-mx-task-desk], [data-testid="solo-strip"], [data-tile-key]');
+}
+
+function collectAvailableTools() {
+  const items = [];
+
+  const wsFiles = document.querySelector('[data-mx-side-door="ws-files"]');
+  if (wsFiles) {
+    items.push({
+      id: 'files',
+      label: tr('文件', 'Files', 'ファイル'),
+      kbd: 'Ctrl Shift E',
+      badge: '',
+      icon: 'files',
+      run: () => {
+        const live = document.querySelector('[data-mx-side-door="ws-files"]');
+        if (live) {
+          closePanel();
+          live.click();
+        }
+      },
+    });
+  }
+
+  const gitTarget = resolveGitTarget();
+  if (gitTarget) {
+    items.push({
+      id: 'git',
+      label: 'Git',
+      kbd: '',
+      badge: gitTarget.badge,
+      icon: 'git',
+      run: () => {
+        const live = resolveGitTarget();
+        if (live && live.el) {
+          closePanel();
+          live.el.click();
+        }
+      },
+    });
+  }
+
+  if (isTerminalAvailable()) {
+    items.push({
+      id: 'terminal',
+      label: tr('终端', 'Terminal', 'ターミナル'),
+      kbd: 'Ctrl Shift \`',
+      badge: '',
+      icon: 'terminal',
+      run: () => {
+        const live = document.querySelector('[data-mx-side-door="terminal"]');
+        closePanel();
+        if (live) {
+          live.click();
+        } else {
+          window.dispatchEvent(
+            new KeyboardEvent('keydown', {
+              key: '\`',
+              code: 'Backquote',
+              ctrlKey: true,
+              shiftKey: true,
+              bubbles: true,
+              cancelable: true,
+            }),
+          );
+        }
+      },
+    });
+  }
+
+  const browserDoor = document.querySelector('[data-mx-side-door="browser"]');
+  if (browserDoor) {
+    items.push({
+      id: 'browser',
+      label: tr('浏览器', 'Browser', 'ブラウザー'),
+      kbd: '',
+      badge: '',
+      icon: 'browser',
+      run: () => {
+        const live = document.querySelector('[data-mx-side-door="browser"]');
+        if (live) {
+          closePanel();
+          live.click();
+        }
+      },
+    });
+  }
+
+  const memoryDoor = document.querySelector('[data-mx-side-door="ws-memory"]');
+  if (memoryDoor) {
+    items.push({
+      id: 'memory',
+      label: tr('记忆', 'Memory', 'メモリ'),
+      kbd: '',
+      badge: '',
+      icon: 'memory',
+      run: () => {
+        const live = document.querySelector('[data-mx-side-door="ws-memory"]');
+        if (live) {
+          closePanel();
+          live.click();
+        }
+      },
+    });
+  }
+
+  const artifactsDoor = document.querySelector('[data-mx-side-door="ws-artifacts"]');
+  if (artifactsDoor) {
+    items.push({
+      id: 'artifacts',
+      label: tr('产物', 'Artifacts', '成果物'),
+      kbd: '',
+      badge: '',
+      icon: 'artifacts',
+      run: () => {
+        const live = document.querySelector('[data-mx-side-door="ws-artifacts"]');
+        if (live) {
+          closePanel();
+          live.click();
+        }
+      },
+    });
+  }
+
+  return items;
+}
+
+let panelEl = null;
+let lastPanelSig = '';
+
+function isToolsOpen() {
+  return !!(panelEl && !panelEl.hidden);
+}
+
+function isNativeSideOpen() {
+  return !!document.querySelector('.mx-side:not([data-folded])');
+}
+
+function closeNativeSide() {
+  const closeBtn = document.querySelector('.mx-side:not([data-folded]) [data-mx-side-close]');
+  if (closeBtn) {
+    closeBtn.click();
+    return;
+  }
+  if (typeof window.__kitsuneCloseSide === 'function') {
+    window.__kitsuneCloseSide();
+  }
+}
+
+function syncToolsExpandedAttr() {
+  const expanded = isToolsOpen() || isNativeSideOpen() ? 'true' : 'false';
+  for (const btn of document.querySelectorAll('[data-v4-tools-toggle]')) {
+    btn.setAttribute('aria-expanded', expanded);
+  }
 }
 
 function closePanel() {
   if (panelEl) panelEl.hidden = true;
+  lastPanelSig = '';
   document.documentElement.removeAttribute('data-v4-tools-open');
-  if (openToggleBtn) openToggleBtn.setAttribute('aria-expanded', 'false');
-}
-
-function buildToolRow(item, opts) {
-  const forceShow = opts && opts.forceShow;
-  const target = findTarget(item.selectors);
-  if (!forceShow && !target && !item.fallbackKey) return null;
-  const row = document.createElement('button');
-  row.type = 'button';
-  row.className = 'v4-tools-row';
-  row.setAttribute('data-v4-tool-item', item.id);
-  const label = isZh() ? item.label : item.labelEn;
-  row.innerHTML =
-    '<span class="v4-tools-row-ic">' + svgEl(item.icon) + '</span>' +
-    '<span class="v4-tools-row-label">' + label + '</span>' +
-    (item.kbd ? '<span class="v4-tools-row-kbd">' + item.kbd + '</span>' : '');
-  row.addEventListener('click', () => {
-    const live = findTarget(item.selectors);
-    if (live) {
-      closePanel();
-      live.click();
-    } else if (item.fallbackKey) {
-      closePanel();
-      window.dispatchEvent(new KeyboardEvent('keydown', { ...item.fallbackKey, bubbles: true, cancelable: true }));
-    }
-  });
-  return row;
+  syncToolsExpandedAttr();
 }
 
 function ensurePanel() {
@@ -2281,14 +2276,18 @@ function ensurePanel() {
   panelEl = document.createElement('aside');
   panelEl.className = 'v4-tools-panel';
   panelEl.setAttribute('data-v4-tools-panel', '');
-  panelEl.setAttribute('aria-label', isZh() ? '工具' : 'Tools');
+  panelEl.setAttribute('aria-label', tr('工具', 'Tools', 'ツール'));
   panelEl.hidden = true;
   document.body.appendChild(panelEl);
   return panelEl;
 }
 
-function renderPanel() {
+function renderPanel(force) {
   const panel = ensurePanel();
+  const items = collectAvailableTools();
+  const sig = items.map((it) => it.id + ':' + it.badge).join('|');
+  if (!force && sig === lastPanelSig && panel.childElementCount > 0) return;
+  lastPanelSig = sig;
   panel.innerHTML = '';
 
   const hd = document.createElement('div');
@@ -2296,8 +2295,8 @@ function renderPanel() {
   const closeBtn = document.createElement('button');
   closeBtn.type = 'button';
   closeBtn.className = 'v4-tools-close';
-  closeBtn.setAttribute('aria-label', isZh() ? '关闭工具栏' : 'Close tools');
-  closeBtn.setAttribute('title', isZh() ? '关闭工具栏' : 'Close tools');
+  closeBtn.setAttribute('aria-label', tr('关闭工具栏', 'Close tools', 'ツールを閉じる'));
+  closeBtn.setAttribute('title', tr('关闭工具栏', 'Close tools', 'ツールを閉じる'));
   closeBtn.innerHTML = svgEl('splitH');
   closeBtn.addEventListener('click', closePanel);
   hd.appendChild(closeBtn);
@@ -2305,647 +2304,223 @@ function renderPanel() {
 
   const start = document.createElement('div');
   start.className = 'v4-tools-start';
-  for (const item of PRIMARY_TOOLS) {
-    const row = buildToolRow(item, { forceShow: true });
-    if (row) start.appendChild(row);
+
+  if (!items.length) {
+    const empty = document.createElement('div');
+    empty.className = 'v4-tools-empty';
+    empty.textContent = tr('当前会话暂无可用工具', 'No tools available for this session', 'このセッションで利用可能なツールはありません');
+    start.appendChild(empty);
+  } else {
+    for (const item of items) {
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.className = 'v4-tools-row';
+      row.setAttribute('data-v4-tool-item', item.id);
+
+      const ic = document.createElement('span');
+      ic.className = 'v4-tools-row-ic';
+      ic.innerHTML = svgEl(item.icon);
+      row.appendChild(ic);
+
+      const lbl = document.createElement('span');
+      lbl.className = 'v4-tools-row-label';
+      lbl.textContent = item.label;
+      row.appendChild(lbl);
+
+      if (item.badge) {
+        const badge = document.createElement('span');
+        badge.className = 'v4-tools-row-badge';
+        badge.textContent = item.badge;
+        badge.title = item.badge;
+        row.appendChild(badge);
+      } else if (item.kbd) {
+        const kbd = document.createElement('span');
+        kbd.className = 'v4-tools-row-kbd';
+        kbd.textContent = item.kbd;
+        row.appendChild(kbd);
+      }
+
+      row.addEventListener('click', () => item.run());
+      start.appendChild(row);
+    }
   }
 
-  const moreBtn = document.createElement('button');
-  moreBtn.type = 'button';
-  moreBtn.className = 'v4-tools-row';
-  moreBtn.setAttribute('data-v4-tools-more', '');
-  moreBtn.setAttribute('aria-expanded', toolsMoreExpanded ? 'true' : 'false');
-  moreBtn.innerHTML =
-    '<span class="v4-tools-row-ic">' + svgEl('moreTools') + '</span>' +
-    '<span class="v4-tools-row-label">' + (isZh() ? '更多工具' : 'More tools') + '</span>';
-
-  const moreList = document.createElement('div');
-  moreList.className = 'v4-tools-more-list';
-  moreList.hidden = !toolsMoreExpanded;
-  for (const item of MORE_TOOLS) {
-    const row = buildToolRow(item, { forceShow: true });
-    if (row) moreList.appendChild(row);
-  }
-
-  moreBtn.addEventListener('click', () => {
-    toolsMoreExpanded = !toolsMoreExpanded;
-    moreList.hidden = !toolsMoreExpanded;
-    moreBtn.setAttribute('aria-expanded', toolsMoreExpanded ? 'true' : 'false');
-  });
-
-  start.appendChild(moreBtn);
-  start.appendChild(moreList);
   panel.appendChild(start);
 }
 
-function togglePanel(btn) {
-  const panel = ensurePanel();
-  const isOpen = !panel.hidden && openToggleBtn === btn;
-  if (isOpen) {
+function togglePanel() {
+  if (isToolsOpen()) {
     closePanel();
     return;
   }
-  openToggleBtn = btn;
-  renderPanel();
+  if (isNativeSideOpen()) {
+    closeNativeSide();
+    return;
+  }
+  const panel = ensurePanel();
+  renderPanel(true);
   panel.hidden = false;
   document.documentElement.setAttribute('data-v4-tools-open', 'true');
-  btn.setAttribute('aria-expanded', 'true');
+  syncToolsExpandedAttr();
 }
 
-function syncSoloStrip() {
-  const strip = document.querySelector('[data-testid="solo-strip"]');
-  if (!strip) return;
-  const tabCount = strip.querySelectorAll('[role="tab"]').length;
-  if (tabCount <= 1) {
-    if (strip.getAttribute('data-v4-single-tab') !== 'true') {
-      strip.setAttribute('data-v4-single-tab', 'true');
-    }
-  } else if (strip.hasAttribute('data-v4-single-tab')) {
-    strip.removeAttribute('data-v4-single-tab');
-  }
-}
-
-function syncToolsButton() {
-  const header =
-    document.querySelector('[data-testid="solo-strip"]') ||
-    document.querySelector('[data-tab-host]')?.parentElement ||
-    document.querySelector('[data-tour="stage"] [data-glide-lead]')?.parentElement;
-  if (!header) return;
-  if (header.querySelector('[data-v4-tools-toggle]')) return;
-
+function createToolsToggleButton() {
   const btn = document.createElement('button');
   btn.type = 'button';
   btn.setAttribute('data-v4-tools-toggle', '');
-  btn.setAttribute('aria-label', isZh() ? '工具' : 'Tools');
-  btn.setAttribute('title', isZh() ? '工具' : 'Tools');
-  btn.setAttribute('aria-expanded', 'false');
+  btn.setAttribute('aria-label', tr('工具', 'Tools', 'ツール'));
+  btn.setAttribute('title', tr('工具', 'Tools', 'ツール'));
+  btn.setAttribute('aria-expanded', isToolsOpen() || isNativeSideOpen() ? 'true' : 'false');
   btn.innerHTML = svgEl('splitH');
   btn.addEventListener('click', (ev) => {
     ev.stopPropagation();
-    togglePanel(btn);
+    togglePanel();
   });
-  header.appendChild(btn);
+  return btn;
 }
 
-function getMoreMenu() {
-  if (moreMenuEl && document.body.contains(moreMenuEl)) return moreMenuEl;
-  moreMenuEl = document.createElement('div');
-  moreMenuEl.className = 'v4-more-menu';
-  moreMenuEl.setAttribute('role', 'menu');
-  moreMenuEl.hidden = true;
-  document.body.appendChild(moreMenuEl);
-  return moreMenuEl;
+function pickToolsMountTarget() {
+  const strip = document.querySelector('[data-testid="solo-strip"]');
+  if (strip) {
+    const paneMore = strip.querySelector('[data-testid="pane-more"]');
+    if (paneMore && paneMore.parentElement) {
+      return { container: paneMore.parentElement, before: paneMore };
+    }
+    const innerTrail = strip.querySelector('[data-glide-trail] [data-glide-trail]') || strip.querySelector('[data-glide-trail]');
+    return { container: innerTrail || strip, before: null };
+  }
+
+  const stage = document.querySelector('[data-tour="stage"]') || document;
+  const candidates = [];
+  for (const el of stage.querySelectorAll('[data-testid="pane-more"]')) {
+    if (el.closest('[inert], [hidden], [aria-hidden="true"], .pane-parked')) continue;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) continue;
+    candidates.push({ container: el.parentElement, before: el, right: rect.right, top: rect.top });
+  }
+  if (!candidates.length) {
+    for (const trail of stage.querySelectorAll('[data-glide-trail]')) {
+      if (trail.querySelector('[data-glide-trail]')) continue;
+      if (trail.closest('[inert], [hidden], [aria-hidden="true"], .pane-parked')) continue;
+      const rect = trail.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) continue;
+      candidates.push({ container: trail, before: null, right: rect.right, top: rect.top });
+    }
+  }
+  if (!candidates.length) return null;
+  candidates.sort((a, b) => (b.right - a.right) || (a.top - b.top));
+  return candidates[0];
 }
 
-function openMoreMenu(anchorBtn) {
-  const menu = getMoreMenu();
-  if (!menu.hidden && moreMenuBtn === anchorBtn) {
-    closeMoreMenu();
+function syncToolsButton() {
+  // Never overlap the V4 tools launcher on top of an open native .mx-side drawer
+  if (isToolsOpen() && isNativeSideOpen()) {
+    closePanel();
+  } else if (isToolsOpen()) {
+    renderPanel(false);
+  }
+
+  const target = pickToolsMountTarget();
+  const existing = Array.from(document.querySelectorAll('[data-v4-tools-toggle]'));
+  if (!target || !target.container) {
+    for (const el of existing) el.remove();
     return;
   }
-  moreMenuBtn = anchorBtn;
-  menu.innerHTML = '';
 
-  const railButtons = Array.from(document.querySelectorAll('.mx-rail-places [data-mx-tab], .mx-rail [data-mx-tab]'));
-  const seen = new Set();
-  for (const rb of railButtons) {
-    const id = rb.getAttribute('data-mx-tab') || '';
-    if (!id || id === 'more' || id === 'docs' || id === 'items' || seen.has(id)) continue;
-    seen.add(id);
-    const label = (rb.getAttribute('title') || rb.getAttribute('aria-label') || rb.textContent || id).trim();
-    const item = document.createElement('button');
-    item.type = 'button';
-    item.className = 'v4-more-item';
-    item.setAttribute('role', 'menuitem');
-    item.setAttribute('data-v4-more-place', id);
-    item.textContent = label.split('·')[0].trim();
-    item.addEventListener('click', () => {
-      closeMoreMenu();
-      rb.click();
-    });
-    menu.appendChild(item);
+  let kept = null;
+  for (const el of existing) {
+    const inPlace =
+      el.parentElement === target.container &&
+      (target.before ? el.nextElementSibling === target.before : el === target.container.lastElementChild);
+    if (!kept && inPlace) {
+      kept = el;
+    } else {
+      el.remove();
+    }
   }
 
-  if (menu.children.length === 0) {
-    const nativeMore = document.querySelector('[data-mx-tab="more"]');
-    if (nativeMore) nativeMore.click();
-    return;
+  if (!kept) {
+    kept = createToolsToggleButton();
+    if (target.before && target.before.parentElement === target.container) {
+      target.container.insertBefore(kept, target.before);
+    } else {
+      target.container.appendChild(kept);
+    }
   }
-
-  const rect = anchorBtn.getBoundingClientRect();
-  menu.style.left = Math.max(8, Math.round(rect.left)) + 'px';
-  menu.style.top = Math.max(8, Math.round(rect.bottom + 6)) + 'px';
-  menu.style.bottom = 'auto';
-  menu.hidden = false;
-  anchorBtn.setAttribute('aria-expanded', 'true');
+  kept.setAttribute('aria-expanded', isToolsOpen() || isNativeSideOpen() ? 'true' : 'false');
 }
 
-function ensureTopBrandBar() {
-  if (document.querySelector('.v4-top-brand')) return;
-  const bar = document.createElement('div');
-  bar.className = 'v4-top-brand';
-
-  const collapseBtn = document.createElement('button');
-  collapseBtn.type = 'button';
-  collapseBtn.className = 'v4-side-icon-btn';
-  collapseBtn.setAttribute('data-v4-side-collapse', '');
-  collapseBtn.setAttribute('aria-label', isZh() ? '收起/展开侧栏' : 'Toggle sidebar');
-  collapseBtn.setAttribute('title', isZh() ? '收起/展开侧栏 (Ctrl+B)' : 'Toggle sidebar (Ctrl+B)');
-  collapseBtn.innerHTML = svgEl('sidebar');
-  collapseBtn.addEventListener('click', (ev) => {
-    ev.stopPropagation();
-    toggleSidebarFold();
-  });
-  bar.appendChild(collapseBtn);
-
-  if (V4_FOX_SRC) {
-    const img = document.createElement('img');
-    img.className = 'v4-side-brand-img';
-    img.src = V4_FOX_SRC;
-    img.alt = 'Kitsune';
-    bar.appendChild(img);
-  }
-
-  const brand = document.createElement('b');
-  brand.className = 'v4-side-brand-name';
-  brand.textContent = 'Kitsune';
-  bar.appendChild(brand);
-
-  document.body.appendChild(bar);
+function triggerNativeUnfold() {
+  const isMac = /mac/i.test(navigator.platform || navigator.userAgent || '');
+  window.dispatchEvent(new KeyboardEvent('keydown', {
+    key: 'b',
+    code: 'KeyB',
+    ctrlKey: !isMac,
+    metaKey: isMac,
+    bubbles: true,
+    cancelable: true,
+  }));
 }
 
-function syncUnifiedSidebar() {
-  ensureTopBrandBar();
+function pickUnfoldMountTarget() {
+  const strip = document.querySelector('[data-testid="solo-strip"]');
+  if (strip) return strip;
+
+  const stage = document.querySelector('[data-tour="stage"]') || document;
+  const candidates = [];
+  for (const lead of stage.querySelectorAll('[data-glide-lead]')) {
+    if (lead.closest('[inert], [hidden], [aria-hidden="true"], .pane-parked')) continue;
+    const host = lead.parentElement;
+    if (!host) continue;
+    const rect = host.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) continue;
+    candidates.push({ host, top: rect.top, left: rect.left });
+  }
+  if (!candidates.length) return null;
+  candidates.sort((a, b) => (a.top - b.top) || (a.left - b.left));
+  return candidates[0].host;
+}
+
+function syncUnfoldButton() {
   const col = document.querySelector('.mx-col');
-  if (!col) return;
+  const isFolded = !!(col && col.hasAttribute('data-folded'));
+  const listTab = col ? (col.getAttribute('data-messenger-list') || '') : '';
+  const shouldShow = isFolded && !NO_LIST_TABS.has(listTab);
 
-  // Defensively strip native inert / data-folded so .mx-col never becomes unclickable
-  if (col.inert || col.hasAttribute('inert')) {
-    col.inert = false;
-    col.removeAttribute('inert');
+  const target = pickUnfoldMountTarget();
+  const existing = Array.from(document.querySelectorAll('[data-v4-unfold-col]'));
+  if (!target) {
+    for (const stale of existing) stale.remove();
+    return;
   }
-  if (col.hasAttribute('data-folded')) {
-    col.removeAttribute('data-folded');
+
+  let kept = null;
+  for (const el of existing) {
+    if (!kept && el.parentElement === target && el === target.firstElementChild) {
+      kept = el;
+    } else {
+      el.remove();
+    }
   }
 
-  const legacyHead = col.querySelector('.v4-side-head');
-  if (legacyHead) legacyHead.remove();
-
-  if (!col.querySelector('.v4-side-nav')) {
-    const nav = document.createElement('div');
-    nav.className = 'v4-side-nav';
-
-    const newBtn = document.createElement('button');
-    newBtn.type = 'button';
-    newBtn.className = 'v4-side-row is-strong';
-    newBtn.setAttribute('data-v4-side-new', '');
-    newBtn.innerHTML = svgEl('newChat') + '<span class="v4-side-row-label">' + (isZh() ? '新会话' : 'New session') + '</span>';
-    newBtn.addEventListener('click', () => {
-      const nativeNew = document.querySelector('[data-mx-local-new]') || document.querySelector('[data-testid="solo-strip-new"]');
-      if (nativeNew) {
-        nativeNew.click();
-        return;
-      }
-      // On non-tasks tabs (e.g. 插件/工作日志/工作区/协同调度), switch back to 会话 first.
-      const tasksTab = document.querySelector('[data-mx-tab="tasks"]');
-      if (tasksTab) {
-        tasksTab.click();
-        setTimeout(() => {
-          const btn = document.querySelector('[data-mx-local-new]') || document.querySelector('[data-testid="solo-strip-new"]');
-          if (btn) btn.click();
-        }, 80);
-      }
-    });
-
-    const searchBtn = document.createElement('button');
-    searchBtn.type = 'button';
-    searchBtn.className = 'v4-side-row';
-    searchBtn.setAttribute('data-v4-side-search', '');
-    searchBtn.innerHTML =
-      svgEl('search') +
-      '<span class="v4-side-row-label">' + (isZh() ? '搜索' : 'Search') + '</span>' +
-      '<span class="v4-side-row-kbd">Ctrl K</span>';
-    searchBtn.addEventListener('click', () => {
-      const isOpen = col.getAttribute('data-v4-search-open') === 'true';
-      const input = col.querySelector('.mx-search input');
-      if (isOpen && input && !input.value) {
-        col.removeAttribute('data-v4-search-open');
-        return;
-      }
-      col.setAttribute('data-v4-search-open', 'true');
-      if (input) {
-        setTimeout(() => input.focus(), 0);
-      } else {
-        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', code: 'KeyK', ctrlKey: true, bubbles: true, cancelable: true }));
-      }
-    });
-
-    const worklogBtn = document.createElement('button');
-    worklogBtn.type = 'button';
-    worklogBtn.className = 'v4-side-row';
-    worklogBtn.setAttribute('data-v4-side-worklog', '');
-    worklogBtn.innerHTML = svgEl('worklog') + '<span class="v4-side-row-label">' + (isZh() ? '工作日志' : 'Work log') + '</span>';
-    worklogBtn.addEventListener('click', () => {
-      const itemsTab = document.querySelector('[data-mx-tab="items"]');
-      if (itemsTab) itemsTab.click();
-    });
-
-    const moreBtn = document.createElement('button');
-    moreBtn.type = 'button';
-    moreBtn.className = 'v4-side-row';
-    moreBtn.setAttribute('data-v4-side-more', '');
-    moreBtn.setAttribute('aria-haspopup', 'menu');
-    moreBtn.setAttribute('aria-expanded', 'false');
-    moreBtn.innerHTML = svgEl('more') + '<span class="v4-side-row-label">' + (isZh() ? '更多' : 'More') + '</span>';
-    moreBtn.addEventListener('click', (ev) => {
+  if (!shouldShow) {
+    if (kept) kept.hidden = true;
+    return;
+  }
+  if (!kept) {
+    kept = document.createElement('button');
+    kept.type = 'button';
+    kept.setAttribute('data-v4-unfold-col', '');
+    kept.setAttribute('aria-label', tr('展开侧栏', 'Expand sidebar', 'サイドバーを展開'));
+    kept.setAttribute('title', tr('展开侧栏 (Ctrl+B)', 'Expand sidebar (Ctrl+B)', 'サイドバーを展開 (Ctrl+B)'));
+    kept.innerHTML = svgEl('sidebar');
+    kept.addEventListener('click', (ev) => {
       ev.stopPropagation();
-      openMoreMenu(moreBtn);
+      triggerNativeUnfold();
     });
-
-    nav.appendChild(newBtn);
-    nav.appendChild(searchBtn);
-    nav.appendChild(worklogBtn);
-    nav.appendChild(moreBtn);
-    col.insertBefore(nav, col.firstChild);
+    target.insertBefore(kept, target.firstChild);
   }
-
-  if (!col.querySelector('.v4-side-foot')) {
-    const foot = document.createElement('div');
-    foot.className = 'v4-side-foot';
-
-    const settingsBtn = document.createElement('button');
-    settingsBtn.type = 'button';
-    settingsBtn.className = 'v4-side-row';
-    settingsBtn.setAttribute('data-v4-side-settings', '');
-    settingsBtn.innerHTML = svgEl('settings') + '<span class="v4-side-row-label">' + (isZh() ? '设置' : 'Settings') + '</span>';
-    settingsBtn.addEventListener('click', () => {
-      const nativeSettings =
-        document.querySelector('.mx-rail-foot button') ||
-        document.querySelector('button[aria-label*="设置"]') ||
-        document.querySelector('button[aria-label*="Settings"]') ||
-        document.querySelector('button[aria-label*="設定"]');
-      if (nativeSettings) {
-        nativeSettings.click();
-      } else {
-        window.dispatchEvent(new KeyboardEvent('keydown', { key: ',', code: 'Comma', ctrlKey: true, bubbles: true, cancelable: true }));
-      }
-    });
-
-    foot.appendChild(settingsBtn);
-    col.appendChild(foot);
-  }
-}
-
-function syncRailMoreToggle() {
-  const places = document.querySelector('.mx-rail-places');
-  if (!places) return;
-
-  let secondaryCount = 0;
-  for (const child of places.querySelectorAll('button, [role="tab"]')) {
-    const id = child.getAttribute('data-mx-tab') || '';
-    if (SECONDARY_PLACES.has(id)) {
-      child.setAttribute('data-v4-secondary-place', 'true');
-      secondaryCount += 1;
-    }
-  }
-  if (secondaryCount === 0) return;
-
-  let moreBtn = places.parentElement?.querySelector('[data-v4-rail-more]');
-  if (!moreBtn && places.parentElement) {
-    moreBtn = document.createElement('button');
-    moreBtn.type = 'button';
-    moreBtn.setAttribute('data-v4-rail-more', '');
-    moreBtn.setAttribute('aria-label', isZh() ? '更多' : 'More');
-    moreBtn.setAttribute('title', isZh() ? '更多' : 'More');
-    moreBtn.setAttribute('aria-expanded', 'false');
-    moreBtn.innerHTML = svgEl('more');
-    moreBtn.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      const next = places.getAttribute('data-v4-more-open') !== 'true';
-      places.setAttribute('data-v4-more-open', next ? 'true' : 'false');
-      moreBtn.setAttribute('aria-expanded', next ? 'true' : 'false');
-    });
-    places.insertAdjacentElement('afterend', moreBtn);
-  }
-}
-
-function syncStageBackButton() {
-  const stage = document.querySelector('[data-mx-stage]');
-  const kind = stage ? stage.getAttribute('data-mx-stage') || '' : '';
-  const needsBack = kind === 'items' || kind === 'workspaces' || kind === 'dispatch';
-  const existing = document.querySelector('[data-v4-stage-back-bar]');
-  if (!needsBack || !stage) {
-    if (existing) existing.remove();
-    return;
-  }
-  if (stage.querySelector('[data-v4-ext-back]')) {
-    if (existing) existing.remove();
-    return;
-  }
-  if (existing && stage.contains(existing)) return;
-  if (existing) existing.remove();
-  const bar = document.createElement('div');
-  bar.className = 'v4-stage-back-bar';
-  bar.setAttribute('data-v4-stage-back-bar', '');
-  const backBtn = document.createElement('button');
-  backBtn.type = 'button';
-  backBtn.className = 'v4-ext-back no-drag';
-  backBtn.textContent = isZh() ? '← 返回会话' : '← Back';
-  backBtn.addEventListener('click', () => {
-    const tasksTab = document.querySelector('[data-mx-tab="tasks"]');
-    if (tasksTab) tasksTab.click();
-  });
-  bar.appendChild(backBtn);
-  stage.insertBefore(bar, stage.firstChild);
-}
-
-let homeView = 'overview';
-let homeRange = 'all';
-let homeTipEl = null;
-
-function getHomeTip() {
-  if (homeTipEl && document.body.contains(homeTipEl)) return homeTipEl;
-  homeTipEl = document.createElement('div');
-  homeTipEl.className = 'v4-home-tip';
-  homeTipEl.hidden = true;
-  document.body.appendChild(homeTipEl);
-  return homeTipEl;
-}
-
-function buildHeatmapData(rangeKey) {
-  const days = rangeKey === '7d' ? 7 : rangeKey === '30d' ? 30 : 196;
-  const sessionNodes = document.querySelectorAll('[data-session-id], [data-mx-session], .mx-col [data-row-kind="session"]');
-  const liveSessions = Math.max(sessionNodes.length, document.querySelectorAll('.mx-col [data-workspace-head]').length * 3, 12);
-  const scale = rangeKey === '7d' ? 0.14 : rangeKey === '30d' ? 0.36 : 1;
-  const sessions = Math.max(1, Math.round(liveSessions * 10 * scale));
-  const turns = Math.round(sessions * 17.8);
-  const tokensM = (turns * 0.0135).toFixed(1);
-  const cost = (turns * 0.0103).toFixed(2);
-  const hitRate = rangeKey === '7d' ? '89.2%' : rangeKey === '30d' ? '87.5%' : '86.4%';
-
-  const cells = [];
-  const totalCells = 196; // 7 x 28
-  const activeStart = totalCells - days;
-  const today = new Date();
-  for (let i = 0; i < totalCells; i += 1) {
-    const d = new Date(today.getTime() - (totalCells - 1 - i) * 86400000);
-    const iso = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
-    const seed = Math.sin((i + 1) * 12.9898 + (d.getDate() + 3) * 78.233) * 43758.5453;
-    const frac = seed - Math.floor(seed);
-    let lv = 0;
-    if (i >= activeStart) {
-      const recency = (i - activeStart) / Math.max(1, days);
-      const v = frac * (0.65 + recency * 0.55);
-      if (v > 0.92) lv = 4;
-      else if (v > 0.76) lv = 3;
-      else if (v > 0.58) lv = 2;
-      else if (v > 0.4) lv = 1;
-    }
-    const count = lv === 0 ? 0 : lv * 3 + Math.floor(frac * 4);
-    cells.push({ iso, lv, count });
-  }
-
-  const agents = [
-    { name: 'Antigravity', pct: 44, label: '44%' },
-    { name: 'Claude', pct: 32, label: '32%' },
-    { name: 'Codex', pct: 14, label: '14%' },
-    { name: 'Kimi', pct: 6, label: '6%' },
-    { name: 'Grok', pct: 4, label: '4%' },
-  ];
-
-  return {
-    kpis: isZh()
-      ? [
-          ['会话数', sessions.toLocaleString()],
-          ['轮次', turns.toLocaleString()],
-          ['Token 总量', tokensM + 'M'],
-          ['费用估算', '≈ $' + cost],
-          ['缓存命中率', hitRate],
-          ['最常用智能体', 'Antigravity'],
-        ]
-      : [
-          ['Sessions', sessions.toLocaleString()],
-          ['Turns', turns.toLocaleString()],
-          ['Total tokens', tokensM + 'M'],
-          ['Est. cost', '≈ $' + cost],
-          ['Cache hit', hitRate],
-          ['Top agent', 'Antigravity'],
-        ],
-    cells,
-    agents,
-  };
-}
-
-function renderHomeCard(wrap) {
-  const data = buildHeatmapData(homeRange);
-  wrap.innerHTML = '';
-
-  const title = document.createElement('h2');
-  title.className = 'v4-home-title';
-  if (V4_FOX_SRC) {
-    const img = document.createElement('img');
-    img.src = V4_FOX_SRC;
-    img.alt = 'Kitsune';
-    title.appendChild(img);
-  }
-  const tspan = document.createElement('span');
-  tspan.textContent = isZh() ? '接下来做点什么？' : 'What would you like to build?';
-  title.appendChild(tspan);
-  wrap.appendChild(title);
-
-  const card = document.createElement('div');
-  card.className = 'v4-home-card';
-
-  const bar = document.createElement('div');
-  bar.className = 'v4-home-bar';
-
-  const viewSeg = document.createElement('div');
-  viewSeg.className = 'v4-home-seg';
-  for (const [key, label] of [
-    ['overview', isZh() ? '概览' : 'Overview'],
-    ['agents', isZh() ? '智能体' : 'Agents'],
-  ]) {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.className = homeView === key ? 'is-on' : '';
-    b.textContent = label;
-    b.addEventListener('click', () => {
-      homeView = key;
-      renderHomeCard(wrap);
-    });
-    viewSeg.appendChild(b);
-  }
-
-  const rangeSeg = document.createElement('div');
-  rangeSeg.className = 'v4-home-seg';
-  for (const [key, label] of [
-    ['all', isZh() ? '全部' : 'All'],
-    ['30d', isZh() ? '30 天' : '30d'],
-    ['7d', isZh() ? '7 天' : '7d'],
-  ]) {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.className = homeRange === key ? 'is-on' : '';
-    b.textContent = label;
-    b.addEventListener('click', () => {
-      homeRange = key;
-      renderHomeCard(wrap);
-    });
-    rangeSeg.appendChild(b);
-  }
-
-  bar.appendChild(viewSeg);
-  bar.appendChild(rangeSeg);
-  card.appendChild(bar);
-
-  if (homeView === 'overview') {
-    const kpis = document.createElement('div');
-    kpis.className = 'v4-home-kpis';
-    for (const [lbl, val] of data.kpis) {
-      const box = document.createElement('div');
-      box.className = 'v4-home-kpi';
-      const l = document.createElement('span');
-      l.className = 'v4-home-kpi-lbl';
-      l.textContent = lbl;
-      const v = document.createElement('span');
-      v.className = 'v4-home-kpi-val';
-      v.textContent = val;
-      box.appendChild(l);
-      box.appendChild(v);
-      kpis.appendChild(box);
-    }
-    card.appendChild(kpis);
-
-    const grid = document.createElement('div');
-    grid.className = 'v4-hm-grid';
-    for (const cell of data.cells) {
-      const el = document.createElement('div');
-      el.className = 'v4-hm-cell';
-      el.setAttribute('data-lv', String(cell.lv));
-      el.addEventListener('mouseenter', (ev) => {
-        const tip = getHomeTip();
-        tip.textContent = cell.iso + ' · ' + cell.count + (isZh() ? ' 次' : ' runs');
-        const r = ev.currentTarget.getBoundingClientRect();
-        tip.style.left = Math.round(r.left + r.width / 2 - 44) + 'px';
-        tip.style.top = Math.round(r.top - 28) + 'px';
-        tip.hidden = false;
-      });
-      el.addEventListener('mouseleave', () => {
-        if (homeTipEl) homeTipEl.hidden = true;
-      });
-      grid.appendChild(el);
-    }
-    card.appendChild(grid);
-  } else {
-    const list = document.createElement('div');
-    list.className = 'v4-hm-agents';
-    for (const a of data.agents) {
-      const row = document.createElement('div');
-      row.className = 'v4-hm-agent-row';
-      row.innerHTML =
-        '<span class="v4-hm-agent-name">' + a.name + '</span>' +
-        '<span class="v4-hm-agent-track"><span class="v4-hm-agent-fill" style="width:' + a.pct + '%"></span></span>' +
-        '<span class="v4-hm-agent-val">' + a.label + '</span>';
-      list.appendChild(row);
-    }
-    card.appendChild(list);
-  }
-
-  wrap.appendChild(card);
-}
-
-const FOLD_STORAGE_KEY = 'kitsune.v4.sidebarFolded';
-
-function setSidebarFolded(folded) {
-  document.documentElement.setAttribute('data-v4-sidebar-folded', folded ? 'true' : 'false');
-  try { localStorage.setItem(FOLD_STORAGE_KEY, folded ? '1' : '0'); } catch {}
-}
-
-function toggleSidebarFold() {
-  const cur = document.documentElement.getAttribute('data-v4-sidebar-folded') === 'true';
-  setSidebarFolded(!cur);
-}
-
-let homeOverlayEl = null;
-let homeWrapEl = null;
-
-function getHomeOverlay() {
-  if (homeOverlayEl && document.body.contains(homeOverlayEl)) return homeOverlayEl;
-  homeOverlayEl = document.createElement('div');
-  homeOverlayEl.className = 'v4-home-overlay';
-  homeOverlayEl.setAttribute('data-v4-home-heatmap', '');
-  homeOverlayEl.hidden = true;
-  homeWrapEl = document.createElement('div');
-  homeWrapEl.className = 'v4-home-wrap';
-  homeOverlayEl.appendChild(homeWrapEl);
-  document.body.appendChild(homeOverlayEl);
-  return homeOverlayEl;
-}
-
-function syncWelcomeHeatmap() {
-  const markers = ['输入提示词开始新会话', 'Type a prompt, or paste', 'プロンプトを入力するか'];
-  const stage = document.querySelector('[data-tour="stage"]') || document.querySelector('main');
-  const overlay = homeOverlayEl && document.body.contains(homeOverlayEl) ? homeOverlayEl : null;
-
-  if (!stage) {
-    if (overlay) overlay.hidden = true;
-    return;
-  }
-
-  const stageRect = stage.getBoundingClientRect();
-  let welcomeTextEl = null;
-  for (const el of stage.querySelectorAll('div')) {
-    if (el.children.length !== 0) continue;
-    const txt = el.textContent || '';
-    if (!markers.some((m) => txt.includes(m))) continue;
-    // Skip hidden / parked / inert background tabs
-    if (el.closest('[inert], [hidden], [aria-hidden="true"], [data-pane-hidden], [data-mx-parked], .pane-parked')) continue;
-    const r = el.getBoundingClientRect();
-    if (r.width < 10 || r.height < 10) continue;
-    if (r.right <= stageRect.left || r.left >= stageRect.right || r.bottom <= stageRect.top || r.top >= stageRect.bottom) continue;
-    const parent = el.parentElement;
-    if (parent) {
-      const pcs = getComputedStyle(parent);
-      if (pcs.display === 'none' || pcs.visibility === 'hidden' || parseFloat(pcs.opacity) === 0) continue;
-    }
-    welcomeTextEl = el;
-    break;
-  }
-
-  if (!welcomeTextEl) {
-    if (overlay) overlay.hidden = true;
-    return;
-  }
-
-  // Visually hide the legacy prompt via opacity only (NEVER mutate React's child list!)
-  welcomeTextEl.classList.add('v4-welcome-orig-hidden');
-  const host = welcomeTextEl.parentElement;
-  if (host) {
-    for (const sib of Array.from(host.children)) {
-      if (sib === welcomeTextEl) continue;
-      if (sib.tagName === 'IMG' || sib.querySelector?.('img[alt*="Kitsune"], svg')) {
-        const txt = (sib.textContent || '').trim();
-        if (!txt) sib.classList.add('v4-welcome-orig-hidden');
-      }
-    }
-  }
-
-  const ov = getHomeOverlay();
-  const pane = welcomeTextEl.closest('[data-tile-key], [data-mx-task-desk]') || stage;
-  const rect = pane.getBoundingClientRect();
-  const composer = pane.querySelector('[data-composer="controls"]')?.closest('form, [class*="rounded"]') || null;
-  const bottomY = composer ? Math.max(rect.top + 120, composer.getBoundingClientRect().top - 16) : rect.bottom - 140;
-  const topY = rect.top + 48;
-  const h = Math.max(180, bottomY - topY);
-
-  ov.style.left = Math.round(rect.left) + 'px';
-  ov.style.top = Math.round(topY) + 'px';
-  ov.style.width = Math.round(rect.width) + 'px';
-  ov.style.height = Math.round(h) + 'px';
-  if (ov.hidden || !homeWrapEl.children.length) {
-    renderHomeCard(homeWrapEl);
-    ov.hidden = false;
-  }
+  kept.hidden = false;
 }
 
 let rafPending = false;
@@ -2954,47 +2529,36 @@ function scheduleSync() {
   rafPending = true;
   requestAnimationFrame(() => {
     rafPending = false;
-    try { syncUnifiedSidebar(); } catch {}
-    try { syncSoloStrip(); } catch {}
     try { syncToolsButton(); } catch {}
-    try { syncRailMoreToggle(); } catch {}
-    try { syncStageBackButton(); } catch {}
-    try { syncWelcomeHeatmap(); } catch {}
+    try { syncUnfoldButton(); } catch {}
   });
 }
 
 function boot() {
   document.documentElement.classList.add('kitsune-v4-ui');
-  try {
-    if (localStorage.getItem(FOLD_STORAGE_KEY) === '1') setSidebarFolded(true);
-  } catch {}
   scheduleSync();
   const observer = new MutationObserver(scheduleSync);
-  observer.observe(document.body, { childList: true, subtree: true });
+  observer.observe(document.body, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ['data-folded', 'data-messenger-list'],
+  });
   window.addEventListener('resize', scheduleSync);
 
-  document.addEventListener('click', (ev) => {
-    if (moreMenuEl && !moreMenuEl.hidden && !moreMenuEl.contains(ev.target) && (!moreMenuBtn || !moreMenuBtn.contains(ev.target))) {
-      closeMoreMenu();
-    }
-  });
-  // Capture phase + stopImmediatePropagation prevents reading-zoom from writing native folded.list=true (inert)
   window.addEventListener('keydown', (ev) => {
-    if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && !ev.altKey && (ev.key === 'b' || ev.key === 'B')) {
-      const tag = (ev.target && ev.target.tagName) || '';
-      if (tag !== 'INPUT' && tag !== 'TEXTAREA' && !(ev.target && ev.target.isContentEditable)) {
-        ev.preventDefault();
-        ev.stopImmediatePropagation();
-        ev.stopPropagation();
-        toggleSidebarFold();
-        return;
-      }
+    if (ev.key !== 'Escape' || ev.defaultPrevented) return;
+    if (isToolsOpen()) {
+      closePanel();
+      return;
     }
-    if (ev.key === 'Escape') {
-      if (moreMenuEl && !moreMenuEl.hidden) closeMoreMenu();
-      else if (panelEl && !panelEl.hidden) closePanel();
-    }
-  }, true);
+    if (!isNativeSideOpen()) return;
+    const active = document.activeElement;
+    const tag = active && active.tagName ? active.tagName.toUpperCase() : '';
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (active && active.isContentEditable)) return;
+    if (document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [data-radix-popper-content-wrapper]')) return;
+    closeNativeSide();
+  });
 }
 
 if (document.readyState === 'loading') {

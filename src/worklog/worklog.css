@@ -1,35 +1,35 @@
 :where(:root) {
-  --shell: #f8f7f4;
+  --shell: #f7f7f8;
   --canvas: #ffffff;
-  --inset: #f6f5f2;
-  --on: #ebe8e2;
-  --line: #1f1e1c17;
-  --line-2: #1f1e1c29;
-  --ink: #1f1e1c;
-  --ink-2: #54514b;
-  --ink-3: #67635c;
-  --clay: #a24825;
-  --clay-fill: #b9562f;
-  --good: #2f7550;
-  --bad: #b3362d;
+  --inset: #f5f5f6;
+  --on: #ececef;
+  --line: rgba(24, 24, 27, 0.1);
+  --line-2: rgba(24, 24, 27, 0.15);
+  --ink: rgba(0, 0, 0, 0.82);
+  --ink-2: rgba(24, 24, 27, 0.9);
+  --ink-3: rgba(55, 55, 63, 0.78);
+  --clay: #224cab;
+  --clay-fill: #3b69cf;
+  --good: #38945f;
+  --bad: #b93636;
   --sans: "Inter Variable", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif;
   --mono: "JetBrains Mono Variable", "JetBrains Mono", Consolas, "Noto Sans CJK SC", monospace;
 }
 
 :where([data-theme="dark"]) {
-  --shell: #1a1918;
-  --canvas: #22211f;
-  --inset: #2a2926;
-  --on: #353330;
-  --line: #fff8ec17;
-  --line-2: #fff8ec2b;
-  --ink: #eeebe5;
-  --ink-2: #c2beb5;
-  --ink-3: #a8a399;
-  --clay: #e8936e;
-  --clay-fill: #d97a52;
-  --good: #7dc29c;
-  --bad: #ee8a80;
+  --shell: #262626;
+  --canvas: #212121;
+  --inset: #2a2a2a;
+  --on: #303030;
+  --line: rgba(250, 249, 245, 0.1);
+  --line-2: rgba(250, 249, 245, 0.16);
+  --ink: #ecebe7;
+  --ink-2: rgba(236, 235, 231, 0.945);
+  --ink-3: rgba(237, 236, 229, 0.83);
+  --clay: #96b6fe;
+  --clay-fill: #7499f2;
+  --good: #8df1b2;
+  --bad: #ff9991;
 }
 /* ============================================================================
  * Kitsune Work Log (工作日志) Stylesheet
@@ -125,8 +125,8 @@
 }
 
 .wl-dot-ok {
-  background: var(--th-ok, var(--good, #2f7550));
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--th-ok, var(--good, #2f7550)) 22%, transparent);
+  background: var(--th-ok, var(--good, #38945f));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--th-ok, var(--good, #38945f)) 22%, transparent);
 }
 
 .wl-dot-warn {
@@ -198,8 +198,8 @@
 
 .wl-badge-ok {
   color: var(--th-badge-ok-text, var(--th-ok));
-  background: var(--th-badge-ok-bg, color-mix(in srgb, var(--th-ok, var(--good, #2f7550)) 14%, transparent));
-  border-color: var(--th-badge-ok-border, color-mix(in srgb, var(--th-ok, var(--good, #2f7550)) 26%, transparent));
+  background: var(--th-badge-ok-bg, color-mix(in srgb, var(--th-ok, var(--good, #38945f)) 14%, transparent));
+  border-color: var(--th-badge-ok-border, color-mix(in srgb, var(--th-ok, var(--good, #38945f)) 26%, transparent));
 }
 
 .wl-badge-warn {
@@ -210,8 +210,8 @@
 
 .wl-badge-err {
   color: var(--th-badge-err-text, var(--th-err));
-  background: var(--th-badge-err-bg, color-mix(in srgb, var(--th-err, var(--bad, #b3362d)) 14%, transparent));
-  border-color: var(--th-badge-err-border, color-mix(in srgb, var(--th-err, var(--bad, #b3362d)) 28%, transparent));
+  background: var(--th-badge-err-bg, color-mix(in srgb, var(--th-err, var(--bad, #b93636)) 14%, transparent));
+  border-color: var(--th-badge-err-border, color-mix(in srgb, var(--th-err, var(--bad, #b93636)) 28%, transparent));
 }
 
 .wl-badge-info {
@@ -250,8 +250,8 @@
 }
 
 .wl-icon-btn-danger:hover:not(:disabled) {
-  background: var(--th-badge-err-bg, color-mix(in srgb, var(--th-err, var(--bad, #b3362d)) 14%, transparent));
-  color: var(--th-err, var(--bad, #b3362d));
+  background: var(--th-badge-err-bg, color-mix(in srgb, var(--th-err, var(--bad, #b93636)) 14%, transparent));
+  color: var(--th-err, var(--bad, #b93636));
 }
 
 .wl-btn {
@@ -320,8 +320,8 @@
 }
 
 .wl-btn-danger {
-  background: var(--th-err, var(--bad, #b3362d));
-  color: #fff;
+  background: var(--th-err, var(--bad, #b93636));
+  color: var(--th-err-fg, #fff);
 }
 
 .wl-btn-danger:hover:not(:disabled) {
@@ -329,12 +329,12 @@
 }
 
 .wl-btn-danger-text {
-  color: var(--th-err, var(--bad, #b3362d));
+  color: var(--th-err, var(--bad, #b93636));
 }
 
 .wl-btn-danger-text:hover:not(:disabled) {
-  background: var(--th-badge-err-bg, color-mix(in srgb, var(--th-err, var(--bad, #b3362d)) 14%, transparent));
-  color: var(--th-err, var(--bad, #b3362d));
+  background: var(--th-badge-err-bg, color-mix(in srgb, var(--th-err, var(--bad, #b93636)) 14%, transparent));
+  color: var(--th-err, var(--bad, #b93636));
 }
 
 .wl-link-btn {
@@ -536,7 +536,7 @@
 }
 
 .wl-text-err {
-  color: var(--th-err, var(--bad, #b3362d));
+  color: var(--th-err, var(--bad, #b93636));
 }
 
 /* ============================================================================
@@ -1141,8 +1141,8 @@
   height: 16px;
   padding: 0 4px;
   border-radius: 999px;
-  background: var(--th-err, var(--bad, #b3362d));
-  color: #fff;
+  background: var(--th-err, var(--bad, #b93636));
+  color: var(--th-err-fg, #fff);
   font-size: 10px;
   font-weight: 700;
   display: inline-flex;
@@ -1439,8 +1439,8 @@
 }
 
 .wl-entry-act-danger:hover {
-  background: var(--th-badge-err-bg, color-mix(in srgb, var(--th-err, var(--bad, #b3362d)) 14%, transparent));
-  color: var(--th-err, var(--bad, #b3362d));
+  background: var(--th-badge-err-bg, color-mix(in srgb, var(--th-err, var(--bad, #b93636)) 14%, transparent));
+  color: var(--th-err, var(--bad, #b93636));
 }
 
 .wl-entry-confirm {
@@ -1593,8 +1593,8 @@
   align-items: center;
   gap: 6px;
   font-size: 12px;
-  color: var(--th-err, var(--bad, #b3362d));
-  background: var(--th-badge-err-bg, color-mix(in srgb, var(--th-err, var(--bad, #b3362d)) 10%, transparent));
+  color: var(--th-err, var(--bad, #b93636));
+  background: var(--th-badge-err-bg, color-mix(in srgb, var(--th-err, var(--bad, #b93636)) 10%, transparent));
   padding: 3px 8px;
   border-radius: 8px;
 }
@@ -1758,12 +1758,12 @@
 }
 
 .wl-toast-ok svg:first-child {
-  color: var(--th-ok, var(--good, #2f7550));
+  color: var(--th-ok, var(--good, #38945f));
   flex-shrink: 0;
 }
 
 .wl-toast-err svg:first-child {
-  color: var(--th-err, var(--bad, #b3362d));
+  color: var(--th-err, var(--bad, #b93636));
   flex-shrink: 0;
 }
 
@@ -2066,14 +2066,14 @@
 
 .wl-test-ok {
   color: var(--th-badge-ok-text, var(--th-ok));
-  background: var(--th-badge-ok-bg, color-mix(in srgb, var(--th-ok, var(--good, #2f7550)) 12%, transparent));
-  border-color: var(--th-badge-ok-border, color-mix(in srgb, var(--th-ok, var(--good, #2f7550)) 24%, transparent));
+  background: var(--th-badge-ok-bg, color-mix(in srgb, var(--th-ok, var(--good, #38945f)) 12%, transparent));
+  border-color: var(--th-badge-ok-border, color-mix(in srgb, var(--th-ok, var(--good, #38945f)) 24%, transparent));
 }
 
 .wl-test-err {
   color: var(--th-badge-err-text, var(--th-err));
-  background: var(--th-badge-err-bg, color-mix(in srgb, var(--th-err, var(--bad, #b3362d)) 12%, transparent));
-  border-color: var(--th-badge-err-border, color-mix(in srgb, var(--th-err, var(--bad, #b3362d)) 24%, transparent));
+  background: var(--th-badge-err-bg, color-mix(in srgb, var(--th-err, var(--bad, #b93636)) 12%, transparent));
+  border-color: var(--th-badge-err-border, color-mix(in srgb, var(--th-err, var(--bad, #b93636)) 24%, transparent));
 }
 
 .wl-test-banner-body {
@@ -2433,7 +2433,7 @@
 .wl-error-boundary-title {
   font-size: 14px;
   font-weight: 650;
-  color: var(--th-err, var(--bad, #b3362d));
+  color: var(--th-err, var(--bad, #b93636));
 }
 
 .wl-error-boundary-msg {

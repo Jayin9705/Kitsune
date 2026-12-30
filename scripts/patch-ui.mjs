@@ -84,12 +84,12 @@ import {
   buildV4DesignCss,
   buildV4DispatchRailIcon,
   buildV4RuntimeJs,
+  loadV4IconPath,
   patchV4AppearanceNotes,
   patchV4BackLink,
   patchV4DesktopApp,
   patchV4IndexHtml,
   patchV4IndexJa,
-  patchV4KeepSidebarOnExtensions,
   patchV4LockedSection,
   patchV4PhosphorLucide,
   patchV4SettingsModal,
@@ -1256,7 +1256,14 @@ editRendererFile('assets/desktop-app-CxaLn7oG.js', (s, f) => {
     already:
       '{row:"autoCompact",alias:["auto-compact","auto compact","autocompact","compact","压缩","自动压缩","触发点","trigger","context","上下文"],agents:["kitsune","claude","codex"]}',
   });
-  s = patchV4DesktopApp(s, f, { patchOnce, stats });
+  s = patchOnce(s, f, {
+    label: 'add hidden ws-memory side door and decouple files/memory active state in g_',
+    find: 'd=(x,h,f,b)=>{const v=l&&(c===x||x==="files"&&c==="memory");return t.jsx("button",{type:"button",className:"mx-side-door","data-on":v?"":void 0,"aria-pressed":v,"aria-label":f,title:b,onClick:()=>u3(x),"data-mx-side-door":`ws-${x}`,children:h},x)},p=n("m.workspace.files"),m=n("m.workspace.git"),g=n("m.workspace.artifacts");return t.jsxs(t.Fragment,{children:[d("files",t.jsx(dk,{size:20}),p,tm(p,"files.toggle")),o&&d("changes",t.jsx(uk,{size:20}),m,m),r>0&&d("artifacts",t.jsx(L2,{size:20}),g,g)]})}',
+    replace:
+      '/*kitsune-ws-memory-door-v1*/d=(x,h,f,b)=>{const v=l&&(c===x);return t.jsx("button",{type:"button",className:"mx-side-door","data-on":v?"":void 0,"aria-pressed":v,"aria-label":f,title:b,onClick:()=>u3(x),"data-mx-side-door":`ws-${x}`,children:h},x)},p=n("m.workspace.files"),m=n("m.workspace.git"),g=n("m.workspace.artifacts");return t.jsxs(t.Fragment,{children:[d("files",t.jsx(dk,{size:20}),p,tm(p,"files.toggle")),d("memory",null,n("m.workspace.memory")||"Memory",n("m.workspace.memory")||"Memory"),o&&d("changes",t.jsx(uk,{size:20}),m,m),r>0&&d("artifacts",t.jsx(L2,{size:20}),g,g)]})}',
+    already: '/*kitsune-ws-memory-door-v1*/',
+  });
+  s = patchV4DesktopApp(s, f, { patchOnce, stats, rootDir: root });
   return s;
 });
 
@@ -1290,6 +1297,10 @@ const DISPATCH_RAIL_ICON_V3 = [
 ].join('');
 
 const DISPATCH_RAIL_ICON = buildV4DispatchRailIcon(root);
+const SIDE_CLOSE_X_PATH = loadV4IconPath(root, 'x');
+const SIDE_CLOSE_ICON_JSX = SIDE_CLOSE_X_PATH
+  ? `t.jsx("svg",{width:15,height:15,viewBox:"0 0 256 256",fill:"currentColor",stroke:"none","aria-hidden":!0,children:t.jsx("path",{d:${JSON.stringify(SIDE_CLOSE_X_PATH)}})})`
+  : 't.jsxs("svg",{width:15,height:15,viewBox:"0 0 24 24",fill:"none",stroke:"currentColor",strokeWidth:2,strokeLinecap:"round",strokeLinejoin:"round","aria-hidden":!0,children:[t.jsx("path",{d:"M18 6 6 18"}),t.jsx("path",{d:"m6 6 12 12"})]})';
 
 editRendererFile('assets/reading-zoom-qwdZ1T5c.js', (s, f) => {
   s = patchOnce(s, f, {
@@ -1317,17 +1328,30 @@ editRendererFile('assets/reading-zoom-qwdZ1T5c.js', (s, f) => {
     already: '"m.tab.dispatch":"Agent Dispatch"',
   });
   s = patchOnce(s, f, {
-    label: 'add dispatch to B1 persisted tab restore list',
-    find: 'B1=["tasks","items","docs","workspaces","extensions"]',
-    replace: 'B1=["tasks","items","docs","workspaces","extensions","dispatch"]',
-    already: 'B1=["tasks","items","docs","workspaces","extensions","dispatch"]',
+    label: 'set B1 persisted tab restore list (include dispatch, exclude docs)',
+    find: [
+      'B1=["tasks","items","docs","workspaces","extensions"]',
+      'B1=["tasks","items","docs","workspaces","extensions","dispatch"]',
+    ],
+    replace: 'B1=["tasks","items","workspaces","extensions","dispatch"]',
+    already: 'B1=["tasks","items","workspaces","extensions","dispatch"]',
   });
   s = patchOnce(s, f, {
-    label: 'add dispatch to rail order/pinnable sets and migrate portable.v3 -> portable.v4',
-    find: 'const eu=["items","docs","workspaces","extensions"],ZE=new Set(["items","docs","workspaces","extensions"]),Ws=["tasks"],QE=[...Ws,...eu],AT=["items","docs","workspaces","extensions"],ia=[...Ws,...AT],TT=["items","docs","workspaces","extensions"],yg=["tasks","items","docs","workspaces","extensions"],Jl=5,MT=["tasks","items","docs","workspaces","extensions"],tu="jay.messenger.rail.portable.v3",vg="jay.messenger.railPins.portable.v3",su="jay.messenger.bar.portable.v3",jg="jay.messenger.barPins.portable.v3"',
-    replace:
+    label: 'set rail order/pinnable sets (tasks+items default, no docs, dispatch in More) and migrate -> portable.v5',
+    find: [
+      'const eu=["items","docs","workspaces","extensions"],ZE=new Set(["items","docs","workspaces","extensions"]),Ws=["tasks"],QE=[...Ws,...eu],AT=["items","docs","workspaces","extensions"],ia=[...Ws,...AT],TT=["items","docs","workspaces","extensions"],yg=["tasks","items","docs","workspaces","extensions"],Jl=5,MT=["tasks","items","docs","workspaces","extensions"],tu="jay.messenger.rail.portable.v3",vg="jay.messenger.railPins.portable.v3",su="jay.messenger.bar.portable.v3",jg="jay.messenger.barPins.portable.v3"',
       'const eu=["items","docs","workspaces","extensions","dispatch"],ZE=new Set(["items","docs","workspaces","extensions","dispatch"]),Ws=["tasks"],QE=[...Ws,...eu],AT=["items","docs","workspaces","extensions","dispatch"],ia=[...Ws,...AT],TT=["items","docs","workspaces","extensions","dispatch"],yg=["tasks","items","docs","workspaces","extensions","dispatch"],Jl=5,MT=["tasks","items","docs","workspaces","extensions","dispatch"],tu="jay.messenger.rail.portable.v4",vg="jay.messenger.railPins.portable.v4",su="jay.messenger.bar.portable.v4",jg="jay.messenger.barPins.portable.v4"',
-    already: 'tu="jay.messenger.rail.portable.v4",vg="jay.messenger.railPins.portable.v4"',
+    ],
+    replace:
+      'const eu=["items","workspaces","extensions","dispatch"],ZE=new Set(["items","workspaces","extensions","dispatch"]),Ws=["tasks"],QE=[...Ws,...eu],AT=["items"],ia=[...Ws,...AT],TT=["items"],yg=["tasks","items","workspaces","extensions","dispatch"],Jl=5,MT=["tasks","items","workspaces","extensions","dispatch"],tu="jay.messenger.rail.portable.v5",vg="jay.messenger.railPins.portable.v5",su="jay.messenger.bar.portable.v5",jg="jay.messenger.barPins.portable.v5"',
+    already: 'tu="jay.messenger.rail.portable.v5",vg="jay.messenger.railPins.portable.v5"',
+  });
+  s = patchOnce(s, f, {
+    label: 'suppress DT() legacy rail migration hint popup (CP)',
+    find: 'function DT(){const e=Sg();if(e){let n=!1;try{n=ie().getItem(Vl)==="owed"}catch{}return{rail:e,hint:n}}const s=OT();on(ia);try{ie().setItem(Vl,s?"owed":"seen")}catch{}return{rail:[...ia],hint:s}}',
+    replace:
+      '/*kitsune-no-rail-hint-v1*/function DT(){const e=Sg();if(e)return{rail:e,hint:!1};on(ia);try{ie().setItem(Vl,"seen")}catch{}return{rail:[...ia],hint:!1}}',
+    already: '/*kitsune-no-rail-hint-v1*/',
   });
   s = patchOnce(s, f, {
     label: 'define kitsuneDispatchRailIcon helper before yF',
@@ -1374,14 +1398,20 @@ editRendererFile('assets/reading-zoom-qwdZ1T5c.js', (s, f) => {
     already: 'e==="apps"||e==="dispatch"||e==="workspaces"&&!d)return null;',
   });
   s = patchOnce(s, f, {
-    label: 'fold middle .mx-col sidebar in UF for dispatch tab',
+    label: 'fold middle .mx-col sidebar in UF for dispatch tab and restore native folding',
     find: [
       'b=(r==="extensions"||r==="apps")&&!c||BA(g,y,w),v=!b&&y',
-      'b=(r==="extensions"||r==="apps"||r==="dispatch")&&!c||BA(g,y,w),v=!b&&y',
       'b=(r==="apps")&&!c||BA(g,y,w),/*kitsune-v4-keep-sidebar-on-extensions*/v=!b&&y',
+      'b=!1,/*kitsune-v4-never-inert-col*/v=!1',
     ],
-    replace: 'b=!1,/*kitsune-v4-never-inert-col*/v=!1',
-    already: '/*kitsune-v4-never-inert-col*/',
+    replace: 'b=(r==="extensions"||r==="apps"||r==="dispatch")&&!c||BA(g,y,w),v=!b&&y',
+    already: 'b=(r==="extensions"||r==="apps"||r==="dispatch")&&!c||BA(g,y,w),v=!b&&y',
+  });
+  s = patchOnce(s, f, {
+    label: 'remove task filter button (f$) from .mx-col-head so tasks header has only + and fold',
+    find: 'r==="tasks"&&t.jsx(f$,{anchor:j.current}),',
+    replace: '/*kitsune-no-task-filter*/',
+    already: '/*kitsune-no-task-filter*/',
   });
   s = patchOnce(s, f, {
     label: 'hide sidebar search bar in UF for dispatch tab',
@@ -1394,6 +1424,32 @@ editRendererFile('assets/reading-zoom-qwdZ1T5c.js', (s, f) => {
     find: 'function b$({active:e}){return t.jsx("div",{className:"mx-items-col","data-mx-items-col":"",children:t.jsx(T0,{active:e,onGo:k$})})}',
     replace: WORKLOG_SIDEBAR_B,
     already: '/*kitsune-worklog-sidebar-v1*/',
+  });
+  s = patchOnce(s, f, {
+    label: 'expose global __kitsuneCloseSide fallback on yb() for .mx-side dismissal',
+    find: 'function yb(){Zd.setState({over:!1}),Ze.setState({open:!1})}',
+    replace:
+      '/*kitsune-side-close-hook-v1*/function yb(){Zd.setState({over:!1}),Ze.setState({open:!1})}if(typeof window<"u")window.__kitsuneCloseSide=yb;',
+    already: '/*kitsune-side-close-hook-v1*/',
+  });
+  s = patchOnce(s, f, {
+    label: 'allow independent files and memory view toggling in DF(e)',
+    find: 'function DF(e){if(vb()){const n=la.getState().view;(n==="memory"?"files":n)===e?(L("ui.dock.view",{view:e,via:"side",action:"close"}),yb()):(la.setState({view:e}),L("ui.dock.view",{view:e,via:"side",action:"switch"}));return}const s=jb();s&&Bo(s,"side",e)}',
+    replace:
+      '/*kitsune-side-memory-view-v1*/function DF(e){if(vb()){const n=la.getState().view;n===e?(L("ui.dock.view",{view:e,via:"side",action:"close"}),yb()):(la.setState({view:e}),L("ui.dock.view",{view:e,via:"side",action:"switch"}));return}const s=jb();s&&Bo(s,"side",e)}',
+    already: '/*kitsune-side-memory-view-v1*/',
+  });
+  s = patchOnce(s, f, {
+    label: 'add close button to H2 artifacts drawer header (.mx-wsart-head)',
+    find: 't.jsxs("div",{className:"mx-wsart-head",children:[t.jsx("span",{children:s("m.workspace.artifacts")}),o.total>0&&t.jsx("span",{className:"mx-section-n",children:o.total})]}),',
+    replace: `t.jsxs("div",{className:"mx-wsart-head",children:[t.jsx("span",{children:s("m.workspace.artifacts")}),o.total>0&&t.jsx("span",{className:"mx-section-n",children:o.total}),/*kitsune-side-close-h2-v1*/t.jsx("button",{type:"button",className:"mx-icon-btn no-drag","data-mx-side-close":"","aria-label":s("m.close")||"Close",title:s("m.close")||"Close",onClick:()=>yb(),children:${SIDE_CLOSE_ICON_JSX}})]}),`,
+    already: '/*kitsune-side-close-h2-v1*/',
+  });
+  s = patchOnce(s, f, {
+    label: 'add close button to gb drawer header (.mx-ws-x-head) when tile:true only',
+    find: 't.jsx(MI,{path:e})]}),i.gitFailure&&',
+    replace: `t.jsx(MI,{path:e}),/*kitsune-side-close-gb-v1*/n&&t.jsx("button",{type:"button",className:"mx-icon-btn no-drag","data-mx-side-close":"","aria-label":h("m.close")||"Close",title:h("m.close")||"Close",onClick:()=>yb(),children:${SIDE_CLOSE_ICON_JSX}})]}),i.gitFailure&&`,
+    already: '/*kitsune-side-close-gb-v1*/',
   });
   return s;
 });
@@ -2451,7 +2507,7 @@ editRendererFile('assets/back-link-CjrrYOzb.js', (s, f) => {
     't.jsx("div",{className:"border-t border-edge-subtle px-3 py-1.5 text-[10.5px] leading-relaxed text-fg-5",children:s("composer.approvalScopeNote")})',
     ']})}',
   ].join('');
-  const PERM_ACE_REPLACE = [
+  const PERM_ACE_V3 = [
     '/*kitsune-perm-ace-v3*/',
     'function Ace({mode:e,options:opts,title,onSelect:n,leaving:a=!1,t:s}){',
     'return t.jsxs("div",{"data-composer-approval-popover":"",role:"menu",className:M("kitsune-perm-popover absolute bottom-full left-0 z-[200] mb-1.5 overflow-hidden rounded-xl border border-edge bg-[var(--th-dropdown)] shadow-lg",a?"animate-menu-up-out":"animate-menu-up"),children:[',
@@ -2462,6 +2518,18 @@ editRendererFile('assets/back-link-CjrrYOzb.js', (s, f) => {
     'active&&t.jsx(kitsunePermCheck,{className:"ml-1 mt-0.5 shrink-0 text-[var(--brand-cta)]"})',
     ']},opt.id)})}),',
     't.jsx("div",{className:"border-t border-edge-subtle px-3 py-1.5 text-[10.5px] leading-relaxed text-fg-5",children:s("composer.approvalScopeNote")})',
+    ']})}',
+  ].join('');
+  const PERM_ACE_REPLACE = [
+    '/*kitsune-perm-ace-v4*/',
+    'function Ace({mode:e,options:opts,title,onSelect:n,leaving:a=!1}){',
+    'return t.jsxs("div",{"data-composer-approval-popover":"",role:"menu",className:M("kitsune-perm-popover absolute bottom-full left-0 z-[200] mb-1.5 overflow-hidden rounded-xl border border-edge bg-[var(--th-dropdown)] shadow-lg",a?"animate-menu-up-out":"animate-menu-up"),children:[',
+    't.jsx("div",{className:"border-b border-edge-subtle px-3 py-2",children:t.jsx("div",{className:"text-[11.5px] font-semibold text-fg-2",children:title})}),',
+    't.jsx("div",{className:"kitsune-perm-list p-1.5 space-y-0.5",children:(opts||[]).map(opt=>{const active=opt.id===e;return t.jsxs("button",{type:"button",role:"menuitemradio","aria-checked":active,"data-composer-btn":`approval-${opt.id}`,"data-perm-option":opt.id,disabled:!n,onClick:()=>n?.(opt.id),className:M("kitsune-perm-opt",`is-${opt.tone}`,active&&"is-active"),children:[',
+    't.jsx("span",{className:"kitsune-perm-opt-ic",children:t.jsx(kitsunePermShield,{mode:opt.id,className:"h-3.5 w-3.5"})}),',
+    't.jsx("span",{className:"kitsune-perm-opt-title min-w-0 flex-1 truncate text-left text-[12.5px] font-medium leading-tight text-fg",children:opt.label}),',
+    'active&&t.jsx(kitsunePermCheck,{className:"ml-1 shrink-0 text-[var(--brand-cta)]"})',
+    ']},opt.id)})})',
     ']})}',
   ].join('');
   const PERM_ECE_V1 = [
@@ -2478,7 +2546,7 @@ editRendererFile('assets/back-link-CjrrYOzb.js', (s, f) => {
     't.jsx("p",{className:"px-4 pt-2 pb-3 text-[11px] text-fg-5",children:s("composer.approvalScopeNote")})',
     ']})]})}',
   ].join('');
-  const PERM_ECE_REPLACE = [
+  const PERM_ECE_V2 = [
     '/*kitsune-perm-ece-v2*/',
     'function Ece({mode:m,options:opts,current:cur,title,label:e,onRung:n,t:s}){',
     'const[a,r]=d.useState(!1);',
@@ -2491,6 +2559,18 @@ editRendererFile('assets/back-link-CjrrYOzb.js', (s, f) => {
     '(opts||[]).map(opt=>t.jsx(Sd,{"data-composer-btn":`approval-${opt.id}`,icon:t.jsx("span",{className:M("kitsune-perm-route",`is-${opt.tone}`),children:t.jsx(kitsunePermShield,{mode:opt.id,className:"h-4 w-4"})}),label:opt.label,sub:opt.desc,trailing:opt.id===m?t.jsx(kitsunePermCheck,{className:"ml-auto shrink-0 text-[var(--brand-cta)]"}):void 0,onClick:()=>{Sn(Sr),r(!1),n?.(opt.id)}},opt.id)),',
     't.jsx("p",{className:"px-4 pt-2 pb-3 text-[11px] text-fg-5",children:s("composer.approvalScopeNote")})',
     ']})]})}',
+  ].join('');
+  const PERM_ECE_REPLACE = [
+    '/*kitsune-perm-ece-v3*/',
+    'function Ece({mode:m,options:opts,current:cur,title,label:e,onRung:n}){',
+    'const[a,r]=d.useState(!1);',
+    'return t.jsxs(t.Fragment,{children:[',
+    't.jsxs("button",{type:"button","data-composer-btn":"route-approval","data-composer-approval":m,"aria-label":e,"aria-expanded":a,onClick:o=>{o.stopPropagation(),Sn(Sr),r(!0)},className:M("flex shrink-0 items-center gap-1 kitsune-perm-route",cur?`is-${cur.tone}`:"text-fg-4"),children:[',
+    't.jsx(kitsunePermShield,{mode:m,className:"h-[13px] w-[13px] shrink-0"}),',
+    't.jsx("span",{className:"text-[11.5px] font-medium",children:cur?.label||m})',
+    ']}),',
+    't.jsx(Ps,{open:a,onClose:()=>r(!1),title,children:(opts||[]).map(opt=>t.jsx(Sd,{"data-composer-btn":`approval-${opt.id}`,icon:t.jsx("span",{className:M("kitsune-perm-route",`is-${opt.tone}`),children:t.jsx(kitsunePermShield,{mode:opt.id,className:"h-4 w-4"})}),label:opt.label,trailing:opt.id===m?t.jsx(kitsunePermCheck,{className:"ml-auto shrink-0 text-[var(--brand-cta)]"}):void 0,onClick:()=>{Sn(Sr),r(!1),n?.(opt.id)}},opt.id))})',
+    ']})}',
   ].join('');
 
   if (s.includes('/*kitsune-perm-ui-v1*/')) {
@@ -2508,34 +2588,38 @@ editRendererFile('assets/back-link-CjrrYOzb.js', (s, f) => {
       already: '/*kitsune-perm-ui-v2*/',
     });
   }
-  if (s.includes('/*kitsune-perm-ace-v2*/') || s.includes('/*kitsune-perm-ace-v1*/')) {
+  if (
+    s.includes('/*kitsune-perm-ace-v3*/') ||
+    s.includes('/*kitsune-perm-ace-v2*/') ||
+    s.includes('/*kitsune-perm-ace-v1*/')
+  ) {
     s = patchOnce(s, f, {
-      label: 'upgrade composer Ace permission popover to v3 (explicit CSS width + 5-mode menu)',
-      find: [PERM_ACE_V2, PERM_ACE_V1],
+      label: 'upgrade composer Ace permission popover to v4 (compact label-only 5-mode menu)',
+      find: [PERM_ACE_V3, PERM_ACE_V2, PERM_ACE_V1],
       replace: PERM_ACE_REPLACE,
-      already: '/*kitsune-perm-ace-v3*/',
+      already: '/*kitsune-perm-ace-v4*/',
     });
   } else {
     s = patchFunctionOnce(s, f, {
-      label: 'upgrade composer Ace permission popover to 5-mode menu',
+      label: 'upgrade composer Ace permission popover to compact 5-mode menu',
       startPrefix: 'function Ace({onBypass:e,leaving:n=!1,t:s}){',
       replace: PERM_ACE_REPLACE,
-      already: '/*kitsune-perm-ace-v3*/',
+      already: '/*kitsune-perm-ace-v4*/',
     });
   }
-  if (s.includes('/*kitsune-perm-ece-v1*/')) {
+  if (s.includes('/*kitsune-perm-ece-v2*/') || s.includes('/*kitsune-perm-ece-v1*/')) {
     s = patchOnce(s, f, {
-      label: 'upgrade composer Ece mobile permission sheet from v1 to v2 (5-mode selector)',
-      find: PERM_ECE_V1,
+      label: 'upgrade composer Ece mobile permission sheet to v3 (compact label-only 5-mode selector)',
+      find: [PERM_ECE_V2, PERM_ECE_V1],
       replace: PERM_ECE_REPLACE,
-      already: '/*kitsune-perm-ece-v2*/',
+      already: '/*kitsune-perm-ece-v3*/',
     });
   } else {
     s = patchFunctionOnce(s, f, {
-      label: 'upgrade composer Ece mobile permission sheet to 5-mode selector',
+      label: 'upgrade composer Ece mobile permission sheet to compact 5-mode selector',
       startPrefix: 'function Ece({label:e,onRung:n,t:s}){',
       replace: PERM_ECE_REPLACE,
-      already: '/*kitsune-perm-ece-v2*/',
+      already: '/*kitsune-perm-ece-v3*/',
     });
   }
   s = patchOnce(s, f, {
@@ -2553,6 +2637,28 @@ editRendererFile('assets/back-link-CjrrYOzb.js', (s, f) => {
       'onOpenTui:v&&(ne==="claude"||ne==="codex"||ne==="kitsune")?ye=>v(ne,{model:ee,effort:he,launch:ye}):void 0',
     already:
       'onOpenTui:v&&(ne==="claude"||ne==="codex"||ne==="kitsune")?ye=>v(ne,{model:ee,effort:he,launch:ye}):void 0',
+  });
+
+  // 3p. Real-data HomeUsageHeatmap in zge() plain welcome state (replaces fake V4 runtime heatmap)
+  s = patchOnce(s, f, {
+    label: 'declare lazy HomeUsageHeatmap and hook-safe wrapper before zge()',
+    find: 'function zge({compact:e,workdir:n,workspaceCount:s,',
+    replace:
+      '/*kitsune-home-heatmap-v1*/const kitsuneHomeHeatmapLazy=d.lazy(()=>import("./kitsune-extras-ui.js").then(m=>({default:m.HomeUsageHeatmap})));function kitsuneHomeHeatmapWrap({compact:e,phone:k,workdir:v}){const c=ir()?.client??null,loc=oe(J=>J.locale),th=oe(J=>J.theme);return t.jsx(d.Suspense,{fallback:null,children:t.jsx(kitsuneHomeHeatmapLazy,{client:c,locale:loc,theme:th,BrandIcon:qt,compact:e,phone:k,workdir:v})})}function zge({compact:e,workdir:n,workspaceCount:s,',
+    already: '/*kitsune-home-heatmap-v1*/',
+  });
+  s = patchOnce(s, f, {
+    label: 'make zge welcome container scrollable so real heatmap never clips on short windows',
+    find: 'return t.jsx("div",{"data-theme-area":"welcome",className:S?"flex h-full overflow-auto":"flex h-full items-center justify-center",children:t.jsx("div",{className:M("animate-in-fade w-full min-w-0 px-4",S?"m-auto py-6 text-left":M("text-center",k?"space-y-3":"space-y-2")),',
+    replace:
+      '/*kitsune-home-scroll-v1*/return t.jsx("div",{"data-theme-area":"welcome",className:S?"flex h-full overflow-auto":"flex h-full overflow-y-auto",children:t.jsx("div",{className:M("animate-in-fade w-full min-w-0 px-4",S?"m-auto py-6 text-left":M("m-auto py-4 text-center",k?"space-y-3":"space-y-2")),',
+    already: '/*kitsune-home-scroll-v1*/',
+  });
+  s = patchOnce(s, f, {
+    label: 'mount real-data HomeUsageHeatmap in zge() plain welcome branch',
+    find: 't.jsxs(t.Fragment,{children:[t.jsx(qt,{brand:"jay",size:e?32:48,className:"mx-auto opacity-90"}),t.jsx("div",{className:M("max-w-[min(300px,100%)] mx-auto",k?"m-sub text-fg-4":"text-[13px] font-medium text-fg-3"),children:p("hub.welcomeTitle")}),t.jsx(sX,{dir:v,phone:k})]})',
+    replace: '/*kitsune-home-heatmap-mount-v1*/t.jsx(kitsuneHomeHeatmapWrap,{compact:e,phone:k,workdir:v})',
+    already: '/*kitsune-home-heatmap-mount-v1*/',
   });
 
   return s;
@@ -2726,8 +2832,8 @@ html[data-os="win"] body>:is([data-modal-viewport],[data-spaces-dialog],[data-ta
 html[data-os="win"] body>:is([data-modal-viewport],[data-spaces-dialog],[data-table-viewer="desk"],[data-visual-viewer],[data-chat-dl-viewer],.fixed.inset-0:has(>[role="dialog"]),.fixed.inset-0:has(>[role="alertdialog"]))>:is([role="dialog"],[role="alertdialog"]){max-height:calc(100vh - var(--kitsune-titlebar-h) - 26px)!important}
 html[data-os="win"] body>:is([data-vault-panel],[data-card-compare]){padding-top:var(--kitsune-titlebar-h)!important}
 [data-composer-approval]{display:inline-flex!important;align-items:center}
-.kitsune-perm-popover{width:336px;max-width:calc(100vw - 24px)}
-.kitsune-perm-list{max-height:min(440px,calc(100vh - 140px));overflow-y:auto}
+.kitsune-perm-popover{width:196px;max-width:calc(100vw - 24px)}
+.kitsune-perm-list{max-height:min(320px,calc(100vh - 140px));overflow-y:auto}
 .kitsune-perm-pill{font-size:11.5px;font-weight:500;color:var(--th-fg-3)}
 .kitsune-perm-pill:hover{background:var(--panel-hover,var(--layer-hover))}
 .kitsune-perm-pill.is-plan,.kitsune-perm-route.is-plan{color:var(--th-ok)}
@@ -2736,11 +2842,11 @@ html[data-os="win"] body>:is([data-vault-panel],[data-card-compare]){padding-top
 .kitsune-perm-pill.is-workspace,.kitsune-perm-route.is-workspace{color:var(--th-act,#f97316)}
 .kitsune-perm-pill.is-full,.kitsune-perm-route.is-full{color:var(--th-err)}
 .kitsune-perm-pill.is-full:hover{background:color-mix(in oklab,var(--th-err) 12%,transparent)}
-.kitsune-perm-opt{display:flex;align-items:flex-start;gap:8px;width:100%;padding:7px 8px;border:none;border-radius:8px;background:transparent;cursor:pointer;transition:background-color .14s ease}
+.kitsune-perm-opt{display:flex;align-items:center;gap:8px;width:100%;padding:6px 8px;border:none;border-radius:8px;background:transparent;cursor:pointer;transition:background-color .14s ease}
 .kitsune-perm-opt:hover:not(:disabled){background:var(--layer-hover)}
 .kitsune-perm-opt.is-active{background:color-mix(in oklab,var(--brand-cta) 10%,transparent)}
 .kitsune-perm-opt.is-full.is-active{background:color-mix(in oklab,var(--th-err) 12%,transparent)}
-.kitsune-perm-opt-ic{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:6px;flex-shrink:0;margin-top:1px;color:var(--th-fg-3);background:color-mix(in oklab,var(--th-control-bg) 70%,transparent)}
+.kitsune-perm-opt-ic{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:6px;flex-shrink:0;color:var(--th-fg-3);background:color-mix(in oklab,var(--th-control-bg) 70%,transparent)}
 .kitsune-perm-opt.is-plan .kitsune-perm-opt-ic{color:var(--th-ok);background:color-mix(in oklab,var(--th-ok) 14%,transparent)}
 .kitsune-perm-opt.is-auto .kitsune-perm-opt-ic{color:var(--th-info);background:color-mix(in oklab,var(--th-info) 14%,transparent)}
 .kitsune-perm-opt.is-edit .kitsune-perm-opt-ic{color:var(--th-warn);background:color-mix(in oklab,var(--th-warn) 14%,transparent)}
@@ -2790,11 +2896,11 @@ editRendererFile('assets/locked-section-Dwrh7pYh.js', (s, f) =>
   patchV4LockedSection(s, f, { patchOnce, stats }),
 );
 editRendererFile('assets/triage-pending-lCQ0IVcJ.js', (s, f) =>
-  patchV4TriagePending(s, f, { stats }),
+  patchV4TriagePending(s, f, { patchOnce, stats }),
 );
 editRendererFile(
   'assets/index-BcOibvcg.js',
-  (s, f) => patchV4IndexJa(s, f, { stats }),
+  (s, f) => patchV4IndexJa(s, f, { patchOnce, stats }),
   { optionalInSandbox: true },
 );
 editRendererFile('assets/back-link-CjrrYOzb.js', (s, f) =>
@@ -2823,11 +2929,6 @@ editRendererFile(
 editRendererFile(
   'assets/triage-live-board-DcMj1ZyG.js',
   (s, f) => patchV4TriageLiveBoard(s, f, root, { patchOnce }),
-  { optionalInSandbox: true },
-);
-editRendererFile(
-  'assets/reading-zoom-qwdZ1T5c.js',
-  (s, f) => patchV4KeepSidebarOnExtensions(s, f, { stats }),
   { optionalInSandbox: true },
 );
 editRendererFile(

@@ -4607,6 +4607,51 @@ export function purifyServerMainContent(original, targetVersion = rootPkgVersion
   src = r.src;
   report.extensionStoreUrl = r.status;
 
+  // 10) Promote ivory-gold (素玉鎏金) & obsidian-gold (墨玉鎏金) to server built-in non-deletable themes:
+  //     - Register in reserved built-in list pGr (also updates generated themes/README.md).
+  //     - Reject deleting any built-in theme ID in sdn.remove().
+  //     - Silently ignore legacy ivory-gold.json / obsidian-gold.json in sdn.reload() so upgrading
+  //       users never see a spurious load-error banner.
+  const builtinThemesOld =
+    'pGr=["paper","solarized-light","graphite","darcula","one-dark","dracula","nord","tokyo-night"]';
+  const builtinThemesPatched =
+    'pGr=["paper","solarized-light","ivory-gold","graphite","darcula","one-dark","dracula","nord","tokyo-night","obsidian-gold"]';
+  r = replaceAnchor(
+    src,
+    'register ivory-gold & obsidian-gold in pGr built-in themes',
+    builtinThemesOld,
+    builtinThemesPatched,
+    (s) => s.includes(builtinThemesPatched),
+  );
+  src = r.src;
+  report.builtinGoldThemesPGr = r.status;
+
+  const sdnRemoveOld = '["remove"](a10){if(!ept["test"](a10))return{"ok":false,"error":\'no theme "\'+a10+\'"\'};';
+  const sdnRemovePatched =
+    '["remove"](a10){if(pGr["includes"](a10))return{"ok":false,"error":\'"\'+a10+\'" is a built-in theme id\'};if(!ept["test"](a10))return{"ok":false,"error":\'no theme "\'+a10+\'"\'};';
+  r = replaceAnchor(
+    src,
+    'reject deleting built-in themes in sdn.remove',
+    sdnRemoveOld,
+    sdnRemovePatched,
+    (s) => s.includes(sdnRemovePatched),
+  );
+  src = r.src;
+  report.builtinThemesRemoveGuard = r.status;
+
+  const sdnReloadOld = 'for(let g4 of f10){let h10=g4["slice"](0,-5);if(!ept["test"](h10))continue;';
+  const sdnReloadPatched =
+    'for(let g4 of f10){let h10=g4["slice"](0,-5);if(!ept["test"](h10))continue;if(h10==="ivory-gold"||h10==="obsidian-gold")continue;';
+  r = replaceAnchor(
+    src,
+    'skip promoted built-in JSON files in sdn.reload',
+    sdnReloadOld,
+    sdnReloadPatched,
+    (s) => s.includes(sdnReloadPatched),
+  );
+  src = r.src;
+  report.builtinGoldThemesReloadSkip = r.status;
+
   const changed = src !== original;
   return { src, changed, report };
 }
