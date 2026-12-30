@@ -796,7 +796,6 @@ interface PluginPanelCopy {
   drawerUpdateModelsBtn: string;
   // Settings -> Models Section
   modelsSecTitle: string;
-  modelsSecDesc: string;
   modelsSecRefreshAria: string;
   modelsSecOpenPanel: string;
   modelsSecStartAndConnect: string;
@@ -955,7 +954,6 @@ const COPY: Record<ExtrasLocale, PluginPanelCopy> = {
     drawerManageModelsBtn: '管理模型连接',
     drawerUpdateModelsBtn: '更新模型连接',
     modelsSecTitle: '插件账号池',
-    modelsSecDesc: '将已启用插件包管理的本地账号池一键接入 Kitsune 模型列表，实时生效无需重启。',
     modelsSecRefreshAria: '刷新插件账号池状态',
     modelsSecOpenPanel: '打开面板',
     modelsSecStartAndConnect: '启动并连接',
@@ -1116,7 +1114,6 @@ const COPY: Record<ExtrasLocale, PluginPanelCopy> = {
     drawerManageModelsBtn: 'Manage Sync',
     drawerUpdateModelsBtn: 'Update Sync',
     modelsSecTitle: 'Plugin Account Pools',
-    modelsSecDesc: 'Sync local account pools from enabled plugin packs directly into Kitsune Models with one click.',
     modelsSecRefreshAria: 'Refresh plugin pools',
     modelsSecOpenPanel: 'Open Panel',
     modelsSecStartAndConnect: 'Start & Connect',
@@ -1282,7 +1279,6 @@ const COPY: Record<ExtrasLocale, PluginPanelCopy> = {
     drawerManageModelsBtn: 'モデル連携を管理',
     drawerUpdateModelsBtn: 'モデル連携を更新',
     modelsSecTitle: 'プラグインアカウントプール',
-    modelsSecDesc: '有効なプラグインのアカウントプールをワンクリックで Kitsune モデルへ同期します。',
     modelsSecRefreshAria: 'プラグインアカウントプールを更新',
     modelsSecOpenPanel: 'パネルを開く',
     modelsSecStartAndConnect: '起動して接続',
@@ -4435,7 +4431,6 @@ export function PluginPackModelsSection({
               </span>
               <h3 className="ms-sec-title">{t.modelsSecTitle}</h3>
             </div>
-            <p className="ms-sec-desc">{t.modelsSecDesc}</p>
           </div>
           <div className="ms-sec-head-acts">
             <button

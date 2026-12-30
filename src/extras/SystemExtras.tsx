@@ -34,8 +34,6 @@ export interface SystemExtrasProps {
 interface SystemCopy {
   updCardTitle: string;
   updOpenReleases: string;
-  updDirsSubtitle: string;
-  updCheckedAt: string;
   updPortableBadge: string;
   updChecking: string;
   updUpToDate: string;
@@ -57,26 +55,20 @@ interface SystemCopy {
   verifyingDetail: string;
   devModeHint: string;
   autoCheckTitle: string;
-  autoCheckSub: string;
   mirrorTitle: string;
-  mirrorSub: string;
   mirrorPlaceholder: string;
   btnSave: string;
   btnClear: string;
   saved: string;
   // Title-Gen card
   tgCardTitle: string;
-  tgCardSub: string;
   tgEnableTitle: string;
-  tgEnableSub: string;
   tgAgentTitle: string;
-  tgAgentSubFallback: string;
   tgAgentResolved: string;
   tgAgentAuto: string;
   tgAgentInstalled: string;
   tgAgentNotInstalled: string;
   tgModelTitle: string;
-  tgModelSubFallback: string;
   tgModelResolved: string;
   tgModelAuto: string;
   tgModelLoading: string;
@@ -89,8 +81,6 @@ const COPY: Record<ExtrasLocale, SystemCopy> = {
   'zh-CN': {
     updCardTitle: '版本与自动更新',
     updOpenReleases: '打开 GitHub Releases',
-    updDirsSubtitle: '账号目录：.\\accounts\\ · 配置目录：.\\.kitsune-data\\',
-    updCheckedAt: '上次检查',
     updPortableBadge: '便携版',
     updChecking: '检查更新中…',
     updUpToDate: '已是最新版本',
@@ -112,25 +102,19 @@ const COPY: Record<ExtrasLocale, SystemCopy> = {
     verifyingDetail: '正在校验 SHA-256 并准备更新包…',
     devModeHint: '开发模式运行，无法就地热替换，请从 GitHub Releases 下载便携版。',
     autoCheckTitle: '每次启动自动检查更新',
-    autoCheckSub: '启动后静默检查 GitHub Releases，有新版本时在左上角图标上方轻提示',
     mirrorTitle: 'GitHub 下载镜像前缀（可选）',
-    mirrorSub: '下载缓慢时可填写加速前缀；镜像失败将自动回退直连 GitHub',
     mirrorPlaceholder: '留空直连 GitHub，例如 https://mirror.example/',
     btnSave: '保存',
     btnClear: '清空',
     saved: '已保存',
     tgCardTitle: '会话自动起名',
-    tgCardSub: '新对话自动生成简短标题，使用本地已登录智能体（不走云端额度）',
     tgEnableTitle: '启用自动起名',
-    tgEnableSub: '关闭后不再后台生成标题，保留默认首句摘要',
     tgAgentTitle: '起名智能体',
-    tgAgentSubFallback: '选择用于生成会话标题的本地智能体',
     tgAgentResolved: '当前自动选用',
     tgAgentAuto: '自动（跟随默认本地智能体）',
     tgAgentInstalled: '已安装',
     tgAgentNotInstalled: '未安装',
     tgModelTitle: '起名模型',
-    tgModelSubFallback: '推荐使用响应快的轻量模型以减少等待',
     tgModelResolved: '当前自动选用',
     tgModelAuto: '自动（智能体默认/轻量模型）',
     tgModelLoading: '正在加载模型列表…',
@@ -141,8 +125,6 @@ const COPY: Record<ExtrasLocale, SystemCopy> = {
   en: {
     updCardTitle: 'Version & Auto-Update',
     updOpenReleases: 'Open GitHub Releases',
-    updDirsSubtitle: 'Accounts: .\\accounts\\ · Data: .\\.kitsune-data\\',
-    updCheckedAt: 'Checked',
     updPortableBadge: 'Portable',
     updChecking: 'Checking…',
     updUpToDate: 'Up to date',
@@ -164,25 +146,19 @@ const COPY: Record<ExtrasLocale, SystemCopy> = {
     verifyingDetail: 'Verifying SHA-256 and staging update…',
     devModeHint: 'Running in dev mode; download portable builds from GitHub Releases.',
     autoCheckTitle: 'Check for updates on startup',
-    autoCheckSub: 'Silently check GitHub Releases on launch and show a quiet badge above the rail icon',
     mirrorTitle: 'GitHub download mirror prefix (optional)',
-    mirrorSub: 'Optional proxy prefix for faster ZIP downloads; automatically falls back to GitHub',
     mirrorPlaceholder: 'Leave empty for direct GitHub, e.g. https://mirror.example/',
     btnSave: 'Save',
     btnClear: 'Clear',
     saved: 'Saved',
     tgCardTitle: 'Session Auto-Title',
-    tgCardSub: 'Automatically name new conversations using a signed-in local agent (no cloud quota)',
     tgEnableTitle: 'Enable auto-titling',
-    tgEnableSub: 'When disabled, keeps the initial prompt snippet without background naming',
     tgAgentTitle: 'Naming agent',
-    tgAgentSubFallback: 'Choose the local CLI agent used for background session titles',
     tgAgentResolved: 'Auto-selected',
     tgAgentAuto: 'Auto (follow default local agent)',
     tgAgentInstalled: 'Installed',
     tgAgentNotInstalled: 'Not installed',
     tgModelTitle: 'Naming model',
-    tgModelSubFallback: 'A fast lightweight model is recommended for instant titles',
     tgModelResolved: 'Auto-selected',
     tgModelAuto: 'Auto (agent default / light model)',
     tgModelLoading: 'Loading models…',
@@ -193,8 +169,6 @@ const COPY: Record<ExtrasLocale, SystemCopy> = {
   ja: {
     updCardTitle: 'バージョンと自動更新',
     updOpenReleases: 'GitHub Releases を開く',
-    updDirsSubtitle: 'アカウント: .\\accounts\\ · データ: .\\.kitsune-data\\',
-    updCheckedAt: '最終確認',
     updPortableBadge: 'ポータブル版',
     updChecking: '更新を確認中…',
     updUpToDate: '最新バージョンです',
@@ -216,25 +190,19 @@ const COPY: Record<ExtrasLocale, SystemCopy> = {
     verifyingDetail: 'SHA-256 を検証して更新パッケージを準備しています…',
     devModeHint: '開発モードでは自動適用できません。GitHub Releases から取得してください。',
     autoCheckTitle: '起動時に更新を自動確認',
-    autoCheckSub: '起動後に GitHub Releases をバックグラウンド確認し、左上のアイコン上に通知します',
     mirrorTitle: 'GitHub ダウンロードミラー（任意）',
-    mirrorSub: 'ダウンロードが遅い場合に指定します。失敗時は自動で GitHub へフォールバックします',
     mirrorPlaceholder: '空欄で直接 GitHub（例: https://mirror.example/）',
     btnSave: '保存',
     btnClear: 'クリア',
     saved: '保存済み',
     tgCardTitle: 'セッション自動命名',
-    tgCardSub: '新しい会話の短いタイトルをローカルのログイン済みエージェントで自動生成します',
     tgEnableTitle: '自動命名を有効にする',
-    tgEnableSub: 'オフにするとバックグラウンド命名を行いません',
     tgAgentTitle: '命名エージェント',
-    tgAgentSubFallback: 'タイトル生成に使うローカルエージェントを選択します',
     tgAgentResolved: '現在の自動選択',
     tgAgentAuto: '自動（デフォルトのローカルエージェント）',
     tgAgentInstalled: '導入済み',
     tgAgentNotInstalled: '未導入',
     tgModelTitle: '命名モデル',
-    tgModelSubFallback: '高速な軽量モデルの使用をおすすめします',
     tgModelResolved: '現在の自動選択',
     tgModelAuto: '自動（エージェント既定 / 軽量モデル）',
     tgModelLoading: 'モデル一覧を読み込み中…',
@@ -243,16 +211,6 @@ const COPY: Record<ExtrasLocale, SystemCopy> = {
     tgRetry: '再試行',
   },
 };
-
-function formatClockTime(iso?: string): string {
-  if (!iso) return '';
-  const ts = Date.parse(iso);
-  if (!Number.isFinite(ts)) return '';
-  const dt = new Date(ts);
-  const hh = String(dt.getHours()).padStart(2, '0');
-  const mm = String(dt.getMinutes()).padStart(2, '0');
-  return `${hh}:${mm}`;
-}
 
 function ExternalLinkIcon(): React.ReactElement {
   return (
@@ -464,7 +422,6 @@ function VersionUpdateCard({ fallbackVersion, t, onRelaunch }: UpdateCardProps):
   const pct = typeof status.progress === 'number' ? Math.round(status.progress) : 0;
   const totalStr = formatBytes(status.totalBytes);
   const downloadedStr = formatBytes(status.downloadedBytes);
-  const checkedClock = formatClockTime(status.checkedAt);
 
   const pkgChip =
     status.packageKind === 'app'
@@ -544,15 +501,6 @@ function VersionUpdateCard({ fallbackVersion, t, onRelaunch }: UpdateCardProps):
                     className={`kx-pkg-pill ${status.packageKind === 'app' ? 'is-app' : 'is-portable'}`}
                   >
                     {pkgChip}
-                  </span>
-                )}
-              </div>
-              <div className="kx-row-sub">
-                <span>{t.updDirsSubtitle}</span>
-                {checkedClock && status.phase === 'up-to-date' && (
-                  <span className="kx-sub-sep">
-                    {' · '}
-                    {t.updCheckedAt} {checkedClock}
                   </span>
                 )}
               </div>
@@ -645,7 +593,6 @@ function VersionUpdateCard({ fallbackVersion, t, onRelaunch }: UpdateCardProps):
         <div className="kx-row">
           <div className="kx-row-copy">
             <div className="kx-row-title">{t.autoCheckTitle}</div>
-            <div className="kx-row-sub">{t.autoCheckSub}</div>
           </div>
           <div className="kx-row-ctrl">
             <SwitchControl
@@ -660,7 +607,6 @@ function VersionUpdateCard({ fallbackVersion, t, onRelaunch }: UpdateCardProps):
         <div className="kx-row-block">
           <div className="kx-row-copy">
             <div className="kx-row-title">{t.mirrorTitle}</div>
-            <div className="kx-row-sub">{t.mirrorSub}</div>
           </div>
           <div className="kx-mirror-bar">
             <input
@@ -877,7 +823,6 @@ function TitleGenCard({ t, loc }: TitleGenCardProps): React.ReactElement {
       <div className="kx-card-hd">
         <div className="kx-card-hd-l">
           <h3 className="kx-card-title">{t.tgCardTitle}</h3>
-          <p className="kx-card-desc">{t.tgCardSub}</p>
         </div>
         <div className="kx-card-hd-r">
           {(loadingInit || saving) && <span className="kx-spinner kx-spinner-sm" aria-hidden="true" />}
@@ -904,7 +849,6 @@ function TitleGenCard({ t, loc }: TitleGenCardProps): React.ReactElement {
         <div className="kx-row">
           <div className="kx-row-copy">
             <div className="kx-row-title">{t.tgEnableTitle}</div>
-            <div className="kx-row-sub">{t.tgEnableSub}</div>
           </div>
           <div className="kx-row-ctrl">
             <SwitchControl
@@ -920,11 +864,11 @@ function TitleGenCard({ t, loc }: TitleGenCardProps): React.ReactElement {
         <div className={`kx-row ${!config.enabled ? 'is-dimmed' : ''}`}>
           <div className="kx-row-copy">
             <div className="kx-row-title">{t.tgAgentTitle}</div>
-            <div className="kx-row-sub">
-              {!config.agentId && resolvedAgentDisplay
-                ? `${t.tgAgentResolved}${loc === 'en' ? ': ' : '：'}${resolvedAgentDisplay}`
-                : t.tgAgentSubFallback}
-            </div>
+            {!config.agentId && resolvedAgentDisplay && (
+              <div className="kx-row-sub">
+                {`${t.tgAgentResolved}${loc === 'en' ? ': ' : '：'}${resolvedAgentDisplay}`}
+              </div>
+            )}
           </div>
           <div className="kx-row-ctrl">
             <select
@@ -958,13 +902,13 @@ function TitleGenCard({ t, loc }: TitleGenCardProps): React.ReactElement {
         <div className={`kx-row ${!config.enabled ? 'is-dimmed' : ''}`}>
           <div className="kx-row-copy">
             <div className="kx-row-title">{t.tgModelTitle}</div>
-            <div className="kx-row-sub">
-              {loadingModels
-                ? t.tgModelLoading
-                : !config.modelId && config.resolvedModel
-                  ? `${t.tgModelResolved}${loc === 'en' ? ': ' : '：'}${config.resolvedModel}`
-                  : t.tgModelSubFallback}
-            </div>
+            {(loadingModels || (!config.modelId && config.resolvedModel)) && (
+              <div className="kx-row-sub">
+                {loadingModels
+                  ? t.tgModelLoading
+                  : `${t.tgModelResolved}${loc === 'en' ? ': ' : '：'}${config.resolvedModel}`}
+              </div>
+            )}
           </div>
           <div className="kx-row-ctrl kx-select-group">
             <select

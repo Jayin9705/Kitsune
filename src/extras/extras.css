@@ -1,3 +1,36 @@
+:where(:root) {
+  --shell: #f8f7f4;
+  --canvas: #ffffff;
+  --inset: #f6f5f2;
+  --on: #ebe8e2;
+  --line: #1f1e1c17;
+  --line-2: #1f1e1c29;
+  --ink: #1f1e1c;
+  --ink-2: #54514b;
+  --ink-3: #67635c;
+  --clay: #a24825;
+  --clay-fill: #b9562f;
+  --good: #2f7550;
+  --bad: #b3362d;
+  --sans: "Inter Variable", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif;
+  --mono: "JetBrains Mono Variable", "JetBrains Mono", Consolas, "Noto Sans CJK SC", monospace;
+}
+
+:where([data-theme="dark"]) {
+  --shell: #1a1918;
+  --canvas: #22211f;
+  --inset: #2a2926;
+  --on: #353330;
+  --line: #fff8ec17;
+  --line-2: #fff8ec2b;
+  --ink: #eeebe5;
+  --ink-2: #c2beb5;
+  --ink-3: #a8a399;
+  --clay: #e8936e;
+  --clay-fill: #d97a52;
+  --good: #7dc29c;
+  --bad: #ee8a80;
+}
 /* ============================================================================
  * Kitsune v1.2.2 Extras UI Stylesheet
  *   - Fox-Icon Top Update Micro-Badge & Native Portal Popover (`kx-rail-*`, `kx-upd-*`)
@@ -23,7 +56,7 @@
 }
 
 :where(.kx-rail-badge-wrap, .kx-upd-pop, .kx-card) {
-  font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif);
+  font-family: var(--sans, "Inter Variable", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif);
   color: var(--th-fg);
 }
 
@@ -46,7 +79,7 @@
 }
 
 .kx-mono {
-  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-family: var(--mono, "JetBrains Mono Variable", "JetBrains Mono", Consolas, "Noto Sans CJK SC", monospace);
   font-variant-numeric: tabular-nums;
 }
 
@@ -80,12 +113,12 @@
   0%,
   100% {
     box-shadow:
-      0 0 0 0 color-mix(in srgb, var(--th-ok, #22c55e) 32%, transparent),
+      0 0 0 0 color-mix(in srgb, var(--th-ok, var(--good, #2f7550)) 32%, transparent),
       inset 0 0.5px 0 rgba(255, 255, 255, 0.16);
   }
   50% {
     box-shadow:
-      0 0 0 3px color-mix(in srgb, var(--th-ok, #22c55e) 16%, transparent),
+      0 0 0 3px color-mix(in srgb, var(--th-ok, var(--good, #2f7550)) 16%, transparent),
       inset 0 0.5px 0 rgba(255, 255, 255, 0.22);
   }
 }
@@ -94,14 +127,14 @@
   0%,
   100% {
     box-shadow:
-      0 0 0 0 color-mix(in srgb, var(--th-ok, #22c55e) 38%, transparent),
-      0 2px 8px -2px color-mix(in srgb, var(--th-ok, #22c55e) 42%, transparent),
+      0 0 0 0 color-mix(in srgb, var(--th-ok, var(--good, #2f7550)) 38%, transparent),
+      0 2px 8px -2px color-mix(in srgb, var(--th-ok, var(--good, #2f7550)) 42%, transparent),
       inset 0 0.5px 0 rgba(255, 255, 255, 0.24);
   }
   50% {
     box-shadow:
-      0 0 0 3px color-mix(in srgb, var(--th-ok, #22c55e) 18%, transparent),
-      0 2px 10px -1px color-mix(in srgb, var(--th-ok, #22c55e) 52%, transparent),
+      0 0 0 3px color-mix(in srgb, var(--th-ok, var(--good, #2f7550)) 18%, transparent),
+      0 2px 10px -1px color-mix(in srgb, var(--th-ok, var(--good, #2f7550)) 52%, transparent),
       inset 0 0.5px 0 rgba(255, 255, 255, 0.3);
   }
 }
@@ -185,9 +218,9 @@
   height: 20px;
   padding: 0 6.5px;
   border-radius: 999px;
-  border: 1px solid color-mix(in srgb, var(--th-ok, #22c55e) 38%, transparent);
-  background: color-mix(in srgb, var(--th-ok, #22c55e) 15%, var(--mx-rail-bg, var(--surface-2)));
-  color: var(--th-badge-ok-text, var(--th-ok, #22c55e));
+  border: 1px solid color-mix(in srgb, var(--th-ok, var(--good, #2f7550)) 38%, transparent);
+  background: color-mix(in srgb, var(--th-ok, var(--good, #2f7550)) 15%, var(--mx-rail-bg, var(--surface-2)));
+  color: var(--th-badge-ok-text, var(--th-ok, var(--good, #2f7550)));
   font-size: 10px;
   font-weight: 650;
   line-height: 1;
@@ -213,21 +246,21 @@
 
 .kx-rail-badge.is-available:hover,
 .kx-rail-badge.is-available.is-open {
-  background: color-mix(in srgb, var(--th-ok, #22c55e) 24%, var(--mx-rail-bg, var(--surface-2)));
-  border-color: color-mix(in srgb, var(--th-ok, #22c55e) 62%, transparent);
+  background: color-mix(in srgb, var(--th-ok, var(--good, #2f7550)) 24%, var(--mx-rail-bg, var(--surface-2)));
+  border-color: color-mix(in srgb, var(--th-ok, var(--good, #2f7550)) 62%, transparent);
 }
 
 .kx-rail-badge.is-progress {
   padding-bottom: 1px;
-  border-color: color-mix(in srgb, var(--th-ok, #22c55e) 42%, transparent);
-  background: color-mix(in srgb, var(--th-ok, #22c55e) 13%, var(--mx-rail-bg, var(--surface-2)));
-  color: var(--th-badge-ok-text, var(--th-ok, #22c55e));
+  border-color: color-mix(in srgb, var(--th-ok, var(--good, #2f7550)) 42%, transparent);
+  background: color-mix(in srgb, var(--th-ok, var(--good, #2f7550)) 13%, var(--mx-rail-bg, var(--surface-2)));
+  color: var(--th-badge-ok-text, var(--th-ok, var(--good, #2f7550)));
 }
 
 .kx-rail-badge.is-ready {
-  border-color: color-mix(in srgb, var(--th-ok, #22c55e) 58%, transparent);
-  background: color-mix(in srgb, var(--th-ok, #22c55e) 26%, var(--mx-rail-bg, var(--surface-2)));
-  color: var(--th-badge-ok-text, var(--th-ok, #22c55e));
+  border-color: color-mix(in srgb, var(--th-ok, var(--good, #2f7550)) 58%, transparent);
+  background: color-mix(in srgb, var(--th-ok, var(--good, #2f7550)) 26%, var(--mx-rail-bg, var(--surface-2)));
+  color: var(--th-badge-ok-text, var(--th-ok, var(--good, #2f7550)));
   animation:
     kx-pill-in 0.22s var(--mx-ease, cubic-bezier(0.22, 1, 0.36, 1)) both,
     kx-ready-glow 2.4s ease-in-out 0.3s infinite;
@@ -235,8 +268,8 @@
 
 .kx-rail-badge.is-ready:hover,
 .kx-rail-badge.is-ready.is-open {
-  background: color-mix(in srgb, var(--th-ok, #22c55e) 34%, var(--mx-rail-bg, var(--surface-2)));
-  border-color: color-mix(in srgb, var(--th-ok, #22c55e) 76%, transparent);
+  background: color-mix(in srgb, var(--th-ok, var(--good, #2f7550)) 34%, var(--mx-rail-bg, var(--surface-2)));
+  border-color: color-mix(in srgb, var(--th-ok, var(--good, #2f7550)) 76%, transparent);
 }
 
 .kx-rail-badge.is-installing {
@@ -247,9 +280,9 @@
 
 .kx-rail-badge.is-error {
   min-width: 26px;
-  border-color: var(--th-badge-err-border, color-mix(in srgb, var(--th-err, #ef4444) 45%, transparent));
-  background: var(--th-badge-err-bg, color-mix(in srgb, var(--th-err, #ef4444) 16%, transparent));
-  color: var(--th-badge-err-text, var(--th-err, #ef4444));
+  border-color: var(--th-badge-err-border, color-mix(in srgb, var(--th-err, var(--bad, #b3362d)) 45%, transparent));
+  background: var(--th-badge-err-bg, color-mix(in srgb, var(--th-err, var(--bad, #b3362d)) 16%, transparent));
+  color: var(--th-badge-err-text, var(--th-err, var(--bad, #b3362d)));
 }
 
 .kx-rail-badge:active {
@@ -272,7 +305,7 @@
   bottom: 1.5px;
   height: 2px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--th-ok, #22c55e) 22%, transparent);
+  background: color-mix(in srgb, var(--th-ok, var(--good, #2f7550)) 22%, transparent);
   overflow: hidden;
 }
 
@@ -280,7 +313,7 @@
   display: block;
   height: 100%;
   border-radius: 999px;
-  background: var(--th-ok, #22c55e);
+  background: var(--th-ok, var(--good, #2f7550));
   transition: width 0.22s ease;
 }
 
@@ -324,20 +357,20 @@
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  border: 1px solid var(--th-badge-ok-border, color-mix(in srgb, var(--th-ok, #22c55e) 32%, transparent));
-  background: var(--th-badge-ok-bg, color-mix(in srgb, var(--th-ok, #22c55e) 14%, transparent));
-  color: var(--th-badge-ok-text, var(--th-ok, #22c55e));
+  border: 1px solid var(--th-badge-ok-border, color-mix(in srgb, var(--th-ok, var(--good, #2f7550)) 32%, transparent));
+  background: var(--th-badge-ok-bg, color-mix(in srgb, var(--th-ok, var(--good, #2f7550)) 14%, transparent));
+  color: var(--th-badge-ok-text, var(--th-ok, var(--good, #2f7550)));
 }
 
 .kx-upd-pop-emblem.is-ready {
-  background: color-mix(in srgb, var(--th-ok, #22c55e) 22%, transparent);
-  border-color: color-mix(in srgb, var(--th-ok, #22c55e) 48%, transparent);
+  background: color-mix(in srgb, var(--th-ok, var(--good, #2f7550)) 22%, transparent);
+  border-color: color-mix(in srgb, var(--th-ok, var(--good, #2f7550)) 48%, transparent);
 }
 
 .kx-upd-pop-emblem.is-error {
-  border-color: var(--th-badge-err-border, color-mix(in srgb, var(--th-err, #ef4444) 36%, transparent));
-  background: var(--th-badge-err-bg, color-mix(in srgb, var(--th-err, #ef4444) 14%, transparent));
-  color: var(--th-badge-err-text, var(--th-err, #ef4444));
+  border-color: var(--th-badge-err-border, color-mix(in srgb, var(--th-err, var(--bad, #b3362d)) 36%, transparent));
+  background: var(--th-badge-err-bg, color-mix(in srgb, var(--th-err, var(--bad, #b3362d)) 14%, transparent));
+  color: var(--th-badge-err-text, var(--th-err, var(--bad, #b3362d)));
 }
 
 .kx-upd-pop-emblem.is-installing {
@@ -398,8 +431,8 @@
 
 .kx-pkg-pill.is-app {
   color: var(--th-badge-ok-text, var(--th-ok));
-  background: var(--th-badge-ok-bg, color-mix(in srgb, var(--th-ok, #22c55e) 14%, transparent));
-  border-color: var(--th-badge-ok-border, color-mix(in srgb, var(--th-ok, #22c55e) 28%, transparent));
+  background: var(--th-badge-ok-bg, color-mix(in srgb, var(--th-ok, var(--good, #2f7550)) 14%, transparent));
+  border-color: var(--th-badge-ok-border, color-mix(in srgb, var(--th-ok, var(--good, #2f7550)) 28%, transparent));
 }
 
 .kx-pkg-pill.is-portable {
@@ -443,7 +476,7 @@
   width: 4px;
   height: 4px;
   border-radius: 999px;
-  background: var(--th-ok, #22c55e);
+  background: var(--th-ok, var(--good, #2f7550));
   margin-top: 7px;
   flex-shrink: 0;
 }
@@ -455,7 +488,7 @@
 }
 
 .kx-inline-code {
-  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-family: var(--mono, "JetBrains Mono Variable", "JetBrains Mono", Consolas, "Noto Sans CJK SC", monospace);
   font-size: 11px;
   padding: 1px 4px;
   border-radius: 4px;
@@ -486,8 +519,8 @@
   border-radius: 999px;
   background: linear-gradient(
     90deg,
-    var(--th-ok, #22c55e),
-    color-mix(in srgb, var(--th-ok, #22c55e) 76%, #34d399)
+    var(--th-ok, var(--good, #2f7550)),
+    color-mix(in srgb, var(--th-ok, var(--good, #2f7550)) 76%, #34d399)
   );
   transition: width 0.2s ease;
 }
@@ -521,9 +554,9 @@
   margin: 0 14px 10px;
   padding: 7px 9px;
   border-radius: 7px;
-  border: 1px solid var(--th-badge-err-border, color-mix(in srgb, var(--th-err, #ef4444) 30%, transparent));
-  background: var(--th-badge-err-bg, color-mix(in srgb, var(--th-err, #ef4444) 12%, transparent));
-  color: var(--th-badge-err-text, var(--th-err, #ef4444));
+  border: 1px solid var(--th-badge-err-border, color-mix(in srgb, var(--th-err, var(--bad, #b3362d)) 30%, transparent));
+  background: var(--th-badge-err-bg, color-mix(in srgb, var(--th-err, var(--bad, #b3362d)) 12%, transparent));
+  color: var(--th-badge-err-text, var(--th-err, var(--bad, #b3362d)));
   font-size: 11.5px;
   line-height: 1.4;
   display: flex;
@@ -659,7 +692,7 @@
   height: 28px;
   padding: 0 11px;
   font-size: 12px;
-  border-radius: 7px;
+  border-radius: 8px;
 }
 
 .kx-btn-full {
@@ -668,7 +701,7 @@
 }
 
 .kx-btn-primary {
-  background: var(--brand-cta, #3b69cf);
+  background: var(--brand-cta, var(--clay-fill, #b9562f));
   color: var(--brand-cta-fg, #ffffff);
   border: 1px solid transparent;
 }
@@ -678,7 +711,7 @@
 }
 
 .kx-btn-ok {
-  background: var(--th-ok, #22c55e);
+  background: var(--th-ok, var(--good, #2f7550));
   color: var(--th-ok-fg, #ffffff);
   border: 1px solid transparent;
 }
@@ -726,7 +759,7 @@
 }
 
 .kx-switch.is-on {
-  background: var(--brand-cta, #3b69cf);
+  background: var(--brand-cta, var(--clay-fill, #b9562f));
   border-color: transparent;
 }
 
@@ -754,7 +787,7 @@
   min-width: 0;
   height: 30px;
   padding: 0 10px;
-  border-radius: 7px;
+  border-radius: 8px;
   border: 1px solid var(--edge-default);
   background: var(--mx-field, var(--surface-1));
   color: var(--th-fg);
@@ -765,11 +798,11 @@
 
 .kx-input::placeholder {
   color: var(--th-fg-5);
-  font-family: var(--font-sans, system-ui, sans-serif);
+  font-family: var(--sans, "Inter Variable", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif);
 }
 
 .kx-input:focus {
-  border-color: var(--brand-cta, #3b69cf);
+  border-color: var(--brand-cta, var(--clay-fill, #b9562f));
   box-shadow: 0 0 0 2px var(--focus-ring);
 }
 
@@ -778,7 +811,7 @@
   min-width: 196px;
   max-width: 260px;
   padding: 0 26px 0 10px;
-  border-radius: 7px;
+  border-radius: 8px;
   border: 1px solid var(--edge-default);
   background-color: var(--mx-field, var(--surface-1));
   color: var(--th-fg);
@@ -804,7 +837,7 @@
 }
 
 .kx-select:focus {
-  border-color: var(--brand-cta, #3b69cf);
+  border-color: var(--brand-cta, var(--clay-fill, #b9562f));
   box-shadow: 0 0 0 2px var(--focus-ring);
 }
 
@@ -1000,12 +1033,12 @@
 .kx-status-pill.is-ok,
 .kx-status-pill.is-ready {
   color: var(--th-badge-ok-text, var(--th-ok));
-  background: var(--th-badge-ok-bg, color-mix(in srgb, var(--th-ok, #22c55e) 14%, transparent));
-  border-color: var(--th-badge-ok-border, color-mix(in srgb, var(--th-ok, #22c55e) 28%, transparent));
+  background: var(--th-badge-ok-bg, color-mix(in srgb, var(--th-ok, var(--good, #2f7550)) 14%, transparent));
+  border-color: var(--th-badge-ok-border, color-mix(in srgb, var(--th-ok, var(--good, #2f7550)) 28%, transparent));
 }
 
 .kx-status-pill.is-ready {
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--th-ok, #22c55e) 16%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--th-ok, var(--good, #2f7550)) 16%, transparent);
 }
 
 .kx-status-pill.is-info {
@@ -1016,8 +1049,8 @@
 
 .kx-status-pill.is-err {
   color: var(--th-badge-err-text, var(--th-err));
-  background: var(--th-badge-err-bg, color-mix(in srgb, var(--th-err, #ef4444) 14%, transparent));
-  border-color: var(--th-badge-err-border, color-mix(in srgb, var(--th-err, #ef4444) 28%, transparent));
+  background: var(--th-badge-err-bg, color-mix(in srgb, var(--th-err, var(--bad, #b3362d)) 14%, transparent));
+  border-color: var(--th-badge-err-border, color-mix(in srgb, var(--th-err, var(--bad, #b3362d)) 28%, transparent));
 }
 
 .kx-status-pill.is-muted {
@@ -1036,8 +1069,8 @@
   font-size: 11px;
   font-weight: 600;
   color: var(--th-badge-ok-text, var(--th-ok));
-  background: var(--th-badge-ok-bg, color-mix(in srgb, var(--th-ok, #22c55e) 14%, transparent));
-  border: 1px solid var(--th-badge-ok-border, color-mix(in srgb, var(--th-ok, #22c55e) 26%, transparent));
+  background: var(--th-badge-ok-bg, color-mix(in srgb, var(--th-ok, var(--good, #2f7550)) 14%, transparent));
+  border: 1px solid var(--th-badge-ok-border, color-mix(in srgb, var(--th-ok, var(--good, #2f7550)) 26%, transparent));
 }
 
 .kx-inline-progress {
@@ -1063,9 +1096,9 @@
 .kx-inline-err {
   padding: 7px 10px;
   border-radius: 7px;
-  border: 1px solid var(--th-badge-err-border, color-mix(in srgb, var(--th-err, #ef4444) 30%, transparent));
-  background: var(--th-badge-err-bg, color-mix(in srgb, var(--th-err, #ef4444) 12%, transparent));
-  color: var(--th-badge-err-text, var(--th-err, #ef4444));
+  border: 1px solid var(--th-badge-err-border, color-mix(in srgb, var(--th-err, var(--bad, #b3362d)) 30%, transparent));
+  background: var(--th-badge-err-bg, color-mix(in srgb, var(--th-err, var(--bad, #b3362d)) 12%, transparent));
+  color: var(--th-badge-err-text, var(--th-err, var(--bad, #b3362d)));
   font-size: 11.5px;
   line-height: 1.4;
   word-break: break-word;
@@ -1116,7 +1149,7 @@
 }
 
 :where(.ms-overlay) {
-  font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif);
+  font-family: var(--sans, "Inter Variable", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif);
   color: var(--th-fg);
 }
 
@@ -1794,8 +1827,8 @@
 }
 
 .ms-scope-pill.is-active {
-  border-color: var(--brand-cta, #3b69cf);
-  background: color-mix(in srgb, var(--brand-cta, #3b69cf) 14%, var(--surface-1));
+  border-color: var(--brand-cta, var(--clay-fill, #b9562f));
+  background: color-mix(in srgb, var(--brand-cta, var(--clay-fill, #b9562f)) 14%, var(--surface-1));
   color: var(--th-fg);
   font-weight: 600;
 }
@@ -2047,8 +2080,8 @@
 }
 
 .ms-delete-link:hover:not(:disabled) {
-  color: var(--th-err, #ef4444);
-  background: var(--th-badge-err-bg, color-mix(in srgb, var(--th-err, #ef4444) 12%, transparent));
+  color: var(--th-err, var(--bad, #b3362d));
+  background: var(--th-badge-err-bg, color-mix(in srgb, var(--th-err, var(--bad, #b3362d)) 12%, transparent));
 }
 
 .ms-ft-acts {
@@ -2104,8 +2137,8 @@
   width: 22px;
   height: 22px;
   border-radius: 6px;
-  background: color-mix(in srgb, var(--th-ok, #22c55e) 15%, transparent);
-  color: var(--th-badge-ok-text, var(--th-ok, #22c55e));
+  background: color-mix(in srgb, var(--th-ok, var(--good, #2f7550)) 15%, transparent);
+  color: var(--th-badge-ok-text, var(--th-ok, var(--good, #2f7550)));
   flex-shrink: 0;
 }
 
@@ -2199,7 +2232,7 @@
 }
 
 .ms-sec-row.is-active {
-  background: color-mix(in srgb, var(--th-ok, #22c55e) 4%, transparent);
+  background: color-mix(in srgb, var(--th-ok, var(--good, #2f7550)) 4%, transparent);
 }
 
 .ms-sec-row-main {
@@ -2228,7 +2261,7 @@
   font-size: 12.5px;
   font-weight: 500;
   color: var(--th-fg-2);
-  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-family: var(--mono, "JetBrains Mono Variable", "JetBrains Mono", Consolas, "Noto Sans CJK SC", monospace);
 }
 
 .ms-sec-status-pill {
@@ -2242,9 +2275,9 @@
 }
 
 .ms-sec-status-pill.is-on {
-  border: 1px solid color-mix(in srgb, var(--th-ok, #22c55e) 40%, transparent);
-  background: color-mix(in srgb, var(--th-ok, #22c55e) 14%, transparent);
-  color: var(--th-badge-ok-text, var(--th-ok, #22c55e));
+  border: 1px solid color-mix(in srgb, var(--th-ok, var(--good, #2f7550)) 40%, transparent);
+  background: color-mix(in srgb, var(--th-ok, var(--good, #2f7550)) 14%, transparent);
+  color: var(--th-badge-ok-text, var(--th-ok, var(--good, #2f7550)));
 }
 
 .ms-sec-status-pill.is-paused {
@@ -2280,14 +2313,14 @@
 }
 
 .ms-sec-cfg-btn.is-primary {
-  border: 1px solid color-mix(in srgb, var(--th-ok, #22c55e) 45%, transparent);
-  background: color-mix(in srgb, var(--th-ok, #22c55e) 16%, transparent);
-  color: var(--th-badge-ok-text, var(--th-ok, #22c55e));
+  border: 1px solid color-mix(in srgb, var(--th-ok, var(--good, #2f7550)) 45%, transparent);
+  background: color-mix(in srgb, var(--th-ok, var(--good, #2f7550)) 16%, transparent);
+  color: var(--th-badge-ok-text, var(--th-ok, var(--good, #2f7550)));
 }
 
 .ms-sec-cfg-btn.is-primary:hover {
-  background: color-mix(in srgb, var(--th-ok, #22c55e) 25%, transparent);
-  border-color: color-mix(in srgb, var(--th-ok, #22c55e) 65%, transparent);
+  background: color-mix(in srgb, var(--th-ok, var(--good, #2f7550)) 25%, transparent);
+  border-color: color-mix(in srgb, var(--th-ok, var(--good, #2f7550)) 65%, transparent);
 }
 
 .ms-sec-cfg-btn.is-edit {
@@ -2349,7 +2382,7 @@
 }
 
 :where(.ad-stage, .ad-tb-pill, .ad-picker-badge) {
-  font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif);
+  font-family: var(--sans, "Inter Variable", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif);
   color: var(--th-fg);
 }
 
@@ -2412,9 +2445,9 @@
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  background: var(--brand-sel, color-mix(in srgb, var(--brand-cta, #3b69cf) 14%, transparent));
-  border: 1px solid color-mix(in srgb, var(--brand-cta, #3b69cf) 26%, transparent);
-  color: var(--brand-cta-ink, var(--brand-cta, #3b69cf));
+  background: var(--brand-sel, color-mix(in srgb, var(--brand-cta, var(--clay-fill, #b9562f)) 14%, transparent));
+  border: 1px solid color-mix(in srgb, var(--brand-cta, var(--clay-fill, #b9562f)) 26%, transparent);
+  color: var(--brand-cta-ink, var(--brand-cta, var(--clay-fill, #b9562f)));
 }
 
 .ad-head-title {
@@ -2524,7 +2557,7 @@
 }
 
 .ad-nav-count {
-  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-family: var(--mono, "JetBrains Mono Variable", "JetBrains Mono", Consolas, "Noto Sans CJK SC", monospace);
   font-size: 10.5px;
   font-weight: 600;
   padding: 1px 6px;
@@ -2558,8 +2591,8 @@
 }
 
 .ad-cli-item.is-selected {
-  background: var(--brand-sel, color-mix(in srgb, var(--brand-cta, #3b69cf) 13%, transparent));
-  border-color: color-mix(in srgb, var(--brand-cta, #3b69cf) 28%, transparent);
+  background: var(--brand-sel, color-mix(in srgb, var(--brand-cta, var(--clay-fill, #b9562f)) 13%, transparent));
+  border-color: color-mix(in srgb, var(--brand-cta, var(--clay-fill, #b9562f)) 28%, transparent);
 }
 
 .ad-cli-item:focus-visible {
@@ -2602,7 +2635,7 @@
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-family: var(--mono, "JetBrains Mono Variable", "JetBrains Mono", Consolas, "Noto Sans CJK SC", monospace);
   font-size: 10.5px;
   font-weight: 700;
   letter-spacing: 0.02em;
@@ -2634,9 +2667,9 @@
   color: #10a37f;
 }
 .ad-monogram.is-antigravity {
-  background: color-mix(in srgb, var(--brand-cta, #3b69cf) 16%, transparent);
-  border-color: color-mix(in srgb, var(--brand-cta, #3b69cf) 32%, transparent);
-  color: var(--brand-cta-ink, var(--brand-cta, #3b69cf));
+  background: color-mix(in srgb, var(--brand-cta, var(--clay-fill, #b9562f)) 16%, transparent);
+  border-color: color-mix(in srgb, var(--brand-cta, var(--clay-fill, #b9562f)) 32%, transparent);
+  color: var(--brand-cta-ink, var(--brand-cta, var(--clay-fill, #b9562f)));
 }
 .ad-monogram.is-vibe {
   background: color-mix(in srgb, #f59e0b 16%, transparent);
@@ -2696,15 +2729,15 @@
 }
 
 .ad-cli-count {
-  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-family: var(--mono, "JetBrains Mono Variable", "JetBrains Mono", Consolas, "Noto Sans CJK SC", monospace);
   font-size: 10px;
   font-weight: 600;
   line-height: 1;
   padding: 2px 5px;
   border-radius: 999px;
-  background: var(--th-badge-ok-bg, color-mix(in srgb, var(--th-ok, #22c55e) 14%, transparent));
-  border: 1px solid var(--th-badge-ok-border, color-mix(in srgb, var(--th-ok, #22c55e) 28%, transparent));
-  color: var(--th-badge-ok-text, var(--th-ok, #22c55e));
+  background: var(--th-badge-ok-bg, color-mix(in srgb, var(--th-ok, var(--good, #2f7550)) 14%, transparent));
+  border: 1px solid var(--th-badge-ok-border, color-mix(in srgb, var(--th-ok, var(--good, #2f7550)) 28%, transparent));
+  color: var(--th-badge-ok-text, var(--th-ok, var(--good, #2f7550)));
 }
 
 .ad-cli-dot {
@@ -2716,8 +2749,8 @@
 }
 
 .ad-cli-dot.is-on {
-  background: var(--th-ok, #22c55e);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--th-ok, #22c55e) 22%, transparent);
+  background: var(--th-ok, var(--good, #2f7550));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--th-ok, var(--good, #2f7550)) 22%, transparent);
 }
 
 .ad-cli-dot.is-warn {
@@ -2763,8 +2796,8 @@
 }
 
 .ad-tier-chip.is-ro {
-  background: var(--th-badge-ok-bg, color-mix(in srgb, var(--th-ok, #22c55e) 14%, transparent));
-  border-color: var(--th-badge-ok-border, color-mix(in srgb, var(--th-ok, #22c55e) 30%, transparent));
+  background: var(--th-badge-ok-bg, color-mix(in srgb, var(--th-ok, var(--good, #2f7550)) 14%, transparent));
+  border-color: var(--th-badge-ok-border, color-mix(in srgb, var(--th-ok, var(--good, #2f7550)) 30%, transparent));
   color: var(--th-badge-ok-text, var(--th-ok, #38945f));
 }
 
@@ -2857,7 +2890,7 @@
 }
 
 .ad-prompt-count {
-  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-family: var(--mono, "JetBrains Mono Variable", "JetBrains Mono", Consolas, "Noto Sans CJK SC", monospace);
   font-size: 10.5px;
   font-variant-numeric: tabular-nums;
   color: var(--th-fg-5);
@@ -2893,7 +2926,7 @@
 }
 
 .ad-sec-count {
-  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-family: var(--mono, "JetBrains Mono Variable", "JetBrains Mono", Consolas, "Noto Sans CJK SC", monospace);
   font-size: 10.5px;
   font-weight: 600;
   padding: 1px 6px;
@@ -3013,8 +3046,8 @@
 }
 
 .ad-icon-danger:hover {
-  background: var(--th-badge-err-bg, color-mix(in srgb, var(--th-err, #ef4444) 14%, transparent));
-  color: var(--th-badge-err-text, var(--th-err, #ef4444));
+  background: var(--th-badge-err-bg, color-mix(in srgb, var(--th-err, var(--bad, #b3362d)) 14%, transparent));
+  color: var(--th-badge-err-text, var(--th-err, var(--bad, #b3362d)));
 }
 
 .ad-target-grid {
@@ -3131,7 +3164,7 @@
   height: 7px;
   border-radius: 999px;
   flex-shrink: 0;
-  background: var(--th-ok, #22c55e);
+  background: var(--th-ok, var(--good, #2f7550));
 }
 
 .ad-worker-dot.is-running {
@@ -3139,7 +3172,7 @@
 }
 
 .ad-worker-dot.is-error {
-  background: var(--th-err, #ef4444);
+  background: var(--th-err, var(--bad, #b3362d));
 }
 
 .ad-worker-alias {
@@ -3188,8 +3221,8 @@
 }
 
 .ad-reset-btn:hover:not(:disabled) {
-  color: var(--th-err, #ef4444);
-  background: var(--th-badge-err-bg, color-mix(in srgb, var(--th-err, #ef4444) 12%, transparent));
+  color: var(--th-err, var(--bad, #b3362d));
+  background: var(--th-badge-err-bg, color-mix(in srgb, var(--th-err, var(--bad, #b3362d)) 12%, transparent));
 }
 
 /* ============================================================================
@@ -3202,8 +3235,8 @@
   height: 15px;
   padding: 0 3.5px;
   border-radius: 4px;
-  border: 1px solid var(--th-badge-ok-border, color-mix(in srgb, var(--th-ok, #22c55e) 34%, transparent));
-  background: var(--th-badge-ok-bg, color-mix(in srgb, var(--th-ok, #22c55e) 14%, transparent));
+  border: 1px solid var(--th-badge-ok-border, color-mix(in srgb, var(--th-ok, var(--good, #2f7550)) 34%, transparent));
+  background: var(--th-badge-ok-bg, color-mix(in srgb, var(--th-ok, var(--good, #2f7550)) 14%, transparent));
   color: var(--th-badge-ok-text, var(--th-ok, #38945f));
   font-size: 9px;
   font-weight: 600;
@@ -3214,7 +3247,7 @@
 }
 
 .ad-picker-badge.is-selected {
-  border-color: color-mix(in srgb, var(--th-ok, #22c55e) 48%, transparent);
+  border-color: color-mix(in srgb, var(--th-ok, var(--good, #2f7550)) 48%, transparent);
 }
 
 .ad-picker-badge-txt {
@@ -3344,7 +3377,7 @@
 }
 
 .ad-tb-more {
-  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-family: var(--mono, "JetBrains Mono Variable", "JetBrains Mono", Consolas, "Noto Sans CJK SC", monospace);
   font-size: 10px;
   font-weight: 600;
   opacity: 0.82;
@@ -3508,7 +3541,7 @@
   border: 1px solid transparent;
   background: transparent;
   color: var(--th-fg-5);
-  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-family: var(--mono, "JetBrains Mono Variable", "JetBrains Mono", Consolas, "Noto Sans CJK SC", monospace);
   font-size: 10.5px;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
@@ -3529,11 +3562,11 @@
 }
 
 .kx-tree-pill.is-running {
-  color: var(--th-ok, #22c55e);
+  color: var(--th-ok, var(--good, #2f7550));
 }
 
 .kx-tree-pill.is-err {
-  color: var(--th-err, #ef4444);
+  color: var(--th-err, var(--bad, #b3362d));
 }
 
 .kx-tree-pill.is-act {
@@ -3544,7 +3577,7 @@
   width: 5px;
   height: 5px;
   border-radius: 999px;
-  background: var(--th-ok-dot, var(--th-ok, #22c55e));
+  background: var(--th-ok-dot, var(--th-ok, var(--good, #2f7550)));
   flex-shrink: 0;
   animation: kx-sub-dot-pulse 1.5s ease-in-out infinite;
 }
@@ -3573,7 +3606,7 @@
 }
 
 :where(.ad-rc-card) {
-  font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif);
+  font-family: var(--sans, "Inter Variable", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif);
   color: var(--th-fg);
 }
 
@@ -3743,7 +3776,7 @@
   background: var(--th-badge-muted-bg, var(--surface-1));
   border: 1px solid var(--edge-subtle);
   color: var(--th-fg-3);
-  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-family: var(--mono, "JetBrains Mono Variable", "JetBrains Mono", Consolas, "Noto Sans CJK SC", monospace);
   font-size: 9px;
   font-weight: 700;
   line-height: 1;
@@ -3804,7 +3837,7 @@
   border: 1px solid var(--edge-subtle);
   background: color-mix(in oklab, var(--surface-1) 70%, transparent);
   color: var(--th-fg-4);
-  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-family: var(--mono, "JetBrains Mono Variable", "JetBrains Mono", Consolas, "Noto Sans CJK SC", monospace);
   font-size: 10.5px;
   line-height: 16px;
   white-space: nowrap;
@@ -3831,7 +3864,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-family: var(--mono, "JetBrains Mono Variable", "JetBrains Mono", Consolas, "Noto Sans CJK SC", monospace);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
   color: var(--th-fg-4);
@@ -3857,7 +3890,7 @@
 }
 
 .ad-rc-dur {
-  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-family: var(--mono, "JetBrains Mono Variable", "JetBrains Mono", Consolas, "Noto Sans CJK SC", monospace);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
   color: var(--th-fg-5);
@@ -3961,7 +3994,7 @@
   border-radius: 6px;
   border: 1px solid var(--edge-subtle);
   background: var(--surface-2);
-  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-family: var(--mono, "JetBrains Mono Variable", "JetBrains Mono", Consolas, "Noto Sans CJK SC", monospace);
   font-size: 11px;
   line-height: 1.35;
   color: var(--th-fg-2);
@@ -4003,7 +4036,7 @@
   margin: 0;
   white-space: pre-wrap;
   word-break: break-word;
-  font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif);
+  font-family: var(--sans, "Inter Variable", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif);
   font-size: 12.5px;
   line-height: 1.6;
   color: var(--th-fg-2);
@@ -4027,7 +4060,7 @@
 }
 
 .ad-rc-usage {
-  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-family: var(--mono, "JetBrains Mono Variable", "JetBrains Mono", Consolas, "Noto Sans CJK SC", monospace);
   font-size: 10.5px;
   font-variant-numeric: tabular-nums;
   color: var(--th-fg-5);
@@ -4237,7 +4270,7 @@
 }
 
 .ad-live-collapsed-stat b {
-  font-family: var(--font-mono, ui-monospace, monospace);
+  font-family: var(--mono, "JetBrains Mono Variable", "JetBrains Mono", Consolas, "Noto Sans CJK SC", monospace);
   font-weight: 650;
   color: var(--th-fg-1, var(--th-fg));
 }
@@ -4296,7 +4329,7 @@
 }
 
 .ad-live-hd-mono {
-  font-family: var(--font-mono, ui-monospace, monospace);
+  font-family: var(--mono, "JetBrains Mono Variable", "JetBrains Mono", Consolas, "Noto Sans CJK SC", monospace);
   font-size: 11.5px;
   font-variant-numeric: tabular-nums;
 }
@@ -4603,7 +4636,7 @@
 }
 
 .ad-live-tab-num {
-  font-family: var(--font-mono, ui-monospace, monospace);
+  font-family: var(--mono, "JetBrains Mono Variable", "JetBrains Mono", Consolas, "Noto Sans CJK SC", monospace);
   font-variant-numeric: tabular-nums;
   font-size: 11px;
   color: var(--th-fg-5);
@@ -4687,7 +4720,7 @@
 }
 
 .ad-board-frac {
-  font-family: var(--font-mono, ui-monospace, monospace);
+  font-family: var(--mono, "JetBrains Mono Variable", "JetBrains Mono", Consolas, "Noto Sans CJK SC", monospace);
   font-variant-numeric: tabular-nums;
   font-weight: 650;
   color: var(--th-fg-1, var(--th-fg));
@@ -4811,7 +4844,7 @@
 }
 
 .ad-live-monogram {
-  font-family: var(--font-mono, ui-monospace, monospace);
+  font-family: var(--mono, "JetBrains Mono Variable", "JetBrains Mono", Consolas, "Noto Sans CJK SC", monospace);
   font-size: 10px;
   font-weight: 700;
   letter-spacing: -0.02em;
@@ -4874,7 +4907,7 @@
 }
 
 .ad-live-alias {
-  font-family: var(--font-mono, ui-monospace, monospace);
+  font-family: var(--mono, "JetBrains Mono Variable", "JetBrains Mono", Consolas, "Noto Sans CJK SC", monospace);
   font-size: 12.5px;
   font-weight: 650;
   color: var(--th-fg-1, var(--th-fg));
@@ -4914,7 +4947,7 @@
 }
 
 .ad-live-cmd-pfx {
-  font-family: var(--font-mono, ui-monospace, monospace);
+  font-family: var(--mono, "JetBrains Mono Variable", "JetBrains Mono", Consolas, "Noto Sans CJK SC", monospace);
   font-size: 10.5px;
   font-weight: 600;
   color: var(--th-fg-5);
@@ -4926,7 +4959,7 @@
 }
 
 .ad-live-cmd-verb {
-  font-family: var(--font-mono, ui-monospace, monospace);
+  font-family: var(--mono, "JetBrains Mono Variable", "JetBrains Mono", Consolas, "Noto Sans CJK SC", monospace);
   font-size: 11px;
   font-weight: 600;
   color: var(--th-fg-2);
@@ -4952,7 +4985,7 @@
 }
 
 .ad-live-dur {
-  font-family: var(--font-mono, ui-monospace, monospace);
+  font-family: var(--mono, "JetBrains Mono Variable", "JetBrains Mono", Consolas, "Noto Sans CJK SC", monospace);
   font-variant-numeric: tabular-nums;
   font-size: 11.5px;
   color: var(--th-fg-4);
@@ -4965,7 +4998,7 @@
   border: 1px solid transparent;
   background: transparent;
   color: var(--th-fg-4);
-  font-family: var(--font-mono, ui-monospace, monospace);
+  font-family: var(--mono, "JetBrains Mono Variable", "JetBrains Mono", Consolas, "Noto Sans CJK SC", monospace);
   font-variant-numeric: tabular-nums;
   font-size: 11.5px;
   cursor: pointer;
@@ -5126,13 +5159,13 @@
   border-radius: 4px;
   background: var(--layer-hover);
   color: var(--th-fg-3);
-  font-family: var(--font-mono, ui-monospace, monospace);
+  font-family: var(--mono, "JetBrains Mono Variable", "JetBrains Mono", Consolas, "Noto Sans CJK SC", monospace);
   font-size: 10px;
   white-space: nowrap;
 }
 
 .ad-live-count {
-  font-family: var(--font-mono, ui-monospace, monospace);
+  font-family: var(--mono, "JetBrains Mono Variable", "JetBrains Mono", Consolas, "Noto Sans CJK SC", monospace);
   font-variant-numeric: tabular-nums;
   font-size: 10.5px;
   color: var(--th-fg-4);
@@ -5140,7 +5173,7 @@
 }
 
 .ad-worker-detail-model {
-  font-family: var(--font-mono, ui-monospace, monospace);
+  font-family: var(--mono, "JetBrains Mono Variable", "JetBrains Mono", Consolas, "Noto Sans CJK SC", monospace);
   font-size: 10.5px;
   color: var(--th-fg-4);
   max-width: 180px;
@@ -5222,7 +5255,7 @@
   overflow: hidden;
   padding: 1px 6px;
   border-radius: 4px;
-  font-family: var(--font-mono, ui-monospace, monospace);
+  font-family: var(--mono, "JetBrains Mono Variable", "JetBrains Mono", Consolas, "Noto Sans CJK SC", monospace);
   font-size: 10px;
   color: var(--th-fg-4);
   background: var(--surface-1);
@@ -5261,7 +5294,7 @@
   border-radius: 6px;
   border: 1px solid var(--edge-subtle);
   background: color-mix(in oklab, var(--surface-0) 78%, var(--surface-1));
-  font-family: var(--font-mono, ui-monospace, monospace);
+  font-family: var(--mono, "JetBrains Mono Variable", "JetBrains Mono", Consolas, "Noto Sans CJK SC", monospace);
   font-size: 10.5px;
   line-height: 1.45;
   color: var(--th-fg-3);
@@ -5344,7 +5377,7 @@
 .ad-diff-stats {
   display: inline-flex;
   gap: 4px;
-  font-family: var(--font-mono, ui-monospace, monospace);
+  font-family: var(--mono, "JetBrains Mono Variable", "JetBrains Mono", Consolas, "Noto Sans CJK SC", monospace);
 }
 
 .ad-diff-empty,
@@ -5374,7 +5407,7 @@
   justify-content: space-between;
   gap: 8px;
   padding: 4px 9px;
-  font-family: var(--font-mono, ui-monospace, monospace);
+  font-family: var(--mono, "JetBrains Mono Variable", "JetBrains Mono", Consolas, "Noto Sans CJK SC", monospace);
   font-size: 10.5px;
   color: var(--th-fg-3);
   background: color-mix(in oklab, var(--surface-2) 45%, transparent);
@@ -5395,7 +5428,7 @@
 .ad-diff-code {
   margin: 0;
   padding: 4px 0;
-  font-family: var(--font-mono, ui-monospace, monospace);
+  font-family: var(--mono, "JetBrains Mono Variable", "JetBrains Mono", Consolas, "Noto Sans CJK SC", monospace);
   font-size: 10.5px;
   line-height: 1.45;
   overflow-x: auto;
@@ -5494,7 +5527,7 @@
   height: 15px;
   flex-shrink: 0;
   border-radius: 999px;
-  font-family: var(--font-mono, ui-monospace, monospace);
+  font-family: var(--mono, "JetBrains Mono Variable", "JetBrains Mono", Consolas, "Noto Sans CJK SC", monospace);
   font-size: 10px;
   line-height: 1;
   color: var(--th-fg-5);
@@ -5541,7 +5574,7 @@
   height: 20px;
   line-height: 20px;
   flex-shrink: 0;
-  font-family: var(--font-mono, ui-monospace, monospace);
+  font-family: var(--mono, "JetBrains Mono Variable", "JetBrains Mono", Consolas, "Noto Sans CJK SC", monospace);
   font-size: 11.5px;
   font-variant-numeric: tabular-nums;
   text-align: right;
@@ -5635,7 +5668,7 @@
 }
 
 .ad-board-elapsed {
-  font-family: var(--font-mono, ui-monospace, monospace);
+  font-family: var(--mono, "JetBrains Mono Variable", "JetBrains Mono", Consolas, "Noto Sans CJK SC", monospace);
   font-variant-numeric: tabular-nums;
   font-size: 11px;
 }
@@ -5739,7 +5772,7 @@
 }
 
 .ad-board-note-file {
-  font-family: var(--font-mono, ui-monospace, monospace);
+  font-family: var(--mono, "JetBrains Mono Variable", "JetBrains Mono", Consolas, "Noto Sans CJK SC", monospace);
   font-size: 10px;
   padding: 1px 5px;
   border-radius: 4px;
@@ -5891,7 +5924,7 @@
 }
 
 :where(.kx-pp-overlay, .kx-pp-card-bar, .kx-pp-drawer-sec, .kx-pp-models-sec) {
-  font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif);
+  font-family: var(--sans, "Inter Variable", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif);
   color: var(--th-fg);
 }
 
@@ -5982,7 +6015,7 @@
 
 .kx-pp-status-dot.is-error,
 .is-error > .kx-pp-dot {
-  background: var(--th-err, #ef4444);
+  background: var(--th-err, var(--bad, #b3362d));
 }
 
 .kx-pp-cta-strip.is-action .kx-pp-dot,
@@ -6059,8 +6092,8 @@
   height: 24px;
   padding: 0 10px;
   border-radius: 999px;
-  border: 1px solid color-mix(in oklab, var(--brand-cta, #3b69cf) 38%, transparent);
-  background: color-mix(in oklab, var(--brand-cta, #3b69cf) 12%, var(--surface-1));
+  border: 1px solid color-mix(in oklab, var(--brand-cta, var(--clay-fill, #b9562f)) 38%, transparent);
+  background: color-mix(in oklab, var(--brand-cta, var(--clay-fill, #b9562f)) 12%, var(--surface-1));
   color: var(--th-fg);
   font-size: 11.5px;
   font-weight: 600;
@@ -6071,8 +6104,8 @@
 }
 
 .kx-pp-card-open-btn:hover {
-  background: color-mix(in oklab, var(--brand-cta, #3b69cf) 22%, var(--surface-1));
-  border-color: color-mix(in oklab, var(--brand-cta, #3b69cf) 60%, transparent);
+  background: color-mix(in oklab, var(--brand-cta, var(--clay-fill, #b9562f)) 22%, var(--surface-1));
+  border-color: color-mix(in oklab, var(--brand-cta, var(--clay-fill, #b9562f)) 60%, transparent);
 }
 
 .kx-pp-card-open-btn:active {
@@ -6117,8 +6150,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: color-mix(in oklab, var(--brand-cta, #3b69cf) 15%, transparent);
-  color: var(--th-badge-info-text, var(--brand-cta, #3b69cf));
+  background: color-mix(in oklab, var(--brand-cta, var(--clay-fill, #b9562f)) 15%, transparent);
+  color: var(--th-badge-info-text, var(--brand-cta, var(--clay-fill, #b9562f)));
   flex-shrink: 0;
 }
 
@@ -6148,14 +6181,14 @@
 }
 
 .kx-pp-drawer-pill.is-running {
-  border-color: var(--th-badge-ok-border, color-mix(in oklab, var(--th-ok, #22c55e) 30%, transparent));
-  background: color-mix(in oklab, var(--th-ok, #22c55e) 7%, var(--surface-2));
+  border-color: var(--th-badge-ok-border, color-mix(in oklab, var(--th-ok, var(--good, #2f7550)) 30%, transparent));
+  background: color-mix(in oklab, var(--th-ok, var(--good, #2f7550)) 7%, var(--surface-2));
 }
 
 .kx-pp-drawer-pill.is-error {
-  border-color: var(--th-badge-err-border, color-mix(in oklab, var(--th-err, #ef4444) 36%, transparent));
-  background: var(--th-badge-err-bg, color-mix(in oklab, var(--th-err, #ef4444) 11%, transparent));
-  color: var(--th-badge-err-text, var(--th-err, #ef4444));
+  border-color: var(--th-badge-err-border, color-mix(in oklab, var(--th-err, var(--bad, #b3362d)) 36%, transparent));
+  background: var(--th-badge-err-bg, color-mix(in oklab, var(--th-err, var(--bad, #b3362d)) 11%, transparent));
+  color: var(--th-badge-err-text, var(--th-err, var(--bad, #b3362d)));
 }
 
 .kx-pp-drawer-sync {
@@ -6168,7 +6201,7 @@
 }
 
 .kx-pp-drawer-sync.is-ok {
-  color: var(--th-badge-ok-text, var(--th-ok, #22c55e));
+  color: var(--th-badge-ok-text, var(--th-ok, var(--good, #2f7550)));
 }
 
 .kx-pp-drawer-sync.is-warn {
@@ -6213,8 +6246,8 @@
   width: 22px;
   height: 22px;
   border-radius: 6px;
-  background: color-mix(in oklab, var(--brand-cta, #3b69cf) 16%, transparent);
-  color: var(--th-badge-info-text, var(--brand-cta, #3b69cf));
+  background: color-mix(in oklab, var(--brand-cta, var(--clay-fill, #b9562f)) 16%, transparent);
+  color: var(--th-badge-info-text, var(--brand-cta, var(--clay-fill, #b9562f)));
   flex-shrink: 0;
 }
 
@@ -6263,9 +6296,9 @@
 }
 
 .kx-pp-sec-pill.is-err {
-  border-color: var(--th-badge-err-border, color-mix(in oklab, var(--th-err, #ef4444) 38%, transparent));
-  background: var(--th-badge-err-bg, color-mix(in oklab, var(--th-err, #ef4444) 13%, transparent));
-  color: var(--th-badge-err-text, var(--th-err, #ef4444));
+  border-color: var(--th-badge-err-border, color-mix(in oklab, var(--th-err, var(--bad, #b3362d)) 38%, transparent));
+  background: var(--th-badge-err-bg, color-mix(in oklab, var(--th-err, var(--bad, #b3362d)) 13%, transparent));
+  color: var(--th-badge-err-text, var(--th-err, var(--bad, #b3362d)));
 }
 
 .kx-pp-sec-acts {
@@ -6295,7 +6328,7 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  border-radius: 16px;
+  border-radius: 14px;
   border: 1px solid var(--edge-strong);
   background: var(--surface-0);
   box-shadow: 0 26px 72px rgba(2, 6, 23, 0.42);
@@ -6344,9 +6377,9 @@
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  color: var(--th-badge-info-text, var(--brand-cta, #3b69cf));
-  background: color-mix(in oklab, var(--brand-cta, #3b69cf) 15%, transparent);
-  border: 1px solid color-mix(in oklab, var(--brand-cta, #3b69cf) 30%, transparent);
+  color: var(--th-badge-info-text, var(--brand-cta, var(--clay-fill, #b9562f)));
+  background: color-mix(in oklab, var(--brand-cta, var(--clay-fill, #b9562f)) 15%, transparent);
+  border: 1px solid color-mix(in oklab, var(--brand-cta, var(--clay-fill, #b9562f)) 30%, transparent);
 }
 
 .kx-pp-hd-ident {
@@ -6390,9 +6423,9 @@
 }
 
 .kx-pp-status-pill.is-running {
-  border-color: var(--th-badge-ok-border, color-mix(in oklab, var(--th-ok, #22c55e) 36%, transparent));
-  background: var(--th-badge-ok-bg, color-mix(in oklab, var(--th-ok, #22c55e) 12%, transparent));
-  color: var(--th-badge-ok-text, var(--th-ok, #22c55e));
+  border-color: var(--th-badge-ok-border, color-mix(in oklab, var(--th-ok, var(--good, #2f7550)) 36%, transparent));
+  background: var(--th-badge-ok-bg, color-mix(in oklab, var(--th-ok, var(--good, #2f7550)) 12%, transparent));
+  color: var(--th-badge-ok-text, var(--th-ok, var(--good, #2f7550)));
 }
 
 .kx-pp-status-pill.is-starting {
@@ -6402,9 +6435,9 @@
 }
 
 .kx-pp-status-pill.is-error {
-  border-color: var(--th-badge-err-border, color-mix(in oklab, var(--th-err, #ef4444) 36%, transparent));
-  background: var(--th-badge-err-bg, color-mix(in oklab, var(--th-err, #ef4444) 12%, transparent));
-  color: var(--th-badge-err-text, var(--th-err, #ef4444));
+  border-color: var(--th-badge-err-border, color-mix(in oklab, var(--th-err, var(--bad, #b3362d)) 36%, transparent));
+  background: var(--th-badge-err-bg, color-mix(in oklab, var(--th-err, var(--bad, #b3362d)) 12%, transparent));
+  color: var(--th-badge-err-text, var(--th-err, var(--bad, #b3362d)));
 }
 
 .kx-pp-hd-meta {
@@ -6476,9 +6509,9 @@
 }
 
 .kx-pp-tab-badge.is-ok {
-  color: var(--th-badge-ok-text, var(--th-ok, #22c55e));
-  background: var(--th-badge-ok-bg, color-mix(in oklab, var(--th-ok, #22c55e) 15%, transparent));
-  border: 1px solid var(--th-badge-ok-border, color-mix(in oklab, var(--th-ok, #22c55e) 32%, transparent));
+  color: var(--th-badge-ok-text, var(--th-ok, var(--good, #2f7550)));
+  background: var(--th-badge-ok-bg, color-mix(in oklab, var(--th-ok, var(--good, #2f7550)) 15%, transparent));
+  border: 1px solid var(--th-badge-ok-border, color-mix(in oklab, var(--th-ok, var(--good, #2f7550)) 32%, transparent));
 }
 
 .kx-pp-tab-badge.is-warn {
@@ -6628,7 +6661,7 @@
   border-radius: 6px;
   font-size: 11.5px;
   font-weight: 600;
-  background: var(--brand-cta, #3b69cf);
+  background: var(--brand-cta, var(--clay-fill, #b9562f));
   color: var(--brand-cta-fg, #1b1b1b);
   white-space: nowrap;
   transition: filter 0.14s ease, opacity 0.14s ease;
@@ -6785,9 +6818,9 @@
   max-width: 480px;
   padding: 9px 12px;
   border-radius: 8px;
-  border: 1px solid var(--th-badge-err-border, color-mix(in oklab, var(--th-err, #ef4444) 36%, transparent));
-  background: var(--th-badge-err-bg, color-mix(in oklab, var(--th-err, #ef4444) 12%, transparent));
-  color: var(--th-badge-err-text, var(--th-err, #ef4444));
+  border: 1px solid var(--th-badge-err-border, color-mix(in oklab, var(--th-err, var(--bad, #b3362d)) 36%, transparent));
+  background: var(--th-badge-err-bg, color-mix(in oklab, var(--th-err, var(--bad, #b3362d)) 12%, transparent));
+  color: var(--th-badge-err-text, var(--th-err, var(--bad, #b3362d)));
   font-size: 12px;
   line-height: 1.45;
 }
@@ -6891,7 +6924,7 @@
 }
 
 .kx-pp-cap-txt.is-err {
-  color: var(--th-badge-err-text, var(--th-err, #ef4444));
+  color: var(--th-badge-err-text, var(--th-err, var(--bad, #b3362d)));
   font-weight: 600;
 }
 
@@ -6907,7 +6940,7 @@
 }
 
 .kx-pp-cap-pct.is-err {
-  color: var(--th-err, #ef4444);
+  color: var(--th-err, var(--bad, #b3362d));
 }
 
 .kx-pp-cap-track {
@@ -6933,7 +6966,7 @@
 }
 
 .kx-pp-cap-fill.is-err {
-  background: var(--th-err, #ef4444);
+  background: var(--th-err, var(--bad, #b3362d));
 }
 
 .kx-pp-hero-creds {
@@ -6989,7 +7022,7 @@
 
 .kx-pp-cap-warn {
   font-size: 11.5px;
-  color: var(--th-badge-err-text, var(--th-err, #ef4444));
+  color: var(--th-badge-err-text, var(--th-err, var(--bad, #b3362d)));
 }
 
 .kx-pp-hero-warn {
@@ -7192,8 +7225,8 @@
 }
 
 .kx-pp-chip.is-active {
-  border-color: color-mix(in oklab, var(--brand-cta, #3b69cf) 54%, transparent);
-  background: color-mix(in oklab, var(--brand-cta, #3b69cf) 14%, var(--surface-2));
+  border-color: color-mix(in oklab, var(--brand-cta, var(--clay-fill, #b9562f)) 54%, transparent);
+  background: color-mix(in oklab, var(--brand-cta, var(--clay-fill, #b9562f)) 14%, var(--surface-2));
   color: var(--th-fg);
   font-weight: 600;
 }
@@ -7294,7 +7327,7 @@
 }
 
 .kx-pp-seg-pill.is-active .kx-pp-seg-cnt {
-  background: color-mix(in oklab, var(--brand-cta, #3b69cf) 18%, transparent);
+  background: color-mix(in oklab, var(--brand-cta, var(--clay-fill, #b9562f)) 18%, transparent);
   color: var(--brand-cta-ink, var(--th-fg-2));
 }
 
@@ -7600,15 +7633,15 @@
 }
 
 .kx-pp-test-res.is-ok {
-  border-color: var(--th-badge-ok-border, color-mix(in oklab, var(--th-ok, #22c55e) 36%, transparent));
-  background: var(--th-badge-ok-bg, color-mix(in oklab, var(--th-ok, #22c55e) 11%, transparent));
-  color: var(--th-badge-ok-text, var(--th-ok, #22c55e));
+  border-color: var(--th-badge-ok-border, color-mix(in oklab, var(--th-ok, var(--good, #2f7550)) 36%, transparent));
+  background: var(--th-badge-ok-bg, color-mix(in oklab, var(--th-ok, var(--good, #2f7550)) 11%, transparent));
+  color: var(--th-badge-ok-text, var(--th-ok, var(--good, #2f7550)));
 }
 
 .kx-pp-test-res.is-err {
-  border-color: var(--th-badge-err-border, color-mix(in oklab, var(--th-err, #ef4444) 36%, transparent));
-  background: var(--th-badge-err-bg, color-mix(in oklab, var(--th-err, #ef4444) 11%, transparent));
-  color: var(--th-badge-err-text, var(--th-err, #ef4444));
+  border-color: var(--th-badge-err-border, color-mix(in oklab, var(--th-err, var(--bad, #b3362d)) 36%, transparent));
+  background: var(--th-badge-err-bg, color-mix(in oklab, var(--th-err, var(--bad, #b3362d)) 11%, transparent));
+  color: var(--th-badge-err-text, var(--th-err, var(--bad, #b3362d)));
 }
 
 .kx-pp-test-hd {
@@ -7685,8 +7718,8 @@
 }
 
 .kx-pp-disconnect-btn:hover:not(:disabled) {
-  color: var(--th-err, #ef4444);
-  background: var(--th-badge-err-bg, color-mix(in oklab, var(--th-err, #ef4444) 12%, transparent));
+  color: var(--th-err, var(--bad, #b3362d));
+  background: var(--th-badge-err-bg, color-mix(in oklab, var(--th-err, var(--bad, #b3362d)) 12%, transparent));
 }
 
 .kx-pp-confirm-bar {
@@ -7698,19 +7731,19 @@
 
 .kx-pp-confirm-txt {
   font-size: 11.5px;
-  color: var(--th-badge-err-text, var(--th-err, #ef4444));
+  color: var(--th-badge-err-text, var(--th-err, var(--bad, #b3362d)));
   font-weight: 550;
 }
 
 .kx-pp-btn-danger {
-  background: var(--th-badge-err-bg, color-mix(in oklab, var(--th-err, #ef4444) 16%, transparent));
-  color: var(--th-badge-err-text, var(--th-err, #ef4444));
-  border: 1px solid var(--th-badge-err-border, color-mix(in oklab, var(--th-err, #ef4444) 42%, transparent));
+  background: var(--th-badge-err-bg, color-mix(in oklab, var(--th-err, var(--bad, #b3362d)) 16%, transparent));
+  color: var(--th-badge-err-text, var(--th-err, var(--bad, #b3362d)));
+  border: 1px solid var(--th-badge-err-border, color-mix(in oklab, var(--th-err, var(--bad, #b3362d)) 42%, transparent));
 }
 
 .kx-pp-btn-danger:hover:not(:disabled) {
-  background: color-mix(in oklab, var(--th-err, #ef4444) 26%, transparent);
-  border-color: color-mix(in oklab, var(--th-err, #ef4444) 60%, transparent);
+  background: color-mix(in oklab, var(--th-err, var(--bad, #b3362d)) 26%, transparent);
+  border-color: color-mix(in oklab, var(--th-err, var(--bad, #b3362d)) 60%, transparent);
 }
 
 .kx-pp-ft-acts {
@@ -7810,7 +7843,7 @@
 }
 
 .kx-pq-dot.is-err {
-  background: var(--th-err, #ef4444);
+  background: var(--th-err, var(--bad, #b3362d));
 }
 
 /* Composer footer 24px pill (matches .kitsune-pill / .kitsune-left-quota) */
@@ -7927,8 +7960,8 @@
 }
 
 .kx-pq-picker-badge.is-err {
-  border-color: color-mix(in oklab, var(--th-err, #ef4444) 40%, transparent);
-  color: var(--th-err, #ef4444);
+  border-color: color-mix(in oklab, var(--th-err, var(--bad, #b3362d)) 40%, transparent);
+  color: var(--th-err, var(--bad, #b3362d));
 }
 
 .kx-pq-picker-badge.is-warn {
@@ -8077,7 +8110,7 @@
 }
 
 .kx-pq-card.is-err {
-  border-color: color-mix(in oklab, var(--th-err, #ef4444) 55%, transparent);
+  border-color: color-mix(in oklab, var(--th-err, var(--bad, #b3362d)) 55%, transparent);
 }
 
 .kx-pq-card-top {
@@ -8145,9 +8178,9 @@
 }
 
 .kx-pq-status-pill.is-err {
-  background: color-mix(in oklab, var(--th-err, #ef4444) 14%, transparent);
-  border-color: color-mix(in oklab, var(--th-err, #ef4444) 42%, transparent);
-  color: var(--th-err, #ef4444);
+  background: color-mix(in oklab, var(--th-err, var(--bad, #b3362d)) 14%, transparent);
+  border-color: color-mix(in oklab, var(--th-err, var(--bad, #b3362d)) 42%, transparent);
+  color: var(--th-err, var(--bad, #b3362d));
 }
 
 .kx-pq-total-row {
@@ -8194,7 +8227,7 @@
 }
 
 .kx-pq-pkg.is-err {
-  border-color: color-mix(in oklab, var(--th-err, #ef4444) 38%, transparent);
+  border-color: color-mix(in oklab, var(--th-err, var(--bad, #b3362d)) 38%, transparent);
 }
 
 .kx-pq-pkg-top {
@@ -8227,7 +8260,7 @@
 }
 
 .kx-pq-pkg-pct.is-err {
-  color: var(--th-err, #ef4444);
+  color: var(--th-err, var(--bad, #b3362d));
 }
 
 .kx-pq-bar {
@@ -8253,7 +8286,7 @@
 }
 
 .kx-pq-bar-fill.is-err {
-  background: var(--th-err, #ef4444);
+  background: var(--th-err, var(--bad, #b3362d));
 }
 
 .kx-pq-pkg-foot {
@@ -8266,7 +8299,7 @@
 }
 
 .kx-pq-pkg-nums {
-  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-family: var(--mono, "JetBrains Mono Variable", "JetBrains Mono", Consolas, "Noto Sans CJK SC", monospace);
 }
 
 .kx-pq-pkg-date {

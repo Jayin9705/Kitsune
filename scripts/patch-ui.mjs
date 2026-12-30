@@ -80,6 +80,25 @@ import {
   spliceExtrasCss,
   stripExtrasCssBlock,
 } from './build-extras-ui.mjs';
+import {
+  buildV4DesignCss,
+  buildV4DispatchRailIcon,
+  buildV4RuntimeJs,
+  patchV4AppearanceNotes,
+  patchV4BackLink,
+  patchV4DesktopApp,
+  patchV4IndexHtml,
+  patchV4IndexJa,
+  patchV4KeepSidebarOnExtensions,
+  patchV4LockedSection,
+  patchV4PhosphorLucide,
+  patchV4SettingsModal,
+  patchV4TriageLiveBoard,
+  patchV4TriagePending,
+  spliceV4Css,
+  stripV4CssBlock,
+  syncV4Fonts,
+} from './v4-design-patch.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const customVendorEnv = process.env.KITSUNE_VENDOR_DIR ? path.resolve(process.env.KITSUNE_VENDOR_DIR) : null;
@@ -763,6 +782,30 @@ if (fs.existsSync(EXTRAS_ENTRY)) {
 }
 
 // ---------------------------------------------------------------------------
+// 0b. Bundle V4 Variable Fonts & Generate V4 Runtime Shell Controller
+// ---------------------------------------------------------------------------
+const v4FontUpserts = syncV4Fonts(root, rendererDir, { stats, changedFiles });
+upsertRendererFiles.push(...v4FontUpserts);
+
+const V4_RUNTIME_REL = 'assets/kitsune-v4-runtime.js';
+{
+  const runtimeSrc = buildV4RuntimeJs(root);
+  const runtimePath = path.join(rendererDir, V4_RUNTIME_REL);
+  const prevRuntime = fs.existsSync(runtimePath) ? fs.readFileSync(runtimePath, 'utf8') : null;
+  if (prevRuntime !== runtimeSrc) {
+    fs.mkdirSync(path.dirname(runtimePath), { recursive: true });
+    fs.writeFileSync(runtimePath, runtimeSrc, 'utf8');
+    stats.filesChanged += 1;
+    stats.applied += 1;
+    changedFiles.add(V4_RUNTIME_REL);
+    console.log(`[patch-ui] generated ${V4_RUNTIME_REL}`);
+  } else {
+    stats.already += 1;
+  }
+  upsertRendererFiles.push(V4_RUNTIME_REL);
+}
+
+// ---------------------------------------------------------------------------
 // 1. Patch triage-pending-lCQ0IVcJ.js (ATs context color + i2t align:"end" + chat.tab.items i18n)
 // ---------------------------------------------------------------------------
 editRendererFile('assets/triage-pending-lCQ0IVcJ.js', (s, f) => {
@@ -908,26 +951,33 @@ editRendererFile('assets/triage-pending-lCQ0IVcJ.js', (s, f) => {
       'Tgt={kitsune:{label:"Kitsune",shortLabel:"Kitsune",color:"#60a5fa",bg:"rgba(0,93,255,0.12)",letter:"K",glow:"rgba(0,93,255,0.2)",border:"rgba(0,93,255,0.2)",advantageKey:"config.agentAdvantageKitsune"},claude:{label:"Claude Code",',
     already: 'Tgt={kitsune:{label:"Kitsune",',
   });
+  // Handle q9e with or without leftover "perch" entry idempotently
   s = patchOnce(s, f, {
     label: 'prepend kitsune to q9e agent list',
-    find: 'const q9e=["claude","codex","antigravity","dsh","kimi","pi","qwen","zcode","grok","opencode","codebuddy","vibe"];',
-    replace:
-      'const q9e=["kitsune","claude","codex","antigravity","dsh","kimi","pi","qwen","zcode","grok","opencode","codebuddy","vibe"];',
+    find: [
+      'const q9e=["claude","codex","antigravity","dsh","kimi","pi","qwen","zcode","grok","opencode","codebuddy","vibe","perch"];',
+      'const q9e=["claude","codex","antigravity","dsh","kimi","pi","qwen","zcode","grok","opencode","codebuddy","vibe"];',
+    ],
+    replace: s.includes('"vibe","perch"')
+      ? 'const q9e=["kitsune","claude","codex","antigravity","dsh","kimi","pi","qwen","zcode","grok","opencode","codebuddy","vibe","perch"];'
+      : 'const q9e=["kitsune","claude","codex","antigravity","dsh","kimi","pi","qwen","zcode","grok","opencode","codebuddy","vibe"];',
     already: 'const q9e=["kitsune","claude",',
   });
   s = patchOnce(s, f, {
     label: 'add config.agentAdvantageKitsune i18n (en)',
     find: '"config.agentAdvantageVibe":"Mistral official coding agent CLI (ACP) with multi-account switching and quota tracking",',
     replace:
-      '"config.agentAdvantageKitsune":"Built-in minimalist Kitsune agent (ACP & TUI) with tool calling, Computer Use, MCP, skills, and your configured models","config.agentAdvantageVibe":"Mistral official coding agent CLI (ACP) with multi-account switching and quota tracking",',
-    already: '"config.agentAdvantageKitsune":"Built-in minimalist Kitsune agent',
+      '"config.agentAdvantageKitsune":"","config.agentAdvantageVibe":"",',
+    already: '"config.agentAdvantageKitsune":"',
   });
   s = patchOnce(s, f, {
     label: 'add config.agentAdvantageKitsune i18n (zh)',
     find: '"config.agentAdvantageVibe":"Mistral 官方编码智能体 CLI（ACP），支持多账号切换与额度查看",',
     replace:
-      '"config.agentAdvantageKitsune":"Kitsune 内置极简智能体（支持 ACP 与 TUI），集成工具调用、Computer Use、MCP 与技能，使用你配置的自定义模型","config.agentAdvantageVibe":"Mistral 官方编码智能体 CLI（ACP），支持多账号切换与额度查看",',
-    already: '"config.agentAdvantageKitsune":"Kitsune 内置极简智能体',
+      '"config.agentAdvantageKitsune":"","config.agentAdvantageVibe":"",',
+    already: s.includes('"config.agentAdvantageKitsune":"",')
+      ? '"config.agentAdvantageKitsune":"",'
+      : '"config.agentAdvantageKitsune":"Kitsune 内置极简智能体',
   });
   s = patchOnce(s, f, {
     label: 'expand Fr approval copy to 5 modes (ja)',
@@ -936,7 +986,7 @@ editRendererFile('assets/triage-pending-lCQ0IVcJ.js', (s, f) => {
       'approvalBypass:"Bypass",approvalAuto:"Auto",approvalBypassHint:"実行前に毎回確認を求めない",approvalAutoHint:"リスクのある操作の前に確認する",',
     ],
     replace:
-      'approvalPlan:"読み取り専用",approvalPlanHint:"読み取りと検索のみ許可し、ファイル編集やコマンド実行は禁止します",approvalAuto:"確認あり",approvalAutoHint:"読み取りは自動許可し、編集・コマンド・GUI 操作の前に確認します",approvalAcceptEdits:"自動編集",approvalAcceptEditsHint:"ワークスペース内のファイル編集は自動許可し、コマンド・範囲外・GUI 操作の前に確認します",approvalWorkspace:"ワークスペース",approvalWorkspaceHint:"ワークスペース内の読み書きと安全なコマンドを自動実行し、範囲外・高リスク操作・GUI の前に確認します",approvalBypass:"フル権限",approvalBypassHint:"すべての操作を毎回確認せずに自動実行します（高リスク）",',
+      'approvalPlan:"読み取り専用",approvalPlanHint:"",approvalAuto:"確認あり",approvalAutoHint:"",approvalAcceptEdits:"自動編集",approvalAcceptEditsHint:"",approvalWorkspace:"ワークスペース",approvalWorkspaceHint:"",approvalBypass:"フル権限",approvalBypassHint:"",',
     already: 'approvalPlan:"読み取り専用",',
   });
   s = patchOnce(s, f, {
@@ -946,7 +996,7 @@ editRendererFile('assets/triage-pending-lCQ0IVcJ.js', (s, f) => {
       'approvalBypass:"Bypass",approvalAuto:"Auto",approvalBypassHint:"动手前不再逐条征求同意",approvalAutoHint:"风险动作先问你",',
     ],
     replace:
-      'approvalPlan:"只读规划",approvalPlanHint:"仅读取、搜索与分析，禁止修改文件和执行命令",approvalAuto:"询问确认",approvalAutoHint:"只读自动放行，修改文件、执行命令或 GUI 操作前询问",approvalAcceptEdits:"自动编辑",approvalAcceptEditsHint:"工作区内文件修改自动放行，执行终端命令、越界或 GUI 操作前询问",approvalWorkspace:"工作区",approvalWorkspaceHint:"工作区内读写与安全命令自动执行，越界、高危命令或 GUI 前询问",approvalBypass:"全权限",approvalBypassHint:"所有操作自动执行，不再逐条确认（高危）",',
+      'approvalPlan:"只读规划",approvalPlanHint:"",approvalAuto:"询问确认",approvalAutoHint:"",approvalAcceptEdits:"自动编辑",approvalAcceptEditsHint:"",approvalWorkspace:"工作区",approvalWorkspaceHint:"",approvalBypass:"全权限",approvalBypassHint:"",',
     already: 'approvalPlan:"只读规划",',
   });
   s = patchOnce(s, f, {
@@ -956,7 +1006,7 @@ editRendererFile('assets/triage-pending-lCQ0IVcJ.js', (s, f) => {
       'approvalBypass:"Bypass",approvalAuto:"Auto",approvalBypassHint:"No step-by-step consent before acting",approvalAutoHint:"Asks before risky actions",',
     ],
     replace:
-      'approvalPlan:"Read-only",approvalPlanHint:"Inspect and analyze only; file edits and shell commands are blocked",approvalAuto:"Ask",approvalAutoHint:"Reads auto-approved; asks before edits, shell commands, or GUI actions",approvalAcceptEdits:"Auto Edit",approvalAcceptEditsHint:"Workspace file edits auto-approved; asks before shell commands, outside paths, or GUI",approvalWorkspace:"Workspace",approvalWorkspaceHint:"Workspace edits and safe shell commands auto-approved; asks before outside paths, risky commands, or GUI",approvalBypass:"Full",approvalBypassHint:"All actions auto-approved without confirmation (high risk)",',
+      'approvalPlan:"Read-only",approvalPlanHint:"",approvalAuto:"Ask",approvalAutoHint:"",approvalAcceptEdits:"Auto Edit",approvalAcceptEditsHint:"",approvalWorkspace:"Workspace",approvalWorkspaceHint:"",approvalBypass:"Full",approvalBypassHint:"",',
     already: 'approvalPlan:"Read-only",',
   });
   return s;
@@ -1099,7 +1149,9 @@ editRendererFile('assets/desktop-app-CxaLn7oG.js', (s, f) => {
     label: 'remove UV from HY right-rail footer fragment',
     find: 'r=u.useMemo(()=>t.jsxs(t.Fragment,{children:[t.jsx(UV,{t:e}),t.jsx(Aq,{t:e})]}),[e])',
     replace: 'r=u.useMemo(()=>t.jsx(Aq,{t:e}),[e])',
-    already: 'r=u.useMemo(()=>t.jsx(Aq,{t:e}),[e])',
+    already: s.includes('/*kitsune-v4-no-appearance-btn*/')
+      ? 'r=null,/*kitsune-v4-no-appearance-btn*/'
+      : 'r=u.useMemo(()=>t.jsx(Aq,{t:e}),[e])',
   });
   s = patchFunctionOnce(s, f, {
     label: 'replace HR items stage with lazy WorklogStage',
@@ -1135,14 +1187,14 @@ editRendererFile('assets/desktop-app-CxaLn7oG.js', (s, f) => {
     label: 'replace legacy models.utility/promptGuess search index with models.share',
     find: '{id:"models.utility",section:"models",title:{zh:"后台小任务模型",en:"Utility model"},desc:{zh:"挑一个你的模型专门跑轻量后台活：新会话自动起名、重命名推荐、预测下一条输入。",en:"One of your models for light background chores: naming new sessions, suggesting names on rename, guessing your next message."},alias:["utility","小任务","轻量","起名","命名","标题","title","name","rename","重命名","background","后台"],cloudHidden:!0},{id:"models.promptGuess",section:"models",title:{zh:"预测下一条输入",en:"Guess my next message"},desc:{zh:"每轮结束后用你的模型猜你下一句，灰字显示在输入框里，按 Tab 填入。所有智能体都可用。",en:"After each turn, one of your models guesses your next message; it shows greyed in the input and Tab fills it in. For every agent."},alias:["预测","猜","下一句","下一条","补全","自动补全","输入建议","灰字","提示词","tab","ghost text","suggestion","autocomplete","next prompt","prompt suggestion","predict","codex"],cloudHidden:!0}',
     replace:
-      '{id:"models.share",section:"models",title:{zh:"跨智能体共享模型",en:"Cross-Agent Model Sharing"},desc:{zh:"按账号将已登录模型开放给其他已安装智能体，支持多选智能体与模型并在对话框即选即用。",en:"Share models from signed-in accounts across installed agents with per-agent model selection."},alias:["共享","共享模型","跨智能体","share","vibe","claude","codex","model share"],cloudHidden:!0}',
+      '{id:"models.share",section:"models",title:{zh:"跨智能体共享模型",en:"Cross-Agent Model Sharing"},desc:{zh:"",en:""},alias:["共享","共享模型","跨智能体","share","vibe","claude","codex","model share"],cloudHidden:!0}',
     already: '{id:"models.share",section:"models",',
   });
   s = patchOnce(s, f, {
     label: 'replace legacy models.utility/promptGuess ja search map with models.share',
     find: '"models.utility":{title:"バックグラウンド用モデル",desc:"新規セッションの自動命名、名前変更の候補、次の入力予測など軽量なバックグラウンド処理に使うモデルを選びます。",alias:["ユーティリティ","軽量","バックグラウンド","自動命名","タイトル","名前変更"]},"models.promptGuess":{title:"次の入力を予測",desc:"各ターンの終了後に次のメッセージを予測し、入力欄に薄く表示して Tab で補完します。すべてのエージェントで使えます。",alias:["予測","補完","オートコンプリート","入力候補","ゴーストテキスト","プロンプト候補"]}',
     replace:
-      '"models.share":{title:"クロスエージェントモデル共有",desc:"アカウントのモデルを他のインストール済みエージェントへ共有します。",alias:["共有","クロスエージェント","share","vibe"]}',
+      '"models.share":{title:"クロスエージェントモデル共有",desc:"",alias:["共有","クロスエージェント","share","vibe"]}',
     already: '"models.share":{title:',
   });
   s = patchOnce(s, f, {
@@ -1187,10 +1239,12 @@ editRendererFile('assets/desktop-app-CxaLn7oG.js', (s, f) => {
     label: 'expand Settings Search aJ access row to all permission-managed agents and 5 modes including kitsune',
     find: [
       '{row:"access",alias:["access","approval","审批","权限","工作区","全权限","workspace","full","permission","permissions","bypass","yolo","自动","auto","sandbox","沙箱"],agents:["kitsune","claude","codex","antigravity","vibe","opencode","kimi","grok","qwen","zcode","codebuddy"]}',
+      '{row:"access",alias:["access","approval","审批","权限","permission","permissions","bypass","yolo","自动","auto","sandbox","沙箱"],agents:["claude","codex","grok","kimi","perch"]}',
       '{row:"access",alias:["access","approval","审批","权限","permission","permissions","bypass","yolo","自动","auto","sandbox","沙箱"],agents:["claude","codex","grok","kimi"]}',
     ],
-    replace:
-      '{row:"access",alias:["access","approval","审批","权限","只读","规划","plan","read-only","询问","ask","自动编辑","acceptEdits","工作区","全权限","workspace","full","permission","permissions","bypass","yolo","自动","auto","sandbox","沙箱"],agents:["kitsune","claude","codex","antigravity","vibe","opencode","kimi","grok","qwen","zcode","codebuddy"]}',
+    replace: s.includes('"kimi","perch"')
+      ? '{row:"access",alias:["access","approval","审批","权限","只读","规划","plan","read-only","询问","ask","自动编辑","acceptEdits","工作区","全权限","workspace","full","permission","permissions","bypass","yolo","自动","auto","sandbox","沙箱"],agents:["kitsune","claude","codex","antigravity","vibe","opencode","kimi","grok","qwen","zcode","codebuddy","perch"]}'
+      : '{row:"access",alias:["access","approval","审批","权限","只读","规划","plan","read-only","询问","ask","自动编辑","acceptEdits","工作区","全权限","workspace","full","permission","permissions","bypass","yolo","自动","auto","sandbox","沙箱"],agents:["kitsune","claude","codex","antigravity","vibe","opencode","kimi","grok","qwen","zcode","codebuddy"]}',
     already:
       '"只读","规划","plan","read-only","询问","ask","自动编辑","acceptEdits","工作区","全权限"',
   });
@@ -1202,6 +1256,7 @@ editRendererFile('assets/desktop-app-CxaLn7oG.js', (s, f) => {
     already:
       '{row:"autoCompact",alias:["auto-compact","auto compact","autocompact","compact","压缩","自动压缩","触发点","trigger","context","上下文"],agents:["kitsune","claude","codex"]}',
   });
+  s = patchV4DesktopApp(s, f, { patchOnce, stats });
   return s;
 });
 
@@ -1229,10 +1284,12 @@ const DISPATCH_RAIL_ICON_V2 = [
   'function kitsuneDispatchRailIcon({size:e=20}){return t.jsxs("svg",{width:e,height:e,viewBox:"0 0 24 24",fill:"none",stroke:"currentColor",strokeWidth:2,strokeLinecap:"round",strokeLinejoin:"round","aria-hidden":!0,children:[t.jsx("circle",{cx:12,cy:5,r:2.75}),t.jsx("circle",{cx:5.5,cy:18.5,r:2.5}),t.jsx("circle",{cx:18.5,cy:18.5,r:2.5}),t.jsx("path",{d:"M12 7.75V12M5.5 16v-1.75A2.25 2.25 0 0 1 7.75 12h8.5a2.25 2.25 0 0 1 2.25 2.25V16"})]})}',
 ].join('');
 
-const DISPATCH_RAIL_ICON = [
+const DISPATCH_RAIL_ICON_V3 = [
   '/*kitsune-dispatch-rail-icon-v3*/',
   'function kitsuneDispatchRailIcon({size:e=20}){return t.jsxs("svg",{width:e,height:e,viewBox:"0 0 24 24",fill:"none",stroke:"currentColor",strokeWidth:2,strokeLinecap:"round",strokeLinejoin:"round","aria-hidden":!0,children:[t.jsx("path",{d:"m16 3 4 4-4 4"}),t.jsx("path",{d:"M20 7H7a4 4 0 0 0-4 4v1"}),t.jsx("path",{d:"m8 21-4-4 4-4"}),t.jsx("path",{d:"M4 17h13a4 4 0 0 0 4-4v-1"})]})}',
 ].join('');
+
+const DISPATCH_RAIL_ICON = buildV4DispatchRailIcon(root);
 
 editRendererFile('assets/reading-zoom-qwdZ1T5c.js', (s, f) => {
   s = patchOnce(s, f, {
@@ -1275,12 +1332,13 @@ editRendererFile('assets/reading-zoom-qwdZ1T5c.js', (s, f) => {
   s = patchOnce(s, f, {
     label: 'define kitsuneDispatchRailIcon helper before yF',
     find: [
+      `const eb={room:null};${DISPATCH_RAIL_ICON_V3}function yF(`,
       `const eb={room:null};${DISPATCH_RAIL_ICON_V2}function yF(`,
       `const eb={room:null};${DISPATCH_RAIL_ICON_V1}function yF(`,
       'const eb={room:null};function yF(',
     ],
     replace: `const eb={room:null};${DISPATCH_RAIL_ICON}function yF(`,
-    already: '/*kitsune-dispatch-rail-icon-v3*/',
+    already: '/*kitsune-dispatch-rail-icon-v4*/',
   });
   s = patchOnce(s, f, {
     label: 'swap items rail icon to book-open (Vw) and clear legacy badges',
@@ -1317,9 +1375,13 @@ editRendererFile('assets/reading-zoom-qwdZ1T5c.js', (s, f) => {
   });
   s = patchOnce(s, f, {
     label: 'fold middle .mx-col sidebar in UF for dispatch tab',
-    find: 'b=(r==="extensions"||r==="apps")&&!c||BA(g,y,w)',
-    replace: 'b=(r==="extensions"||r==="apps"||r==="dispatch")&&!c||BA(g,y,w)',
-    already: 'b=(r==="extensions"||r==="apps"||r==="dispatch")&&!c||BA(g,y,w)',
+    find: [
+      'b=(r==="extensions"||r==="apps")&&!c||BA(g,y,w),v=!b&&y',
+      'b=(r==="extensions"||r==="apps"||r==="dispatch")&&!c||BA(g,y,w),v=!b&&y',
+      'b=(r==="apps")&&!c||BA(g,y,w),/*kitsune-v4-keep-sidebar-on-extensions*/v=!b&&y',
+    ],
+    replace: 'b=!1,/*kitsune-v4-never-inert-col*/v=!1',
+    already: '/*kitsune-v4-never-inert-col*/',
   });
   s = patchOnce(s, f, {
     label: 'hide sidebar search bar in UF for dispatch tab',
@@ -1372,8 +1434,8 @@ editRendererFile('assets/index-BcOibvcg.js', (s, f) => {
     label: 'add config.agentAdvantageKitsune i18n (ja)',
     find: '"config.agentAdvantageOpencode":"OpenCode で設定したプロバイダーのモデルを実行する、オープンソースのコーディングエージェント。ログイン不要の無料モデルも付属しています",',
     replace:
-      '"config.agentAdvantageKitsune":"Kitsune 組み込みのミニマルエージェント（ACP・TUI 対応）。ツール実行・Computer Use・MCP・スキルに対応し、設定したカスタムモデルで動作します","config.agentAdvantageOpencode":"OpenCode で設定したプロバイダーのモデルを実行する、オープンソースのコーディングエージェント。ログイン不要の無料モデルも付属しています",',
-    already: '"config.agentAdvantageKitsune":"Kitsune 組み込みのミニマルエージェント',
+      '"config.agentAdvantageKitsune":"","config.agentAdvantageOpencode":"",',
+    already: '"config.agentAdvantageKitsune":"',
   });
   return s;
 });
@@ -1763,9 +1825,13 @@ editRendererFile('assets/locked-section-Dwrh7pYh.js', (s, f) => {
   });
   s = patchOnce(s, f, {
     label: 'include kitsune in Hh persistable defaults agent set',
-    find: 'Hh=new Set(["claude","codex","pi","dsh","kimi","antigravity","qwen","zcode","grok","opencode","codebuddy","vibe"]),',
-    replace:
-      'Hh=new Set(["kitsune","claude","codex","pi","dsh","kimi","antigravity","qwen","zcode","grok","opencode","codebuddy","vibe"]),',
+    find: [
+      'Hh=new Set(["claude","codex","pi","dsh","kimi","antigravity","qwen","zcode","grok","opencode","codebuddy","vibe","perch"]),',
+      'Hh=new Set(["claude","codex","pi","dsh","kimi","antigravity","qwen","zcode","grok","opencode","codebuddy","vibe"]),',
+    ],
+    replace: s.includes('"vibe","perch"')
+      ? 'Hh=new Set(["kitsune","claude","codex","pi","dsh","kimi","antigravity","qwen","zcode","grok","opencode","codebuddy","vibe","perch"]),'
+      : 'Hh=new Set(["kitsune","claude","codex","pi","dsh","kimi","antigravity","qwen","zcode","grok","opencode","codebuddy","vibe"]),',
     already: 'Hh=new Set(["kitsune","claude",',
   });
   s = patchOnce(s, f, {
@@ -2686,9 +2752,10 @@ html[data-os="win"] body>:is([data-vault-panel],[data-card-compare]){padding-top
 
 const worklogCss = readWorklogCss();
 const extrasCss = readExtrasCss();
+const v4DesignCss = buildV4DesignCss();
 
 editRendererFile('assets/index-Y0VoBNNF.css', (s) => {
-  const withoutBlocks = stripWorklogCssBlock(stripExtrasCssBlock(s));
+  const withoutBlocks = stripV4CssBlock(stripWorklogCssBlock(stripExtrasCssBlock(s)));
   let prevIdx = -1;
   for (const prevMarker of [
     CSS_MARKER,
@@ -2706,7 +2773,8 @@ editRendererFile('assets/index-Y0VoBNNF.css', (s) => {
   const base = prevIdx !== -1 ? withoutBlocks.slice(0, prevIdx).trimEnd() : withoutBlocks.trimEnd();
   const withFooter = base + '\n' + CSS_BLOCK;
   const withWorklog = spliceWorklogCss(withFooter, worklogCss);
-  const next = spliceExtrasCss(withWorklog, extrasCss);
+  const withExtras = spliceExtrasCss(withWorklog, extrasCss);
+  const next = spliceV4Css(withExtras, v4DesignCss);
   if (next === s) {
     stats.already += 1;
     return s;
@@ -2714,6 +2782,59 @@ editRendererFile('assets/index-Y0VoBNNF.css', (s) => {
   stats.applied += 1;
   return next;
 });
+
+// ---------------------------------------------------------------------------
+// 4b. Kitsune V4 Settings Explanatory Copy Removal & Provider baseURL hiding
+// ---------------------------------------------------------------------------
+editRendererFile('assets/locked-section-Dwrh7pYh.js', (s, f) =>
+  patchV4LockedSection(s, f, { patchOnce, stats }),
+);
+editRendererFile('assets/triage-pending-lCQ0IVcJ.js', (s, f) =>
+  patchV4TriagePending(s, f, { stats }),
+);
+editRendererFile(
+  'assets/index-BcOibvcg.js',
+  (s, f) => patchV4IndexJa(s, f, { stats }),
+  { optionalInSandbox: true },
+);
+editRendererFile('assets/back-link-CjrrYOzb.js', (s, f) =>
+  patchV4BackLink(s, f, { patchOnce, stats }),
+);
+editRendererFile(
+  'assets/file-shell-CW3wt3fQ.js',
+  (s, f) => patchV4AppearanceNotes(s, f, { stats }),
+  { optionalInSandbox: true },
+);
+editRendererFile(
+  'assets/i18n-ja-gfgBqKsF.js',
+  (s, f) => patchV4AppearanceNotes(s, f, { stats }),
+  { optionalInSandbox: true },
+);
+editRendererFile(
+  'assets/settings-modal-CejBoFnQ.js',
+  (s, f) => patchV4SettingsModal(s, f, { patchOnce }),
+  { optionalInSandbox: true },
+);
+editRendererFile(
+  'assets/x-Ct5o8Icf.js',
+  (s, f) => patchV4PhosphorLucide(s, f, root, { stats }),
+  { optionalInSandbox: true },
+);
+editRendererFile(
+  'assets/triage-live-board-DcMj1ZyG.js',
+  (s, f) => patchV4TriageLiveBoard(s, f, root, { patchOnce }),
+  { optionalInSandbox: true },
+);
+editRendererFile(
+  'assets/reading-zoom-qwdZ1T5c.js',
+  (s, f) => patchV4KeepSidebarOnExtensions(s, f, { stats }),
+  { optionalInSandbox: true },
+);
+editRendererFile(
+  'index.html',
+  (s, f) => patchV4IndexHtml(s, f, { patchOnce }),
+  { optionalInSandbox: true },
+);
 
 // ---------------------------------------------------------------------------
 // 5. Refresh vendor/renderer/integrity.json and vendor/manifest.json

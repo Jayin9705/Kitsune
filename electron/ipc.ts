@@ -58,12 +58,12 @@ export function buildTitleBarOverlay(
 ): Electron.TitleBarOverlay {
   if (ui === 'rebuilt') {
     return theme === 'light'
-      ? { color: '#f1f1f4', symbolColor: '#1b1b21', height: WIN_TITLE_BAR_OVERLAY_HEIGHT }
-      : { color: '#1a1b20', symbolColor: '#e7e7ea', height: WIN_TITLE_BAR_OVERLAY_HEIGHT };
+      ? { color: '#00000000', symbolColor: '#1b1b21', height: WIN_TITLE_BAR_OVERLAY_HEIGHT }
+      : { color: '#00000000', symbolColor: '#e7e7ea', height: WIN_TITLE_BAR_OVERLAY_HEIGHT };
   }
   return theme === 'light'
-    ? { color: '#f7f7f8', symbolColor: '#18181b', height: WIN_TITLE_BAR_OVERLAY_HEIGHT }
-    : { color: '#212121', symbolColor: '#ecebe7', height: WIN_TITLE_BAR_OVERLAY_HEIGHT };
+    ? { color: '#00000000', symbolColor: '#1f1e1c', height: WIN_TITLE_BAR_OVERLAY_HEIGHT }
+    : { color: '#00000000', symbolColor: '#eeebe5', height: WIN_TITLE_BAR_OVERLAY_HEIGHT };
 }
 
 let cleanupWindowShortcut: (() => void) | null = null;
@@ -476,12 +476,11 @@ export function registerIpc({
     ((e: Electron.IpcMainEvent, opts: { color?: string; symbolColor?: string; height?: number }) => {
       const win = senderWin(e.sender);
       if (!win || !opts || typeof opts !== 'object') return;
-      const color = typeof opts.color === 'string' ? opts.color.trim() : '';
+      // Always use fully transparent #00000000 overlay so the actual CSS bar background
+      // shows seamlessly behind the native min/max/close buttons in every theme and view.
+      const color = '#00000000';
       const symbolColor = typeof opts.symbolColor === 'string' ? opts.symbolColor.trim() : '';
-      const height =
-        typeof opts.height === 'number' && Number.isFinite(opts.height) && opts.height >= 16 && opts.height <= 128
-          ? Math.round(opts.height)
-          : undefined;
+      const height = WIN_TITLE_BAR_OVERLAY_HEIGHT;
       const nextOverlay: Electron.TitleBarOverlayOptions = {
         ...(color ? { color } : {}),
         ...(symbolColor ? { symbolColor } : {}),

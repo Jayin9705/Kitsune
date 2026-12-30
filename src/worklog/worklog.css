@@ -1,3 +1,36 @@
+:where(:root) {
+  --shell: #f8f7f4;
+  --canvas: #ffffff;
+  --inset: #f6f5f2;
+  --on: #ebe8e2;
+  --line: #1f1e1c17;
+  --line-2: #1f1e1c29;
+  --ink: #1f1e1c;
+  --ink-2: #54514b;
+  --ink-3: #67635c;
+  --clay: #a24825;
+  --clay-fill: #b9562f;
+  --good: #2f7550;
+  --bad: #b3362d;
+  --sans: "Inter Variable", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif;
+  --mono: "JetBrains Mono Variable", "JetBrains Mono", Consolas, "Noto Sans CJK SC", monospace;
+}
+
+:where([data-theme="dark"]) {
+  --shell: #1a1918;
+  --canvas: #22211f;
+  --inset: #2a2926;
+  --on: #353330;
+  --line: #fff8ec17;
+  --line-2: #fff8ec2b;
+  --ink: #eeebe5;
+  --ink-2: #c2beb5;
+  --ink-3: #a8a399;
+  --clay: #e8936e;
+  --clay-fill: #d97a52;
+  --good: #7dc29c;
+  --bad: #ee8a80;
+}
 /* ============================================================================
  * Kitsune Work Log (工作日志) Stylesheet
  * All classes prefixed with `wl-` to avoid collisions with Kitsune native CSS.
@@ -12,7 +45,7 @@
 .wl-sidebar,
 .wl-stage,
 .wl-overlay {
-  font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif);
+  font-family: var(--sans, "Inter Variable", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif);
   color: var(--th-fg);
 }
 
@@ -35,7 +68,7 @@
 }
 
 .wl-mono {
-  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace) !important;
+  font-family: var(--mono, "JetBrains Mono Variable", "JetBrains Mono", Consolas, "Noto Sans CJK SC", monospace) !important;
 }
 
 @keyframes wl-spin {
@@ -92,8 +125,8 @@
 }
 
 .wl-dot-ok {
-  background: var(--th-ok, #22c55e);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--th-ok, #22c55e) 22%, transparent);
+  background: var(--th-ok, var(--good, #2f7550));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--th-ok, var(--good, #2f7550)) 22%, transparent);
 }
 
 .wl-dot-warn {
@@ -102,7 +135,7 @@
 }
 
 .wl-dot-muted {
-  background: var(--th-fg-5, #71717a);
+  background: var(--th-fg-5, var(--ink-3, #67635c));
 }
 
 .wl-mod-dot {
@@ -165,8 +198,8 @@
 
 .wl-badge-ok {
   color: var(--th-badge-ok-text, var(--th-ok));
-  background: var(--th-badge-ok-bg, color-mix(in srgb, var(--th-ok, #22c55e) 14%, transparent));
-  border-color: var(--th-badge-ok-border, color-mix(in srgb, var(--th-ok, #22c55e) 26%, transparent));
+  background: var(--th-badge-ok-bg, color-mix(in srgb, var(--th-ok, var(--good, #2f7550)) 14%, transparent));
+  border-color: var(--th-badge-ok-border, color-mix(in srgb, var(--th-ok, var(--good, #2f7550)) 26%, transparent));
 }
 
 .wl-badge-warn {
@@ -177,8 +210,8 @@
 
 .wl-badge-err {
   color: var(--th-badge-err-text, var(--th-err));
-  background: var(--th-badge-err-bg, color-mix(in srgb, var(--th-err, #ef4444) 14%, transparent));
-  border-color: var(--th-badge-err-border, color-mix(in srgb, var(--th-err, #ef4444) 28%, transparent));
+  background: var(--th-badge-err-bg, color-mix(in srgb, var(--th-err, var(--bad, #b3362d)) 14%, transparent));
+  border-color: var(--th-badge-err-border, color-mix(in srgb, var(--th-err, var(--bad, #b3362d)) 28%, transparent));
 }
 
 .wl-badge-info {
@@ -202,7 +235,7 @@
 .wl-icon-btn {
   width: 30px;
   height: 30px;
-  border-radius: 9px;
+  border-radius: 8px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -217,8 +250,8 @@
 }
 
 .wl-icon-btn-danger:hover:not(:disabled) {
-  background: var(--th-badge-err-bg, color-mix(in srgb, var(--th-err, #ef4444) 14%, transparent));
-  color: var(--th-err, #ef4444);
+  background: var(--th-badge-err-bg, color-mix(in srgb, var(--th-err, var(--bad, #b3362d)) 14%, transparent));
+  color: var(--th-err, var(--bad, #b3362d));
 }
 
 .wl-btn {
@@ -228,7 +261,7 @@
   gap: 6px;
   height: 34px;
   padding: 0 14px;
-  border-radius: 9px;
+  border-radius: 8px;
   font-size: 13px;
   font-weight: 600;
   white-space: nowrap;
@@ -287,7 +320,7 @@
 }
 
 .wl-btn-danger {
-  background: var(--th-err, #ef4444);
+  background: var(--th-err, var(--bad, #b3362d));
   color: #fff;
 }
 
@@ -296,12 +329,12 @@
 }
 
 .wl-btn-danger-text {
-  color: var(--th-err, #ef4444);
+  color: var(--th-err, var(--bad, #b3362d));
 }
 
 .wl-btn-danger-text:hover:not(:disabled) {
-  background: var(--th-badge-err-bg, color-mix(in srgb, var(--th-err, #ef4444) 14%, transparent));
-  color: var(--th-err, #ef4444);
+  background: var(--th-badge-err-bg, color-mix(in srgb, var(--th-err, var(--bad, #b3362d)) 14%, transparent));
+  color: var(--th-err, var(--bad, #b3362d));
 }
 
 .wl-link-btn {
@@ -421,7 +454,7 @@
   width: 100%;
   background: var(--mx-field, var(--th-control-bg, var(--surface-1)));
   border: 1px solid var(--th-control-border, var(--edge-default));
-  border-radius: 9px;
+  border-radius: 8px;
   color: var(--th-fg);
   font-size: 13px;
   outline: none;
@@ -503,7 +536,7 @@
 }
 
 .wl-text-err {
-  color: var(--th-err, #ef4444);
+  color: var(--th-err, var(--bad, #b3362d));
 }
 
 /* ============================================================================
@@ -784,7 +817,7 @@
 .wl-sidebar-empty {
   margin: 12px 2px;
   padding: 20px 16px;
-  border-radius: 13px;
+  border-radius: 12px;
   background: var(--mx-panel, var(--surface-1));
   border: 1px solid var(--mx-hairline, var(--edge-subtle));
   display: flex;
@@ -797,7 +830,7 @@
 .wl-sidebar-empty-icon {
   width: 38px;
   height: 38px;
-  border-radius: 11px;
+  border-radius: 12px;
   background: var(--mx-chip, var(--surface-2));
   color: var(--th-fg-3);
   display: flex;
@@ -932,7 +965,7 @@
   gap: 8px;
   height: 34px;
   padding: 0 9px;
-  border-radius: 9px;
+  border-radius: 8px;
   transition: background-color 0.12s ease, box-shadow 0.12s ease;
 }
 
@@ -1061,7 +1094,7 @@
   width: 100%;
   height: 32px;
   padding: 0 10px;
-  border-radius: 9px;
+  border-radius: 8px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1108,7 +1141,7 @@
   height: 16px;
   padding: 0 4px;
   border-radius: 999px;
-  background: var(--th-err, #ef4444);
+  background: var(--th-err, var(--bad, #b3362d));
   color: #fff;
   font-size: 10px;
   font-weight: 700;
@@ -1193,7 +1226,7 @@
 .wl-head-btn {
   height: 32px;
   padding: 0 10px;
-  border-radius: 9px;
+  border-radius: 8px;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -1277,7 +1310,7 @@
   background: var(--mx-chip, var(--surface-1));
   color: var(--th-fg-4);
   font-size: 11.5px;
-  font-family: var(--font-mono, monospace);
+  font-family: var(--mono, "JetBrains Mono Variable", "JetBrains Mono", Consolas, "Noto Sans CJK SC", monospace);
 }
 
 .wl-doc-ws-chip span {
@@ -1314,7 +1347,7 @@
 
 .wl-entry-item {
   padding: 12px 14px;
-  border-radius: 11px;
+  border-radius: 12px;
   background: var(--surface-1, color-mix(in srgb, var(--th-fg) 2.5%, transparent));
   border: 1px solid var(--edge-subtle, var(--mx-hairline));
   transition: border-color 0.14s ease, background-color 0.14s ease;
@@ -1406,8 +1439,8 @@
 }
 
 .wl-entry-act-danger:hover {
-  background: var(--th-badge-err-bg, color-mix(in srgb, var(--th-err, #ef4444) 14%, transparent));
-  color: var(--th-err, #ef4444);
+  background: var(--th-badge-err-bg, color-mix(in srgb, var(--th-err, var(--bad, #b3362d)) 14%, transparent));
+  color: var(--th-err, var(--bad, #b3362d));
 }
 
 .wl-entry-confirm {
@@ -1488,7 +1521,7 @@
 }
 
 .wl-md-code {
-  font-family: var(--font-mono, monospace);
+  font-family: var(--mono, "JetBrains Mono Variable", "JetBrains Mono", Consolas, "Noto Sans CJK SC", monospace);
   font-size: 0.88em;
   padding: 1px 5px;
   border-radius: 5px;
@@ -1503,7 +1536,7 @@
   background: var(--th-inset, var(--surface-2));
   border: 1px solid var(--edge-subtle, transparent);
   overflow-x: auto;
-  font-family: var(--font-mono, monospace);
+  font-family: var(--mono, "JetBrains Mono Variable", "JetBrains Mono", Consolas, "Noto Sans CJK SC", monospace);
   font-size: 12.5px;
   line-height: 1.55;
 }
@@ -1560,8 +1593,8 @@
   align-items: center;
   gap: 6px;
   font-size: 12px;
-  color: var(--th-err, #ef4444);
-  background: var(--th-badge-err-bg, color-mix(in srgb, var(--th-err, #ef4444) 10%, transparent));
+  color: var(--th-err, var(--bad, #b3362d));
+  background: var(--th-badge-err-bg, color-mix(in srgb, var(--th-err, var(--bad, #b3362d)) 10%, transparent));
   padding: 3px 8px;
   border-radius: 8px;
 }
@@ -1576,7 +1609,7 @@
   padding: 18px 24px 36px;
   background: var(--mx-panel, var(--surface-0));
   color: var(--th-fg);
-  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-family: var(--mono, "JetBrains Mono Variable", "JetBrains Mono", Consolas, "Noto Sans CJK SC", monospace);
   font-size: 13px;
   line-height: 1.65;
   tab-size: 2;
@@ -1623,7 +1656,7 @@
 .wl-welcome-icon {
   width: 52px;
   height: 52px;
-  border-radius: 15px;
+  border-radius: 14px;
   background: var(--mx-chip, var(--surface-2));
   border: 1px solid var(--edge-subtle, transparent);
   color: var(--th-fg-2);
@@ -1659,7 +1692,7 @@
 
 .wl-step-card {
   padding: 16px;
-  border-radius: 13px;
+  border-radius: 12px;
   background: var(--surface-1, color-mix(in srgb, var(--th-fg) 2.5%, transparent));
   border: 1px solid var(--edge-subtle, var(--mx-hairline));
   display: flex;
@@ -1715,7 +1748,7 @@
   gap: 8px;
   max-width: 420px;
   padding: 9px 12px;
-  border-radius: 11px;
+  border-radius: 12px;
   background: var(--th-modal-bg, var(--surface-elev, var(--mx-panel)));
   border: 1px solid var(--edge-default, var(--mx-hairline));
   box-shadow: var(--mx-shadow-float, 0 12px 32px rgba(0, 0, 0, 0.25));
@@ -1725,12 +1758,12 @@
 }
 
 .wl-toast-ok svg:first-child {
-  color: var(--th-ok, #22c55e);
+  color: var(--th-ok, var(--good, #2f7550));
   flex-shrink: 0;
 }
 
 .wl-toast-err svg:first-child {
-  color: var(--th-err, #ef4444);
+  color: var(--th-err, var(--bad, #b3362d));
   flex-shrink: 0;
 }
 
@@ -1796,7 +1829,7 @@
   flex-direction: column;
   background: var(--th-modal-bg, var(--surface-elev, var(--mx-panel)));
   border: 1px solid var(--edge-default, var(--mx-hairline));
-  border-radius: 16px;
+  border-radius: 14px;
   box-shadow: var(--mx-shadow-float, 0 24px 64px rgba(0, 0, 0, 0.38));
   overflow: hidden;
   animation: wl-modal-in 0.16s ease;
@@ -1819,7 +1852,7 @@
   flex-direction: column;
   background: var(--th-modal-bg, var(--surface-elev, var(--mx-panel)));
   border: 1px solid var(--edge-default, var(--mx-hairline));
-  border-radius: 16px;
+  border-radius: 14px;
   box-shadow: var(--mx-shadow-float, 0 24px 64px rgba(0, 0, 0, 0.38));
   overflow: hidden;
   animation: wl-drawer-in 0.16s ease;
@@ -2033,14 +2066,14 @@
 
 .wl-test-ok {
   color: var(--th-badge-ok-text, var(--th-ok));
-  background: var(--th-badge-ok-bg, color-mix(in srgb, var(--th-ok, #22c55e) 12%, transparent));
-  border-color: var(--th-badge-ok-border, color-mix(in srgb, var(--th-ok, #22c55e) 24%, transparent));
+  background: var(--th-badge-ok-bg, color-mix(in srgb, var(--th-ok, var(--good, #2f7550)) 12%, transparent));
+  border-color: var(--th-badge-ok-border, color-mix(in srgb, var(--th-ok, var(--good, #2f7550)) 24%, transparent));
 }
 
 .wl-test-err {
   color: var(--th-badge-err-text, var(--th-err));
-  background: var(--th-badge-err-bg, color-mix(in srgb, var(--th-err, #ef4444) 12%, transparent));
-  border-color: var(--th-badge-err-border, color-mix(in srgb, var(--th-err, #ef4444) 24%, transparent));
+  background: var(--th-badge-err-bg, color-mix(in srgb, var(--th-err, var(--bad, #b3362d)) 12%, transparent));
+  border-color: var(--th-badge-err-border, color-mix(in srgb, var(--th-err, var(--bad, #b3362d)) 24%, transparent));
 }
 
 .wl-test-banner-body {
@@ -2050,7 +2083,7 @@
 
 .wl-test-reply {
   margin-top: 3px;
-  font-family: var(--font-mono, monospace);
+  font-family: var(--mono, "JetBrains Mono Variable", "JetBrains Mono", Consolas, "Noto Sans CJK SC", monospace);
   font-size: 11.5px;
   opacity: 0.88;
   word-break: break-word;
@@ -2178,7 +2211,7 @@
   align-items: flex-start;
   gap: 10px;
   padding: 10px 12px;
-  border-radius: 11px;
+  border-radius: 12px;
   background: var(--surface-1, color-mix(in srgb, var(--th-fg) 2%, transparent));
   border: 1px solid var(--edge-subtle, var(--mx-hairline));
 }
@@ -2321,7 +2354,7 @@
 /* Activity cards */
 .wl-activity-card {
   padding: 11px 13px;
-  border-radius: 11px;
+  border-radius: 12px;
   background: var(--surface-1, color-mix(in srgb, var(--th-fg) 2%, transparent));
   border: 1px solid var(--edge-subtle, var(--mx-hairline));
   display: flex;
@@ -2400,12 +2433,12 @@
 .wl-error-boundary-title {
   font-size: 14px;
   font-weight: 650;
-  color: var(--th-err, #ef4444);
+  color: var(--th-err, var(--bad, #b3362d));
 }
 
 .wl-error-boundary-msg {
   font-size: 12px;
-  font-family: var(--font-mono, monospace);
+  font-family: var(--mono, "JetBrains Mono Variable", "JetBrains Mono", Consolas, "Noto Sans CJK SC", monospace);
   color: var(--th-fg-4);
 }
 
