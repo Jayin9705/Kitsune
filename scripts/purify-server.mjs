@@ -149,15 +149,14 @@ export function purifyServerMainContent(original, targetVersion = rootPkgVersion
   src = r.src;
   report.HEa = r.status;
 
-  // 4) Short-circuit relay/invite/redeem WS switch case (includes relayRedeemInvite)
-  const relayCasePatched =
-    'case"relayRedeemInvite":case"relayPreviewLicense":case"relayRename":case"relayBindEmail":case"relayCreateReferral":case"relayRecheckCredit":case"relayRefreshReferral":case"relayLogout":case"relayLogoutAll":case"relayLoginCancel":case"relayDeviceConfirm":b10["client"]["send"]({"type":"error","code":"not-enabled","reqId":c10["reqId"],"ok":false,"reason":"unsupported","message":"Cloud account features are disabled in local mode."});break;';
+  // 4) Physically delete dead relay/login/logout/redeem/device-confirm WS switch cases from B6r
+  const relayCasePatched = '';
   r = replaceAnchor(
     src,
-    'WS handler relayRedeemInvite',
-    /case"relayRedeemInvite":case"relayPreviewLicense":case"relayRename":case"relayBindEmail":case"relayCreateReferral":case"relayRecheckCredit":case"relayRefreshReferral":case"relayLogout":case"relayLogoutAll":case"relayLoginCancel":case"relayDeviceConfirm":b10\["client"\]\["send"\]\(\{"type":"error","code":"not-enabled"[^}]*\}\);break;/,
+    'WS handler relayRedeemInvite (deleted)',
+    /case"setRelayToken":case"adoptAuth":case"relayLogin":case"relayEmailCode":case"relayEmailVerify":case"relayRedeemInvite":case"relayPreviewLicense":case"relayRename":case"relayBindEmail":case"relayCreateReferral":case"relayRecheckCredit":case"relayRefreshReferral":case"relayLogout":case"relayLogoutAll":case"relayLoginCancel":case"relayDeviceConfirm":b10\["client"\]\["send"\]\(\{"type":"error","code":"not-enabled"[^}]*\}\);break;/,
     relayCasePatched,
-    (s) => s.includes(relayCasePatched),
+    (s) => !s.includes('case"relayRedeemInvite":') && !s.includes('case"relayLogin":'),
   );
   src = r.src;
   report.relayRedeemInvite = r.status;
@@ -190,69 +189,72 @@ export function purifyServerMainContent(original, targetVersion = rootPkgVersion
   src = r.src;
   report.resetCards = r.status;
 
-  // 6) Short-circuit P5r (getSpaceQuote, getSpaceTrial, getPlusOffer, startPlusTrial,
-  //    getPlusTrialStatus, refreshEntitlement, getPersonalPlus)
-  const plusHandlerPatched =
-    'async function P5r(a10,b10,c10){switch(c10["type"]){' +
-    'case"getSpaceQuote":return b10["client"]["send"]({"type":"spaceQuote","reqId":c10["reqId"],"ok":false,"reason":"unsupported","quote":null}),true;' +
-    'case"getSpaceTrial":return b10["client"]["send"]({"type":"spaceTrial","reqId":c10["reqId"],"ok":false,"reason":"unsupported","trial":null}),true;' +
-    'case"getPlusOffer":return b10["client"]["send"]({"type":"plusOffer","reqId":c10["reqId"],"ok":false,"reason":"unsupported","offer":null,"listed":false}),true;' +
-    'case"startPlusTrial":return b10["client"]["send"]({"type":"plusTrial","reqId":c10["reqId"],"ok":false,"reason":"unsupported"}),true;' +
-    'case"getPlusTrialStatus":return b10["client"]["send"]({"type":"plusTrialStatus","reqId":c10["reqId"],"ok":false,"reason":"unsupported","status":null}),true;' +
-    'case"refreshEntitlement":return true;' +
-    'case"getPersonalPlus":return b10["client"]["send"]({"type":"personalPlus","reqId":c10["reqId"],"ok":false,"reason":"unsupported"}),true;' +
-    'default:return false}}';
+  // 6) Physically delete P5r (getSpaceQuote, getSpaceTrial, getPlusOffer, startPlusTrial,
+  //    getPlusTrialStatus, refreshEntitlement, getPersonalPlus) and both call sites.
   r = replaceAnchor(
     src,
-    'WS handler P5r (Plus/SpaceQuote/Trial)',
+    'WS handler P5r (deleted)',
     /async function P5r\(a10,b10,c10\)\{switch\(c10\["type"\]\)\{case"getSpaceQuote":[\s\S]*?default:return false\}\}/,
-    plusHandlerPatched,
-    (s) => s.includes(plusHandlerPatched),
+    '',
+    (s) => !s.includes('async function P5r('),
   );
   src = r.src;
   report.plusHandlers = r.status;
-
-  // 6b) Short-circuit rental WS cases & outbound rental HTTP helpers (fOc, wOc, ior)
-  const rentalWsPatched =
-    'case"claimRental":case"claimRentalCodes":b10["client"]["send"]({"type":"error","code":"not-enabled","reqId":c10["reqId"],"ok":false,"reason":"unsupported","message":"Rental accounts are unavailable in local mode."});break;';
   r = replaceAnchor(
     src,
-    'WS handlers claimRental/claimRentalCodes',
+    'WS dispatch call to P5r (deleted)',
+    '||await P5r["call"](this,b10,k5,j10)',
+    '',
+    (s) => !s.includes('||await P5r["call"](this,b10,k5,j10)'),
+  );
+  src = r.src;
+  r = replaceAnchor(
+    src,
+    'WS dispatch map entry handleSpacePlanFrame (deleted)',
+    '"handleSpacePlanFrame":P5r,',
+    '',
+    (s) => !s.includes('"handleSpacePlanFrame":P5r,'),
+  );
+  src = r.src;
+
+  // 6b) Physically delete rental WS cases & dead outbound rental HTTP bodies (fOc, wOc, ior)
+  r = replaceAnchor(
+    src,
+    'WS handlers claimRental/claimRentalCodes (deleted)',
     /case"claimRental":case"claimRentalCodes":b10\["client"\]\["send"\]\(\{"type":"error","code":"not-enabled"[^}]*\}\);break;/,
-    rentalWsPatched,
-    (s) => s.includes(rentalWsPatched),
+    '',
+    (s) => !s.includes('case"claimRental":'),
   );
   src = r.src;
   report.rentalWs = r.status;
 
-  const fOcPatched = 'async function fOc(a10,b10=Date["now"]()){return"no";';
+  const fOcPatched = 'async function fOc(){return"no"}';
   r = replaceAnchor(
     src,
-    'rental station probe fOc',
-    'async function fOc(a10,b10=Date["now"]()){',
+    'rental station probe fOc (dead body deleted)',
+    /async function fOc\([\s\S]*?(?=async function mOc\()/,
     fOcPatched,
     (s) => s.includes(fOcPatched),
   );
   src = r.src;
   report.rentalProbe = r.status;
 
-  const wOcPatched =
-    'async function wOc(a10,b10){return{"ok":false,"invalid":true,"message":"Rental accounts are disabled in local mode."};';
+  const wOcPatched = 'async function wOc(){return{"ok":false,"invalid":true}}';
   r = replaceAnchor(
     src,
-    'rental status probe wOc',
-    'async function wOc(a10,b10){',
+    'rental status probe wOc (dead body deleted)',
+    /async function wOc\([\s\S]*?(?=function eOi\()/,
     wOcPatched,
     (s) => s.includes(wOcPatched),
   );
   src = r.src;
   report.rentalStatus = r.status;
 
-  const iorPatched = 'async function ior(a10,b10){return;';
+  const iorPatched = 'async function ior(){}';
   r = replaceAnchor(
     src,
-    'rental release call ior',
-    'async function ior(a10,b10){',
+    'rental release call ior (dead body deleted)',
+    /async function ior\([\s\S]*?(?=function LGt\()/,
     iorPatched,
     (s) => s.includes(iorPatched),
   );
@@ -4651,6 +4653,346 @@ export function purifyServerMainContent(original, targetVersion = rootPkgVersion
   );
   src = r.src;
   report.builtinGoldThemesReloadSkip = r.status;
+
+  // 11) Physically delete dead cloud account/MFA/rental/jay-login bodies, obsolete login/Plus
+  //     protocol doc atoms, and remaining Jay/Kitsune platform-login refusal & account-link
+  //     messages while keeping built-in 全网数据 (social-data), third-party CLI agent accounts/
+  //     pool, local credential importer, connectors, and Git CLI login intact.
+
+  // 11a) Remove the Jay platform-login refusal wording inside yJt (used by HAr / 全网数据 and drawFace i1a)
+  const yJtRefusalOld =
+    'let B2=Ui(Re());if(!B2)return{"refused":{"code":"signed_out","message":$nt(x5["zh"]+"\\u8981\\u5148\\u767B\\u5F55 Jay\\u3002","Sign in to Jay to use "+x5["en"]+".")}};';
+  const yJtRefusalPatched =
+    'let B2=Ui(Re());if(!B2)return{"refused":{"code":"unsupported","message":$nt(x5["zh"]+"\\u5728\\u672C\\u5730\\u6A21\\u5F0F\\u4E0B\\u4E0D\\u53EF\\u7528\\u3002",x5["en"]+" is unavailable in local mode.")}};';
+  r = replaceAnchor(
+    src,
+    'yJt platform-login refusal message',
+    yJtRefusalOld,
+    yJtRefusalPatched,
+    (s) => s.includes(yJtRefusalPatched),
+  );
+  src = r.src;
+  report.yJtLocalRefusal = r.status;
+
+  // 11b) Physically delete dead setAccountHolders tail, O6r (relayDeleteAccount),
+  //      D6r/N6r (duplicate relayLoginCancel/relayDeviceConfirm + MFA), and jay login/logout/enroll bodies
+  r = replaceAnchor(
+    src,
+    'delete dead setAccountHolders body after break',
+    /case"setAccountHolders":\{b10\["client"\]\["send"\]\(\{"type":"accountHolders","reqId":c10\["reqId"\],"id":c10\["id"\],"ok":false,"reason":"not-enabled"\}\);break;let J9=[\s\S]*?break\}(?=case"replaceAccountToken":)/,
+    'case"setAccountHolders":{b10["client"]["send"]({"type":"accountHolders","reqId":c10["reqId"],"id":c10["id"],"ok":false,"reason":"not-enabled"});break}',
+    (s) => !s.includes('case"setAccountHolders":{b10["client"]["send"]({"type":"accountHolders","reqId":c10["reqId"],"id":c10["id"],"ok":false,"reason":"not-enabled"});break;let J9='),
+  );
+  src = r.src;
+  report.setAccountHoldersDeadTailDeleted = r.status;
+
+  r = replaceAnchor(
+    src,
+    'delete exa/O6r/jht/b_d/txa (relayDeleteAccount) and D6r/N6r/nxa (relayLoginCancel/MFA)',
+    /function exa\(a10\)\{[\s\S]*?(?=async function L6r\()/,
+    '',
+    (s) => !s.includes('function O6r(') && !s.includes('function N6r('),
+  );
+  src = r.src;
+  report.relayDeleteAndMfaDeleted = r.status;
+
+  for (const [label, target, repl] of [
+    ['delete txa() and nxa() init calls', 'B6r(),txa(),nxa(),rxa()', 'B6r(),rxa()'],
+    ['delete O6r and N6r dispatch calls', '||O6r["call"](this,b10,k5,j10)||N6r["call"](this,b10,k5,j10)', ''],
+    ['delete handleAccountDeletionFrame and handleMfaFrame map entries', '"handleAccountDeletionFrame":O6r,"handleMfaFrame":N6r,', ''],
+  ]) {
+    r = replaceAnchor(src, label, target, repl, (s) => !s.includes(target));
+    src = r.src;
+  }
+
+  const vjdPatched = 'async function vjd(){return process["stderr"]["write"]("Platform sign-in is disabled in local mode.\\n"),1}';
+  r = replaceAnchor(
+    src,
+    'delete jay login enroll body (vjd)',
+    /async function vjd\(\)\{[\s\S]*?(?=var Eja=C\()/,
+    vjdPatched,
+    (s) => s.includes(vjdPatched),
+  );
+  src = r.src;
+  report.cliEnrollDeleted = r.status;
+
+  const fHaPatched = 'async function fHa(){return process["stderr"]["write"]("Platform sign-in is disabled in local mode.\\n"),1}';
+  r = replaceAnchor(
+    src,
+    'delete jay login body (fHa)',
+    /async function fHa\([\s\S]*?(?=async function mHa\()/,
+    fHaPatched,
+    (s) => s.includes(fHaPatched),
+  );
+  src = r.src;
+  report.cliLoginDeleted = r.status;
+
+  const mHaPatched = 'async function mHa(){return 0}';
+  r = replaceAnchor(
+    src,
+    'delete jay logout body (mHa)',
+    /async function mHa\(\)\{[\s\S]*?(?=async function dHd\()/,
+    mHaPatched,
+    (s) => s.includes(mHaPatched),
+  );
+  src = r.src;
+  report.cliLogoutDeleted = r.status;
+
+  const eglPatched = 'var egl="usage: jay relay [command]\\n  (no command)         routing status\\n  mode <mode>          local (your own accounts)\\n";';
+  r = replaceAnchor(
+    src,
+    'delete login/logout/key lines from jay relay usage (egl)',
+    /var egl="usage: jay relay \[command\][\s\S]*?key <token>[^"]*";/,
+    eglPatched,
+    (s) => s.includes(eglPatched),
+  );
+  src = r.src;
+  report.cliRelayUsageCleaned = r.status;
+
+  let cliHelpChanged = false;
+  for (const [label, target] of [
+    ['delete jay login/logout lines from eHd', /  jay login \[github\|email\][\s\S]*?  jay logout                Forget the stored login token\.\\n/],
+    ['delete JAY_LOGIN_URL/RELAY_URL/LOGIN_PROVIDER lines from eHd', /       JAY_LOGIN_URL \(auth backend[\s\S]*?       JAY_LOGIN_PROVIDER \(default provider for login\),\\n/],
+  ]) {
+    r = replaceAnchor(src, label, target, '', (s) => !target.test(s));
+    src = r.src;
+    if (r.changed) cliHelpChanged = true;
+  }
+  report.cliHelpCleaned = cliHelpChanged ? 'patched' : 'already-patched';
+
+  // 11c) Delete obsolete login/Plus protocol doc atoms (relayLogoutAll, getPersonalPlus)
+  //      and scrub remaining Jay/Kitsune platform-login refusal & account-link messages
+  let protoDocsChanged = false;
+  for (const [label, target] of [
+    ['delete protocol atom relayLogoutAll', /\{"atom":"relayLogoutAll","group":"settings"[\s\S]*?"fields":\[\]\},/],
+    ['delete protocol atom getPersonalPlus', /\{"atom":"getPersonalPlus","group":"space-plan"[\s\S]*?\}\]\},/],
+    ['delete personalPlus sentence from feedback doc', / `personalPlus`: the form's writer holds \\u4E2A\\u4EBA Plus now[\s\S]*?A host that predates it files the note without the label\./],
+    ['delete plusUntil sentence from presence doc', / `plusUntil`: \\u4E2A\\u4EBA Plus[\s\S]*?an older host ignores it\./],
+  ]) {
+    r = replaceAnchor(src, label, target, '', (s) => !target.test(s));
+    src = r.src;
+    if (r.changed) protoDocsChanged = true;
+  }
+  report.protocolDocsCleaned = protoDocsChanged ? 'patched' : 'already-patched';
+
+  const platformMsgPairs = [
+    [
+      'msgCloudCredStale',
+      '"cloud_credential_stale":"\\u5E73\\u53F0\\u767B\\u5F55\\u5DF2\\u8FC7\\u671F\\uFF0C\\u8FD9\\u4E2A\\u667A\\u80FD\\u4F53\\u5728\\u8FD9\\u91CC\\u4E5F\\u6CA1\\u6709\\u8D26\\u53F7\\uFF1B\\u8BF7\\u91CD\\u65B0\\u767B\\u5F55\\u3002 (jay: The platform credential expired and this agent has no account here; sign in, or have a signed-in client push a fresh one.)"',
+      '"cloud_credential_stale":"\\u672C\\u5730\\u6A21\\u5F0F\\u4E0B\\u4E0D\\u652F\\u6301\\u5E73\\u53F0\\u51ED\\u636E\\uFF0C\\u8BF7\\u4F7F\\u7528\\u672C\\u673A\\u667A\\u80FD\\u4F53\\u8D26\\u53F7\\u6216 API \\u5BC6\\u94A5\\u3002 (Platform credentials are unavailable in local mode; use a local agent account or API key.)"',
+    ],
+    [
+      'msgCloudCredExpired',
+      '"cloud_credential_expired":"\\u5E73\\u53F0\\u767B\\u5F55\\u5DF2\\u8FC7\\u671F\\u4E14\\u81EA\\u52A8\\u7EED\\u671F\\u5931\\u8D25\\uFF1B\\u7F51\\u7EDC\\u6062\\u590D\\u540E\\u91CD\\u8BD5\\uFF0C\\u6216\\u91CD\\u65B0\\u767B\\u5F55\\u3002 (jay: The platform login expired and renewal failed; retry once online, or sign in again.)"',
+      '"cloud_credential_expired":"\\u672C\\u5730\\u6A21\\u5F0F\\u4E0B\\u4E0D\\u652F\\u6301\\u5E73\\u53F0\\u51ED\\u636E\\uFF0C\\u8BF7\\u4F7F\\u7528\\u672C\\u673A\\u667A\\u80FD\\u4F53\\u8D26\\u53F7\\u6216 API \\u5BC6\\u94A5\\u3002 (Platform credentials are unavailable in local mode; use a local agent account or API key.)"',
+    ],
+    [
+      'msgLocalNoAccount',
+      '"local_no_account":"\\u8FD9\\u4E2A\\u667A\\u80FD\\u4F53\\u8FD8\\u6CA1\\u6709\\u767B\\u5F55 Agent/Model \\u8D26\\u53F7\\uFF1B\\u8BF7\\u5148\\u767B\\u5F55\\uFF0C\\u6216\\u628A\\u989D\\u5EA6\\u6765\\u6E90\\u6362\\u6210 jay \\u4E2A\\u4EBA\\u989D\\u5EA6\\u3002 (jay: This agent has no usable login on this computer; sign it in, or switch to Platform.)"',
+      '"local_no_account":"\\u8FD9\\u4E2A\\u667A\\u80FD\\u4F53\\u8FD8\\u6CA1\\u6709\\u767B\\u5F55 Agent/Model \\u8D26\\u53F7\\uFF1B\\u8BF7\\u5148\\u767B\\u5F55\\u6216\\u914D\\u7F6E API \\u5BC6\\u94A5\\u3002 (This agent has no usable login on this computer; sign it in or configure an API key.)"',
+    ],
+    [
+      'msgLocalOwnAuthRefused',
+      '"local_own_auth_refused":"\\u4F60\\u9009\\u4E2D\\u7684\\u8D26\\u53F7\\u767B\\u5F55\\u5DF2\\u5931\\u6548\\uFF1B\\u8BF7\\u91CD\\u65B0\\u767B\\u5F55\\u540E\\u518D\\u53D1\\u9001\\uFF0C\\u6216\\u5207\\u6362\\u5230\\u300C\\u5E73\\u53F0\\u300D\\u3002 (jay: The account you selected was refused by the provider (401); sign it in again and resend, or switch to Platform.)"',
+      '"local_own_auth_refused":"\\u4F60\\u9009\\u4E2D\\u7684\\u8D26\\u53F7\\u767B\\u5F55\\u5DF2\\u5931\\u6548\\uFF1B\\u8BF7\\u91CD\\u65B0\\u767B\\u5F55\\u540E\\u518D\\u53D1\\u9001\\u3002 (The account you selected was refused by the provider (401); sign it in again and resend.)"',
+    ],
+    [
+      'msgCloudUnusable',
+      '["cloud_unusable","Platform mode is on but there is no usable cloud credential (not signed in, or"',
+      '["cloud_unusable","Platform mode is unavailable in local mode (use a local agent account or"',
+    ],
+    [
+      'msgDeviceCheckSignedOut',
+      '"signed_out":"\\u672C\\u673A\\u6CA1\\u6709\\u53EF\\u7528\\u7684\\u5E73\\u53F0\\u767B\\u5F55\\uFF0C\\u901A\\u4E0D\\u8FC7\\u8BBE\\u5907\\u9A8C\\u8BC1\\uFF1B\\u8BF7\\u767B\\u5F55\\uFF0C\\u6216\\u5207\\u6362\\u5230\\u300C\\u81EA\\u6709\\u300D\\u3002 (jay: This computer has no usable platform login, so it cannot pass the device check; sign in, or switch to Own.)"',
+      '"signed_out":"\\u672C\\u5730\\u6A21\\u5F0F\\u4E0B\\u4E0D\\u652F\\u6301\\u5E73\\u53F0\\u8BBE\\u5907\\u9A8C\\u8BC1\\uFF0C\\u8BF7\\u4F7F\\u7528\\u81EA\\u6709\\u8D26\\u53F7\\u6216 API \\u5BC6\\u94A5\\u3002 (Platform device check is unavailable in local mode; use your own account or API key.)"',
+    ],
+    [
+      'msgDeviceCheckRevoked',
+      '"login_revoked":"\\u5E73\\u53F0\\u767B\\u5F55\\u5DF2\\u5931\\u6548\\uFF0C\\u672C\\u673A\\u901A\\u4E0D\\u8FC7\\u8BBE\\u5907\\u9A8C\\u8BC1\\uFF1B\\u8BF7\\u91CD\\u65B0\\u767B\\u5F55\\uFF0C\\u6216\\u5207\\u6362\\u5230\\u300C\\u81EA\\u6709\\u300D\\u3002 (jay: Your platform login is no longer valid, so this computer cannot pass the device check; sign in again, or switch to Own.)"',
+      '"login_revoked":"\\u672C\\u5730\\u6A21\\u5F0F\\u4E0B\\u4E0D\\u652F\\u6301\\u5E73\\u53F0\\u8BBE\\u5907\\u9A8C\\u8BC1\\uFF0C\\u8BF7\\u4F7F\\u7528\\u81EA\\u6709\\u8D26\\u53F7\\u6216 API \\u5BC6\\u94A5\\u3002 (Platform device check is unavailable in local mode; use your own account or API key.)"',
+    ],
+    [
+      'msgOAuthStateMismatch',
+      '"title":"Sign-in failed","detail":"This sign-in response doesn\'t match the request (state mismatch). Go back to Jay and try again."',
+      '"title":"Unavailable","detail":"Platform sign-in is disabled in local mode."',
+    ],
+    [
+      'msgOAuthMissingToken',
+      '"title":"Sign-in failed","detail":"No sign-in token came back. Go back to Jay and try again."',
+      '"title":"Unavailable","detail":"Platform sign-in is disabled in local mode."',
+    ],
+    [
+      'msgOAuthHtmlUol',
+      'Uol={"zh":{"ok":{"title":"\\u5DF2\\u767B\\u5F55","detail":"\\u53EF\\u4EE5\\u5173\\u6389\\u8FD9\\u4E00\\u9875\\uFF0C\\u56DE\\u5230 Jay\\u3002"},"fail":{"title":"\\u767B\\u5F55\\u6CA1\\u6709\\u5B8C\\u6210","detail":"\\u56DE\\u5230 Jay \\u91CD\\u65B0\\u70B9\\u767B\\u5F55\\u3002"},"confirm":{"title":"\\u8BF7\\u5728 Jay \\u4E2D\\u786E\\u8BA4\\u767B\\u5F55","detail":"\\u6B64\\u8D26\\u53F7\\u5C06\\u5360\\u7528\\u672C\\u8BBE\\u5907\\u6700\\u540E\\u4E00\\u4E2A\\u767B\\u5F55\\u540D\\u989D\\uFF0C\\u8BF7\\u5728 Jay \\u4E2D\\u786E\\u8BA4\\u3002"}},"en":{"ok":{"title":"Signed in","detail":"You can close this page and go back to Jay."},"fail":{"title":"Sign-in did not finish","detail":"Go back to Jay and sign in again."},"confirm":{"title":"Confirm sign-in in Jay","detail":"This account will use the last sign-in slot on this device. Please confirm in Jay."}}}',
+      'Uol={"zh":{"ok":{"title":"\\u672C\\u5730\\u6A21\\u5F0F","detail":"\\u672C\\u5730\\u6A21\\u5F0F\\u4E0B\\u4E0D\\u63D0\\u4F9B\\u5E73\\u53F0\\u767B\\u5F55\\u3002"},"fail":{"title":"\\u672C\\u5730\\u6A21\\u5F0F","detail":"\\u672C\\u5730\\u6A21\\u5F0F\\u4E0B\\u4E0D\\u63D0\\u4F9B\\u5E73\\u53F0\\u767B\\u5F55\\u3002"},"confirm":{"title":"\\u672C\\u5730\\u6A21\\u5F0F","detail":"\\u672C\\u5730\\u6A21\\u5F0F\\u4E0B\\u4E0D\\u63D0\\u4F9B\\u5E73\\u53F0\\u767B\\u5F55\\u3002"}},"en":{"ok":{"title":"Local mode","detail":"Platform sign-in is unavailable in local mode."},"fail":{"title":"Local mode","detail":"Platform sign-in is unavailable in local mode."},"confirm":{"title":"Local mode","detail":"Platform sign-in is unavailable in local mode."}}}',
+    ],
+    [
+      'msgLPnSignIn',
+      'if(!b10["token"])return{"ok":false,"error":"Sign in to jay to connect."};',
+      'if(!b10["token"])return{"ok":false,"error":"This operation is unavailable in local mode."};',
+    ],
+    [
+      'msgRelayRenameNotSignedIn',
+      '"outcome":"error","reason":"not-signed-in","message":"Sign in first."',
+      '"outcome":"error","reason":"unsupported","message":"This operation is unavailable in local mode."',
+    ],
+    [
+      'msgRelaySignInFirstPhase',
+      '"phase":"error","message":"Sign in first.","reason":"not-signed-in"',
+      '"phase":"error","message":"This operation is unavailable in local mode.","reason":"unsupported"',
+    ],
+    [
+      'msgRelayDeviceConfirmExpired',
+      '"phase":"error","reason":"device-confirm-expired","message":"The confirmation timed out. Sign in again."',
+      '"phase":"error","reason":"unsupported","message":"This operation is unavailable in local mode."',
+    ],
+    [
+      'msgRelayMfaExpired',
+      '"phase":"error","reason":"mfa-expired","message":"The confirmation timed out. Sign in again."',
+      '"phase":"error","reason":"unsupported","message":"This operation is unavailable in local mode."',
+    ],
+    [
+      'msgRelayInviteNotSignedIn',
+      '"phase":"error","message":"Sign in first, then redeem the invite code.","reason":"not-signed-in"',
+      '"phase":"error","message":"Invite codes are unavailable in local mode.","reason":"unsupported"',
+    ],
+    [
+      'msgRelayRedeemNotSignedIn',
+      '"outcome":"error","reason":"not-signed-in","message":"Sign in first, then redeem the code."',
+      '"outcome":"error","reason":"unsupported","message":"Redeem codes are unavailable in local mode."',
+    ],
+    [
+      'msgUecJayCredit',
+      'Allow it in Settings \\u2192 Agents, or switch this session to Jay credit.',
+      'Allow it in Settings \\u2192 Agents.',
+    ],
+    [
+      'msgBrokerRXs',
+      'throw new TS("signed_out","Sign in to Jay first: this sign-in goes through your Jay account.");',
+      'throw new TS("unsupported","Platform-brokered sign-in is unavailable in local mode.");',
+    ],
+    [
+      'msgBrokerAnswered',
+      '"Jay\'s sign-in service answered "+a10["status"]',
+      '"The external sign-in broker answered "+a10["status"]',
+    ],
+    [
+      'msgBrokerUnreachableP10',
+      '"Could not reach Jay\'s sign-in service: "+p10["message"]',
+      '"Could not reach the external sign-in broker: "+p10["message"]',
+    ],
+    [
+      'msgBrokerUnreachableJ10',
+      '"Could not reach Jay\'s sign-in service: "+j10["message"]',
+      '"Could not reach the external sign-in broker: "+j10["message"]',
+    ],
+    [
+      'msgBrokerNoToken',
+      '"Jay\'s sign-in service returned no token."',
+      '"The external sign-in broker returned no token."',
+    ],
+    [
+      'msgBrokerNoGrant',
+      '"Jay\'s sign-in service returned no grant."',
+      '"The external sign-in broker returned no grant."',
+    ],
+    [
+      'msgLarkNotConnected',
+      '"larkNotConnected":"\\u98DE\\u4E66\\u672A\\u8FDE\\u63A5\\uFF1A\\u5728 \\u8BBE\\u7F6E \\u203A \\u8D26\\u53F7 \\u203A \\u5173\\u8054\\u8D26\\u53F7 \\u91CC\\u8FDE\\u63A5\\u4F60\\u7684\\u98DE\\u4E66\\u540E\\u518D\\u8BD5"',
+      '"larkNotConnected":"\\u98DE\\u4E66\\u672A\\u8FDE\\u63A5\\uFF0C\\u8BF7\\u5148\\u5728\\u63D2\\u4EF6\\u8BBE\\u7F6E\\u4E2D\\u8FDE\\u63A5\\u98DE\\u4E66\\u540E\\u518D\\u8BD5"',
+    ],
+    [
+      'msgAwsLinkedAccounts',
+      'Check AWS in jay \\u8BBE\\u7F6E \\u203A \\u8D26\\u53F7 \\u203A \\u5173\\u8054\\u8D26\\u53F7 (Settings \\u203A Account \\u203A Linked accounts)',
+      'Configure local AWS credentials.',
+    ],
+    [
+      'msgSettingsConstLinkedAccounts',
+      "const SETTINGS = 'jay \\u8BBE\\u7F6E \\u203A \\u8D26\\u53F7 \\u203A \\u5173\\u8054\\u8D26\\u53F7 (Settings \\u203A Account \\u203A Linked accounts)';",
+      "const SETTINGS = 'local plugin settings';",
+    ],
+    [
+      'msgLinkedAccountsS0i',
+      's0i="Jay \\u8BBE\\u7F6E \\u203A \\u8D26\\u53F7 \\u203A \\u5173\\u8054\\u8D26\\u53F7 (Settings \\u203A Account \\u203A Linked accounts)"',
+      's0i="\\u672C\\u5730 Git \\u51ED\\u636E (local Git credentials)"',
+    ],
+    [
+      'msgGitSshHintP0i',
+      'P0i="printf \'%s\\\\n\' \'jay: Git over SSH is off in a cloud space or on a computer made a collab space - the keys here are not yours. Connect your own GitHub, GitLab or self-hosted GitLab account in Jay \\u8BBE\\u7F6E \\u203A \\u8D26\\u53F7 \\u203A \\u5173\\u8054\\u8D26\\u53F7 (Settings \\u203A Account \\u203A Linked accounts), then use the repository HTTP/HTTPS address, port included: git remote set-url origin <that address>\' >&2; false"',
+      'P0i="printf \'%s\\\\n\' \'Git over SSH is disabled in this environment; configure an HTTP/HTTPS remote with local Git credentials.\' >&2; false"',
+    ],
+    [
+      'msgRelayOnlyModelLog',
+      '": relay-only model selected but no relay key; sign in, or the provider will reject the model"',
+      '": relay-only model selected; platform relay is disabled in local mode"',
+    ],
+    [
+      'msgPaidAppLoginTrial',
+      '+(a10["trial"]?"\\uFF1B\\u767B\\u5F55\\u540E\\u53EF\\u4EE5\\u5148\\u514D\\u8D39\\u8BD5\\u7528 "+(a10["trial"]==="10m"?"10 \\u5206\\u949F":"1 \\u5C0F\\u65F6"):"")',
+      '',
+    ],
+    [
+      'msgShareQhn',
+      'throw new Error("sign in to Jay before "+b10["verb"]);',
+      'throw new Error("cloud sharing is unavailable in local mode");',
+    ],
+    [
+      'msgShareTht',
+      'tht={401:"sign in to Jay before sharing",',
+      'tht={401:"cloud sharing is unavailable in local mode",',
+    ],
+    [
+      'msgShareSva',
+      'sva={401:"sign in to Jay before revoking a share",',
+      'sva={401:"cloud sharing is unavailable in local mode",',
+    ],
+    [
+      'msgShareCsd',
+      'CSd={...sva,401:"sign in to Jay before deleting a share",',
+      'CSd={...sva,401:"cloud sharing is unavailable in local mode",',
+    ],
+    [
+      'msgCliNoLogin',
+      '"no-login":"is not signed in on this machine \\u2014 Account cannot run it (pick Auto or Credit)"',
+      '"no-login":"is not signed in on this machine"',
+    ],
+    [
+      'msgCliStatusAccount',
+      '"  \\u2022 account    not signed in (`jay login`)"',
+      '"  \\u2022 account    local mode"',
+    ],
+    [
+      'msgCliConfirmTimeout',
+      'default:throw new Error("\\u786E\\u8BA4\\u8D85\\u65F6\\uFF0C\\u8BF7\\u91CD\\u65B0\\u767B\\u5F55")',
+      'default:throw new Error("\\u672C\\u5730\\u6A21\\u5F0F\\u4E0B\\u4E0D\\u652F\\u6301\\u5E73\\u53F0\\u767B\\u5F55")',
+    ],
+    [
+      'msgCliRelayExpired',
+      '" \\xB7 sign-in expired, sign in again"',
+      '" \\xB7 unavailable in local mode"',
+    ],
+    [
+      'msgCliOpenInJayApp',
+      'Kqe()?"\\u8BF7\\u5728 Jay \\u5E94\\u7528\\u91CC\\u64CD\\u4F5C\\u3002":',
+      'Kqe()?"\\u672C\\u5730\\u6A21\\u5F0F\\u4E0B\\u4E0D\\u652F\\u6301\\u6B64\\u64CD\\u4F5C\\u3002":',
+    ],
+    [
+      'msgCliUnshareNotSignedIn',
+      'throw new Error("not signed in \\u2014 sign in to jay first");',
+      'throw new Error("cloud machine sharing is unavailable in local mode");',
+    ],
+  ];
+  let platformMsgUpdated = 0;
+  for (const [label, oldStr, newStr] of platformMsgPairs) {
+    if (src.includes(oldStr)) {
+      src = src.split(oldStr).join(newStr);
+      platformMsgUpdated += 1;
+    } else if (newStr && !src.includes(newStr)) {
+      throw new Error(`Anchor not found for platform login copy ${label}`);
+    }
+  }
+  report.platformLoginMessages =
+    platformMsgUpdated > 0 ? `patched(${platformMsgUpdated}/${platformMsgPairs.length})` : 'already-patched';
 
   const changed = src !== original;
   return { src, changed, report };

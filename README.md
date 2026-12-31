@@ -29,7 +29,7 @@ Kitsune/
 ├─ shared/
 │  ├─ network-guard.ts        本地网络守卫 URL 拦截规则
 │  ├─ channels.ts             核心 IPC 通道常量
-│  ├─ all-channels.ts         完整工作台 IPC 通道清单（222 项 / 33 个域）
+│  ├─ all-channels.ts         完整工作台 IPC 通道清单（220 项 / 33 个域）
 │  ├─ agents.json             本地 CLI / 桌面智能体描述符
 │  └─ types.ts                跨进程共享 TypeScript 类型
 ├─ src/                       React 18 + Vite 控制台界面与扩展面板

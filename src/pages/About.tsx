@@ -15,7 +15,7 @@ const TREE = `Kitsune/
 │  ├─ network-guard.ts       本地白名单网络守卫规则
 │  ├─ types.ts               跨进程共享 TypeScript 类型
 │  ├─ channels.ts            核心 IPC 通道常量
-│  ├─ all-channels.ts        工作台 IPC 通道全表（222 项 / 33 个域）
+│  ├─ all-channels.ts        工作台 IPC 通道全表（220 项 / 33 个域）
 │  └─ agents.json            15 个本地 CLI / 桌面智能体描述符
 ├─ src/                      React 18 控制台界面（Vite 6 + TypeScript strict）
 │  ├─ App.tsx                外壳：顶部状态条 + 左侧导航 + 内容区
@@ -44,7 +44,7 @@ export function About() {
           rows={[
             { k: '作者', v: <span className="mono">jay</span> },
             { k: '开源协议', v: <span className="mono">MIT License</span> },
-            { k: '版本', v: <span className="mono">1.2.15</span> },
+            { k: '版本', v: <span className="mono">1.2.16</span> },
             { k: '默认本地端口', v: <span className="mono">4970（127.0.0.1）</span> },
             {
               k: 'window.jay',

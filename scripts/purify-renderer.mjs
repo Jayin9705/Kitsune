@@ -170,6 +170,136 @@ function replaceAllBalancedAfterKey(src, file, { label, keyPrefix, openCh, close
   return out;
 }
 
+function deleteFunctionByPrefix(src, file, { label, prefix, already }) {
+  const startIdx = src.indexOf(prefix);
+  if (startIdx !== -1) {
+    const braceOpen = src.indexOf('{', startIdx + prefix.length - 1);
+    if (braceOpen === -1) {
+      throw new Error(`[purify-renderer] Opening '{' not found for ${label} in ${file}`);
+    }
+    const braceEnd = findBalancedEnd(src, braceOpen, '{', '}');
+    if (braceEnd === -1) {
+      throw new Error(`[purify-renderer] Unbalanced '{...}' for ${label} in ${file}`);
+    }
+    stats.patchesApplied += 1;
+    return src.slice(0, startIdx) + src.slice(braceEnd + 1);
+  }
+  const ok =
+    typeof already === 'function'
+      ? already(src)
+      : already instanceof RegExp
+        ? already.test(src)
+        : typeof already === 'string'
+          ? src.includes(already)
+          : false;
+  if (ok) {
+    stats.patchesAlready += 1;
+    return src;
+  }
+  throw new Error(`[purify-renderer] Function anchor not found in ${file} (${label})`);
+}
+
+function deleteRange(src, file, { label, startMarkers, endMarker, replaceWith = '', already }) {
+  const markers = Array.isArray(startMarkers) ? startMarkers : [startMarkers];
+  for (const sm of markers) {
+    const sIdx = src.indexOf(sm);
+    if (sIdx === -1) continue;
+    const eIdx = src.indexOf(endMarker, sIdx + sm.length);
+    if (eIdx === -1) {
+      throw new Error(`[purify-renderer] End marker not found for ${label} in ${file}`);
+    }
+    stats.patchesApplied += 1;
+    return src.slice(0, sIdx) + replaceWith + src.slice(eIdx);
+  }
+  const ok =
+    typeof already === 'function'
+      ? already(src)
+      : already instanceof RegExp
+        ? already.test(src)
+        : typeof already === 'string'
+          ? src.includes(already)
+          : false;
+  if (ok) {
+    stats.patchesAlready += 1;
+    return src;
+  }
+  throw new Error(`[purify-renderer] Start marker not found in ${file} (${label})`);
+}
+
+function deleteI18nEntries(src, file, { label, exact = [], prefixes = [], exclude = [] }) {
+  const exactSet = new Set(exact);
+  const excludeSet = new Set(exclude);
+  const shouldDelete = (key) => {
+    if (excludeSet.has(key)) return false;
+    if (exactSet.has(key)) return true;
+    return prefixes.some((p) => key.startsWith(p));
+  };
+  const keyRe = /([{,\s])"([^"\\]+)":(["`])/g;
+  const chunks = [];
+  let last = 0;
+  let deleted = 0;
+  let m;
+  while ((m = keyRe.exec(src)) !== null) {
+    const key = m[2];
+    if (!shouldDelete(key)) continue;
+    const quote = m[3];
+    const keyStart = m.index + 1;
+    const valStart = m.index + m[0].length - 1;
+    let i = valStart + 1;
+    let esc = false;
+    let closed = false;
+    while (i < src.length) {
+      const ch = src[i];
+      if (esc) {
+        esc = false;
+      } else if (ch === '\\') {
+        esc = true;
+      } else if (ch === quote) {
+        closed = true;
+        break;
+      }
+      i += 1;
+    }
+    if (!closed) {
+      throw new Error(`[purify-renderer] Unterminated string for i18n key "${key}" in ${file} (${label})`);
+    }
+    let j = i + 1;
+    while (j < src.length && (src[j] === ' ' || src[j] === '\t' || src[j] === '\r' || src[j] === '\n')) j += 1;
+    const nextCh = src[j];
+    if (nextCh !== ',' && nextCh !== '}') continue;
+
+    chunks.push(src.slice(last, keyStart));
+    if (nextCh === ',') {
+      last = j + 1;
+      keyRe.lastIndex = j;
+    } else {
+      // Last property in object: trim the preceding comma from what was already emitted.
+      while (chunks.length > 0) {
+        const tail = chunks[chunks.length - 1];
+        const trimmed = tail.replace(/[\s]+$/, '');
+        if (trimmed.length === 0) {
+          chunks.pop();
+          continue;
+        }
+        if (trimmed.endsWith(',')) {
+          chunks[chunks.length - 1] = trimmed.slice(0, -1);
+        }
+        break;
+      }
+      last = i + 1;
+      keyRe.lastIndex = last;
+    }
+    deleted += 1;
+  }
+  if (deleted === 0) {
+    stats.patchesAlready += 1;
+    return src;
+  }
+  chunks.push(src.slice(last));
+  stats.patchesApplied += 1;
+  return chunks.join('');
+}
+
 function editFile(relPath, transform) {
   const fullPath = path.join(rendererDir, relPath);
   if (!fs.existsSync(fullPath)) {
@@ -634,6 +764,36 @@ editFile('assets/desktop-app-CxaLn7oG.js', (s, f) => {
     already: 'Fe("rental.claim","Disabled in local mode",()=>({ok:!1,text:"disabled"}))',
   });
 
+  // Physically delete unused platform sign-in card component E1, help.appealSignIn JSX, and env.signedOut refs/keys
+  // (Keep built-in social-data / 全网数据 plugin intact.)
+  s = deleteFunctionByPrefix(s, f, {
+    label: 'delete E1 platform sign-in card/account menu declaration',
+    prefix: 'function E1({client:e,t:n,onOpenConfig:s,rail:a=!1}){',
+    already: (x) => !x.includes('function E1('),
+  });
+  s = patchOnce(s, f, {
+    label: 'delete help.appealSignIn warning banner JSX',
+    find: /,(?:!1&&)?ge&&!ne&&t\.jsx\("p",\{className:"rounded-md border border-\[var\(--edge-default\)\] bg-\[var\(--surface-2\)\] px-3 py-2 text-\[12px\] leading-relaxed text-\[var\(--th-warn\)\]",children:r\("help\.appealSignIn"\)\}\),/,
+    replace: ',',
+    already: (x) => !x.includes('help.appealSignIn'),
+  });
+  s = patchOnce(s, f, {
+    label: 'drop env.signedOut ternary branches',
+    find: /[er]==="signed-out"\?"env\.signedOut":"env\.unreachable"/g,
+    replace: '"env.unreachable"',
+    already: (x) => !x.includes('?"env.signedOut":'),
+  });
+  s = patchOnce(s, f, {
+    label: 'replace remaining env.signedOut fallback with env.unreachable',
+    find: '==="no-access"?"env.noAccess":"env.signedOut")',
+    replace: '==="no-access"?"env.noAccess":"env.unreachable")',
+    already: (x) => !x.includes('"env.signedOut")'),
+  });
+  s = deleteI18nEntries(s, f, {
+    label: 'delete env.signedOut i18n keys',
+    exact: ['env.signedOut'],
+  });
+
   return s;
 });
 
@@ -817,6 +977,12 @@ editFile('assets/reading-zoom-qwdZ1T5c.js', (s, f) => {
     already: 'function d$(){return null;',
   });
 
+  // Delete platform cloud-member & collab-space sign-in error keys (zh/en/ja)
+  s = deleteI18nEntries(s, f, {
+    label: 'delete cloud.members.errNoSpace/errNotSignedIn and attach.signedOut',
+    exact: ['cloud.members.errNoSpace', 'cloud.members.errNotSignedIn', 'attach.signedOut'],
+  });
+
   return s;
 });
 
@@ -927,6 +1093,62 @@ editFile('assets/triage-live-board-DcMj1ZyG.js', (s, f) => {
     replace: 'children:[null,p.items&&',
     already: 'children:[null,p.items&&t.jsx(mL,{on:k,onOpen:()=>w("items")})',
   });
+
+  // Physically delete signInTitle, signInLead, computerWaiting & login bullet from rM (zh), oM (en), lM (ja)
+  s = patchOnce(s, f, {
+    label: 'delete rM signInTitle/signInLead (zh)',
+    find: /rM=\{signInTitle:"[^"]*",signInLead:"[^"]*",/,
+    replace: 'rM={',
+    already: (x) => !/rM=\{signInTitle:/.test(x),
+  });
+  s = patchOnce(s, f, {
+    label: 'delete rM computerWaiting (zh)',
+    find: /computerWaiting:"[^"]*",joinWaiting:"在浏览器里加入空间/,
+    replace: 'joinWaiting:"在浏览器里加入空间',
+    already: (x) => !/rM=\{[\s\S]{0,600}computerWaiting:/.test(x),
+  });
+  s = patchOnce(s, f, {
+    label: 'delete rM computer login bullet (zh)',
+    find: ',"用这个账号登录，打开「设为协作空间」"',
+    replace: '',
+    already: (x) => !x.includes('用这个账号登录，打开「设为协作空间」'),
+  });
+  s = patchOnce(s, f, {
+    label: 'delete oM signInTitle/signInLead (en)',
+    find: /oM=\{signInTitle:"[^"]*",signInLead:"[^"]*",/,
+    replace: 'oM={',
+    already: (x) => !/oM=\{signInTitle:/.test(x),
+  });
+  s = patchOnce(s, f, {
+    label: 'delete oM computerWaiting (en)',
+    find: /computerWaiting:"[^"]*",joinWaiting:"Join the space in the browser/,
+    replace: 'joinWaiting:"Join the space in the browser',
+    already: (x) => !/oM=\{[\s\S]{0,600}computerWaiting:/.test(x),
+  });
+  s = patchOnce(s, f, {
+    label: 'delete oM computer login bullet (en)',
+    find: ',"Sign in with this account and turn on “Make it a collab space”"',
+    replace: '',
+    already: (x) => !x.includes('Sign in with this account and turn on “Make it a collab space”'),
+  });
+  s = patchOnce(s, f, {
+    label: 'delete lM signInTitle/signInLead (ja)',
+    find: /lM=\{signInTitle:"[^"]*",signInLead:"[^"]*",/,
+    replace: 'lM={',
+    already: (x) => !/lM=\{signInTitle:/.test(x),
+  });
+  s = patchOnce(s, f, {
+    label: 'delete lM computerWaiting (ja)',
+    find: /computerWaiting:"[^"]*",joinWaiting:"ブラウザーでスペースに参加/,
+    replace: 'joinWaiting:"ブラウザーでスペースに参加',
+    already: (x) => !/lM=\{[\s\S]{0,600}computerWaiting:/.test(x),
+  });
+  s = patchOnce(s, f, {
+    label: 'delete lM computer login bullet (ja)',
+    find: ',"このアカウントでログインし、「共同作業スペースにする」をオンにする"',
+    replace: '',
+    already: (x) => !x.includes('このアカウントでログインし、「共同作業スペースにする」をオンにする'),
+  });
   return s;
 });
 
@@ -971,6 +1193,90 @@ editFile('assets/locked-section-Dwrh7pYh.js', (s, f) => {
     find: ',w&&d&&Oe.push({key:"board",icon:e.jsx(Lm,{...Xe}),title:s("traffic.globalLbTitle"),',
     replace: ',!1&&w&&d&&Oe.push({key:"board",icon:e.jsx(Lm,{...Xe}),title:s("traffic.globalLbTitle"),',
     already: ',!1&&w&&d&&Oe.push({key:"board",icon:e.jsx(Lm,{...Xe}),title:s("traffic.globalLbTitle"),',
+  });
+
+  // Hide empty Accounts / Default-login usage section for built-in kitsune and non-pool agents without real usage
+  s = patchUnique(s, f, {
+    label: 'hide sectionAccount on kitsune and non-pool agents without usage',
+    find: 'return e.jsxs(e.Fragment,{children:[!x&&e.jsxs(ps,{title:r.sectionAccount,anchor:rt(t,"accounts"),children:[ze?',
+    replace: 'return e.jsxs(e.Fragment,{children:[!x&&t!=="kitsune"&&(ze||i||ct||t==="qwen"||a?.ok)&&e.jsxs(ps,{title:r.sectionAccount,anchor:rt(t,"accounts"),children:[ze?',
+    already: 'return e.jsxs(e.Fragment,{children:[!x&&t!=="kitsune"&&(ze||i||ct||t==="qwen"||a?.ok)&&e.jsxs(ps,{title:r.sectionAccount,anchor:rt(t,"accounts"),children:[ze?',
+  });
+
+  // Remove 本机账号 / 暂无读数 cells on built-in kitsune row in Agents overview table (keep grid columns aligned)
+  s = patchUnique(s, f, {
+    label: 'omit account and usage cells on kitsune overview row',
+    find: 'e.jsx("span",{className:yx,children:e.jsx(Nx,{agentId:t.id,spend:v,zh:j})}),e.jsx("span",{className:wx,children:e.jsx(Cx,{agentId:t.id,spend:v,t:l,zh:j})}),',
+    replace: 'e.jsx("span",{className:yx,children:t.id==="kitsune"?null:e.jsx(Nx,{agentId:t.id,spend:v,zh:j})}),e.jsx("span",{className:wx,children:t.id==="kitsune"?null:e.jsx(Cx,{agentId:t.id,spend:v,t:l,zh:j})}),',
+    already: 'e.jsx("span",{className:yx,children:t.id==="kitsune"?null:e.jsx(Nx,{agentId:t.id,spend:v,zh:j})}),e.jsx("span",{className:wx,children:t.id==="kitsune"?null:e.jsx(Cx,{agentId:t.id,spend:v,t:l,zh:j})}),',
+  });
+
+  // Physically delete dead platform login/sign-out/locked-gate declarations & exports (settings-modal drops imports)
+  s = deleteRange(s, f, {
+    label: 'delete Zo and _p platform login copy helpers',
+    startMarkers: ['function Zo(t){'],
+    endMarker: 'function zp(',
+    already: (x) => !x.includes('function Zo('),
+  });
+  s = deleteRange(s, f, {
+    label: 'delete Fp and nk platform login card component',
+    startMarkers: ['function Fp({children:t,className:s}){'],
+    endMarker: 'const Il=5,Hp=1200;',
+    already: (x) => !x.includes('function nk('),
+  });
+  s = deleteRange(s, f, {
+    label: 'delete og, cg, and rk sign-out-everywhere dialog',
+    startMarkers: ['const og=25e3;'],
+    endMarker: 'function Hl(',
+    already: (x) => !x.includes('function rk('),
+  });
+  s = deleteRange(s, f, {
+    label: 'delete gk, zj, and bk locked sign-in gate',
+    startMarkers: ['function gk(t,s){', 'function gk(){'],
+    endMarker: 'export{',
+    already: (x) => !x.includes('function gk(') && !x.includes('function bk('),
+  });
+  for (const exp of ['nk as A,', 'rk as c,', 'bk as p,', 'gk as q,']) {
+    s = patchOnce(s, f, {
+      label: `remove export ${exp}`,
+      find: exp,
+      replace: '',
+      already: (x) => !x.includes(exp),
+    });
+  }
+
+  // Physically delete Traffic page "未登录" scope pill caller & kv/yv declarations
+  s = patchOnce(s, f, {
+    label: 'remove yv traffic scope pill JSX call',
+    find: 'e.jsx(yv,{meta:v,login:c,t:s}),',
+    replace: '',
+    already: (x) => !x.includes('e.jsx(yv,'),
+  });
+  s = deleteRange(s, f, {
+    label: 'delete kv and yv traffic signed-out scope pill',
+    startMarkers: ['function kv('],
+    endMarker: 'function ei(',
+    already: (x) => !x.includes('function kv(') && !x.includes('function yv('),
+  });
+
+  // Scrub Kitsune platform-login prompts in cloud/Lark/Git connection headers
+  s = patchUnique(s, f, {
+    label: 'scrub cloud service connection signedOut prompt',
+    find: 'signedOut:a("请先登录 Kitsune 账号。","Sign in to your Kitsune account first.","先に Kitsune アカウントにログインしてください。"),',
+    replace: 'signedOut:a("本地版本不支持此功能。","Not available in the local build.","ローカル版では利用できません。"),',
+    already: 'Cloud service connections are not available yet.","クラウドサービス連携はまだ利用できません。"),signedOut:a("本地版本不支持此功能。","Not available in the local build.","ローカル版では利用できません。"),',
+  });
+  s = patchUnique(s, f, {
+    label: 'scrub Lark connection signedOut prompt',
+    find: 'signedOut:a("登录 Kitsune 账号后才能连接。","Sign in to Kitsune to connect.","接続するには Kitsune アカウントにログインしてください。"),signIn:a("登录","Sign in","ログイン"),failed:a("网络不稳定，请稍后再试。",',
+    replace: 'signedOut:a("本地版本不支持此功能。","Not available in the local build.","ローカル版では利用できません。"),signIn:a("","",""),failed:a("网络不稳定，请稍后再试。",',
+    already: 'signedOut:a("本地版本不支持此功能。","Not available in the local build.","ローカル版では利用できません。"),signIn:a("","",""),failed:a("网络不稳定，请稍后再试。",',
+  });
+  s = patchUnique(s, f, {
+    label: 'scrub Git hosting connection signedOut prompt',
+    find: 'signedOut:a("登录 Kitsune 账号后才能连接。","Sign in to Kitsune to connect.","接続するには Kitsune アカウントにログインしてください。"),signIn:a("登录","Sign in","ログイン"),failed:a("暂时读不到 Git 连接，稍后再试。",',
+    replace: 'signedOut:a("本地版本不支持此功能。","Not available in the local build.","ローカル版では利用できません。"),signIn:a("","",""),failed:a("暂时读不到 Git 连接，稍后再试。",',
+    already: 'signedOut:a("本地版本不支持此功能。","Not available in the local build.","ローカル版では利用できません。"),signIn:a("","",""),failed:a("暂时读不到 Git 连接，稍后再试。",',
   });
   return s;
 });
@@ -1254,6 +1560,97 @@ editFile('assets/triage-pending-lCQ0IVcJ.js', (s, f) => {
     already: 'function xzt(){return null}',
   });
 
+  // Neutralize Default-login usage label (usageTitle) across ja/zh/en
+  s = patchUnique(s, f, {
+    label: 'rename usageTitle (ja)',
+    find: 'usageTitle:"デフォルトログインの使用量",',
+    replace: 'usageTitle:"使用量",',
+    already: 'usageTitle:"使用量",',
+  });
+  s = patchUnique(s, f, {
+    label: 'rename usageTitle (zh)',
+    find: 'usageTitle:"默认登录用量",',
+    replace: 'usageTitle:"用量",',
+    already: 'usageTitle:"用量",',
+  });
+  s = patchUnique(s, f, {
+    label: 'rename usageTitle (en)',
+    find: 'usageTitle:"Default-login usage",',
+    replace: 'usageTitle:"Usage",',
+    already: 'usageTitle:"Usage",',
+  });
+
+  // Scrub personal-credit signed-out prompts (zh/en/ja)
+  s = patchUnique(s, f, {
+    label: 'scrub personal.signedOut (zh)',
+    find: 'personal:{name:"个人额度",desc:"Kitsune 的模型额度，开箱即用，不用另外登录。",signedOut:"登录后可用",',
+    replace: 'personal:{name:"个人额度",desc:"",signedOut:"",',
+    already: 'personal:{name:"个人额度",desc:"",signedOut:"",',
+  });
+  s = patchUnique(s, f, {
+    label: 'scrub personal.signedOut (en)',
+    find: 'personal:{name:"Personal credit",desc:"Kitsune\'s model credit. Ready to use, nothing else to sign in to.",signedOut:"Sign in to use it",',
+    replace: 'personal:{name:"Personal credit",desc:"",signedOut:"",',
+    already: 'personal:{name:"Personal credit",desc:"",signedOut:"",',
+  });
+  s = patchUnique(s, f, {
+    label: 'scrub personal.signedOut (ja)',
+    find: 'personal:{name:"個人クレジット",desc:"Kitsune のモデルクレジットです。すぐに使え、別途ログインする必要はありません。",signedOut:"ログインすると使えます",',
+    replace: 'personal:{name:"個人クレジット",desc:"",signedOut:"",',
+    already: 'personal:{name:"個人クレジット",desc:"",signedOut:"",',
+  });
+  s = patchUnique(s, f, {
+    label: 'scrub cloudLockedReason (ja)',
+    find: 'cloudLockedReason:e=>e?"利用できる個人クレジットがまだありません":"ログインすると個人クレジットを利用できます",cloudLockedAction:e=>e?"プランを見る":"ログイン",',
+    replace: 'cloudLockedReason:()=>"",cloudLockedAction:()=>"",',
+    already: 'cloudLockedReason:()=>"",cloudLockedAction:()=>"",',
+  });
+  s = patchUnique(s, f, {
+    label: 'scrub cloudLockedReason (zh)',
+    find: 'cloudLockedReason:t=>t?"还没有可用的个人额度":"登录后可用个人额度",cloudLockedAction:t=>t?"查看套餐":"登录",',
+    replace: 'cloudLockedReason:()=>"",cloudLockedAction:()=>"",',
+    already: 'cloudLockedReason:()=>"",cloudLockedAction:()=>"",',
+  });
+  s = patchUnique(s, f, {
+    label: 'scrub cloudLockedReason (en)',
+    find: 'cloudLockedReason:t=>t?"No personal credit available yet":"Log in to use personal credit",cloudLockedAction:t=>t?"See plans":"Log in",',
+    replace: 'cloudLockedReason:()=>"",cloudLockedAction:()=>"",',
+    already: 'cloudLockedReason:()=>"",cloudLockedAction:()=>"",',
+  });
+
+  // Physically delete dead platform-login / Personal-Plus / deviceConfirm / signOutAll / collab-invite / collab-link i18n keys (zh/en)
+  // Keep deleteAccount.err.noEmail (handled above by patchOnce) and keep third-party CLI hub.* / src.account.* intact.
+  s = deleteI18nEntries(s, f, {
+    label: 'delete dead platform-login and Personal-Plus i18n keys (zh/en)',
+    prefixes: [
+      'pplus.',
+      'traffic.scopeSignedOut',
+      'deviceConfirm.',
+      'signOutAll.',
+      'account.me.',
+      'account.seats.',
+      'account.redeem.',
+      'deleteAccount.err.',
+      'collab.invite.',
+      'collab.link.',
+      'conn.pair.',
+      'cloudHint.desk.body',
+    ],
+    exact: [
+      'reauth.signedOut',
+      'leaderboard.sync.signedOut',
+      'chat.staff.faceDraw.signedOut',
+      'conn.ssh.setup.loginNone',
+      'connAcc.signedOut',
+      'plus.trial.err.signed_out',
+      'docs.guest.signInBody',
+      'docs.guest.shareSignedIn',
+      'docs.share.openSignedIn',
+      'docs.share.openSignedInSub',
+    ],
+    exclude: ['deleteAccount.err.noEmail'],
+  });
+
   return s;
 });
 
@@ -1411,6 +1808,84 @@ editFile('assets/back-link-CjrrYOzb.js', (s, f) => {
       'options:h,align:"end",menuMinWidth:184,placeholder:s5(n,l.value,r),collapseWhenSingle:h.length<=1&&h[0]?.value!=="key-add",ariaLabel:`${Nt(e).label} · ${o?"额度来源":i?"支払い元":"Paying with"}`,onChange:v=>{v==="key-add"?n.keyAdd?.():n.choose(e,v,"card-agent")}',
   });
 
+  // Keep built-in social-data (Live Data) plugin, icon, catalog, usage tab, and toggle intact.
+  // Remove ONLY Personal Plus upsell modal/gating (dP) and the login-gated usage error box in ISe/PSe.
+  s = patchOnce(s, f, {
+    label: 'remove Personal Plus socialDataHeld/dP state in Extensions component',
+    find: 'L=oe(ve=>ve.hostState?.socialDataHeld==="personal-plus"),[J,V]=d.useState(!1),',
+    replace: '',
+    already: (x) => !x.includes('socialDataHeld==="personal-plus"'),
+  });
+  s = patchOnce(s, f, {
+    label: 'keep social-data card toggle unlocked without Personal Plus gating',
+    find: 'return ve.id==="social-data"?{...Oe,auth:{kind:"none"},on:D!==!1,...L?{offText:u("pplus.data.held")}:{},...h?{toggle:{disabled:D===void 0,onChange:_e=>_e&&L?V(!0):i.post({type:"setSocialData",enabled:_e})}}:{}}:{...Oe,auth:{kind:"none"},on:ve.id==="computer-use"?be?be.on:h:!0,...be&&h?{toggle:{busy:be.busy,onChange:be.set}}:{}}}),[s,$,D,L,i,h,l,u]),',
+    replace:
+      'return ve.id==="social-data"?{...Oe,auth:{kind:"none"},on:D!==!1,...h?{toggle:{disabled:D===void 0,onChange:_e=>i.post({type:"setSocialData",enabled:_e})}}:{}}:{...Oe,auth:{kind:"none"},on:ve.id==="computer-use"?be?be.on:h:!0,...be&&h?{toggle:{busy:be.busy,onChange:be.set}}:{}}}),[s,$,D,i,h,l]),',
+    already: 'return ve.id==="social-data"?{...Oe,auth:{kind:"none"},on:D!==!1,...h?{toggle:{disabled:D===void 0,onChange:_e=>i.post({type:"setSocialData",enabled:_e})}}:{}}:',
+  });
+  s = patchOnce(s, f, {
+    label: 'remove dP call site in Extensions overlays',
+    find: ',J&&t.jsx(dP,{from:"list",t:u,locale:l,onClose:()=>V(!1)})',
+    replace: '',
+    already: (x) => !x.includes('t.jsx(dP,'),
+  });
+  s = patchOnce(s, f, {
+    label: 'remove Personal Plus socialDataHeld/dP state in yRe',
+    find: 'l=oe(H=>H.hostState?.socialDataHeld==="personal-plus"),[c,u]=d.useState(!1),',
+    replace: '',
+    already: (x) => !x.includes('hostState?.socialDataHeld==="personal-plus"'),
+  });
+  s = patchOnce(s, f, {
+    label: 'remove Personal Plus banner from yRe card',
+    find: ',l&&t.jsxs("div",{className:"mt-1.5 text-[12.5px] text-fg-4","data-social-held":"",children:[r("pplus.data.held"),!a&&t.jsxs("button",{type:"button",className:"ml-2 font-medium text-[var(--brand-cta-ink,var(--th-accent))] hover:underline",onClick:()=>u(!0),"data-action":"open-live-data-pplus",children:[r("pplus.data.open")," ›"]})]})',
+    replace: '',
+    already: (x) => !x.includes('"data-social-held"'),
+  });
+  s = patchOnce(s, f, {
+    label: 'keep yRe social-data toggle unlocked without Personal Plus gating',
+    find: 'onChange:H=>H&&l?u(!0):e.post({type:"setSocialData",enabled:H}),label:C(s,"全网数据","Live Data","Live Data")}),c&&t.jsx(dP,{from:"page",t:r,locale:s,onClose:()=>u(!1)})',
+    replace: 'onChange:H=>e.post({type:"setSocialData",enabled:H}),label:C(s,"全网数据","Live Data","Live Data")})',
+    already: 'onChange:H=>e.post({type:"setSocialData",enabled:H}),label:C(s,"全网数据","Live Data","Live Data")})',
+  });
+  s = deleteFunctionByPrefix(s, f, {
+    label: 'delete dP Personal Plus modal declaration',
+    prefix: 'function dP({from:e,t:n,locale:s,onClose:a}){',
+    already: (x) => !x.includes('function dP('),
+  });
+  s = patchOnce(s, f, {
+    label: 'remove signed_out login wording from ISe',
+    find: 'function ISe(e,n){return e==="signed_out"?C(n,"登录后可查看用量。","Sign in to view usage.","使用量を見るにはログインしてください。"):e==="no_answer"',
+    replace: 'function ISe(e,n){return e==="no_answer"',
+    already: 'function ISe(e,n){return e==="no_answer"',
+  });
+  s = patchOnce(s, f, {
+    label: 'render empty usage state $Se instead of login error box in PSe',
+    find: 'if(!p)return t.jsx(Gr,{children:t.jsxs("div",{className:"flex items-center justify-between gap-3 px-4 py-3.5","data-social-usage-error":o.errorCode??"",',
+    replace:
+      'if(!p)return o.errorCode==="signed_out"||o.errorCode==="unsupported"?t.jsx($Se,{days:s,locale:a}):t.jsx(Gr,{children:t.jsxs("div",{className:"flex items-center justify-between gap-3 px-4 py-3.5","data-social-usage-error":o.errorCode??"",',
+    already: 'if(!p)return o.errorCode==="signed_out"||o.errorCode==="unsupported"?t.jsx($Se,{days:s,locale:a}):t.jsx(Gr,{',
+  });
+
+  // Delete platform sign-in error cases in YE (keep connector OAuth & Weixin intact)
+  s = patchOnce(s, f, {
+    label: 'delete YE mfa-expired case',
+    find: /case"mfa-expired":return r\("[^"]+","[^"]+","[^"]+"\);/,
+    replace: '',
+    already: (x) => !x.includes('case"mfa-expired":'),
+  });
+  s = patchOnce(s, f, {
+    label: 'delete YE not-signed-in case',
+    find: /case"not-signed-in":return r\("[^"]+","[^"]+","[^"]+"\);/,
+    replace: '',
+    already: (x) => !x.includes('case"not-signed-in":'),
+  });
+  s = patchOnce(s, f, {
+    label: 'delete YE device-confirm-expired case',
+    find: /case"device-confirm-expired":return r\("[^"]+","[^"]+","[^"]+"\);/,
+    replace: '',
+    already: (x) => !x.includes('case"device-confirm-expired":'),
+  });
+
   return s;
 });
 
@@ -1442,6 +1917,23 @@ editFile('assets/index-DFuHRs7B.js', (s, f) => {
     replace: 'od=/^[A-Za-z0-9][A-Za-z0-9-]{0,38}\\/[A-Za-z0-9._-]{1,100}$/,id=""',
     already: 'od=/^[A-Za-z0-9][A-Za-z0-9-]{0,38}\\/[A-Za-z0-9._-]{1,100}$/,id=""',
   });
+  for (const tok of [
+    'A as RH,',
+    'RH as AccountAuthSection,',
+    'p as UH,',
+    'UH as LockedSection,',
+    'c as aW,',
+    'aW as SignOutEverywhere,',
+    'q as CW,',
+    'CW as lockedSectionCopy,',
+  ]) {
+    s = patchOnce(s, f, {
+      label: `remove dead barrel re-export ${tok}`,
+      find: tok,
+      replace: '',
+      already: (x) => !x.includes(tok),
+    });
+  }
   return s;
 });
 
@@ -1482,6 +1974,77 @@ editFile('assets/file-shell-CW3wt3fQ.js', (s, f) => {
     replace: '"invp.remind.client":""',
     already: '"invp.remind.client":""',
   });
+  s = deleteI18nEntries(s, f, {
+    label: 'delete platform login i18n keys (zh/en)',
+    exact: [
+      'card.signInBenefit',
+      'card.signIn',
+      'card.accountMenu',
+      'reauth.signedOut',
+      'settings.locked.hint',
+      'labs.lb.signedOut',
+      'labs.lb.signIn',
+      'help.appealSignIn',
+      'invp.signedOut',
+      'invp.remind.onboard',
+      'cfg.privacy.desc',
+      'privacy.doorHint',
+      'conn.stuck.signedOut',
+    ],
+  });
+  return s;
+});
+
+editFile('assets/i18n-ja-gfgBqKsF.js', (s, f) =>
+  deleteI18nEntries(s, f, {
+    label: 'delete platform login i18n keys (ja)',
+    exact: [
+      'card.signInBenefit',
+      'card.signIn',
+      'card.accountMenu',
+      'settings.locked.hint',
+      'labs.lb.signedOut',
+      'labs.lb.signIn',
+      'cfg.privacy.desc',
+      'privacy.doorHint',
+      'conn.stuck.signedOut',
+    ],
+  }),
+);
+
+editFile('assets/feedback-i18n-ja-BXUzCpfc.js', (s, f) =>
+  deleteI18nEntries(s, f, {
+    label: 'delete help.appealSignIn (ja)',
+    exact: ['help.appealSignIn'],
+  }),
+);
+
+editFile('assets/words-ja-IrSt7vSc.js', (s, f) =>
+  deleteI18nEntries(s, f, {
+    label: 'delete docs guest/share sign-in keys (ja)',
+    exact: [
+      'docs.guest.signInTitle',
+      'docs.guest.signInBody',
+      'docs.guest.shareSignedIn',
+      'docs.share.openSignedIn',
+      'docs.share.openSignedInSub',
+    ],
+  }),
+);
+
+editFile('assets/aux-app-B4EXRWMo.js', (s, f) => {
+  s = patchOnce(s, f, {
+    label: 'delete spaceGone/signIn keys (zh/en/ja)',
+    find: /spaceGone:"[^"]*",signIn:"[^"]*",/g,
+    replace: '',
+    already: (x) => !x.includes('spaceGone:"') && !x.includes('signIn:"'),
+  });
+  s = patchOnce(s, f, {
+    label: 'remove signIn and spaceGone branches in aux-app main',
+    find: 'j?b?s.jsx(I,{title:f,text:r("signIn"),children:n}):N?s.jsx(I,{title:f,text:r(S?"slow":"connecting"),busy:!0,children:S&&n}):p?s.jsx(Y,{id:t,from:d==="launcher"?"installed":"window"}):s.jsxs(I,{title:f,text:r("gone"),children:[n,u]}):s.jsxs(I,{title:f,text:r("spaceGone"),children:[n,u]})',
+    replace: 'j?N?s.jsx(I,{title:f,text:r(S?"slow":"connecting"),busy:!0,children:S&&n}):p?s.jsx(Y,{id:t,from:d==="launcher"?"installed":"window"}):s.jsxs(I,{title:f,text:r("gone"),children:[n,u]}):s.jsxs(I,{title:f,text:r("gone"),children:[n,u]})',
+    already: (x) => !x.includes('r("signIn")') && !x.includes('r("spaceGone")'),
+  });
   return s;
 });
 
@@ -1498,6 +2061,32 @@ editFile('assets/index-BcOibvcg.js', (s, f) => {
     replace: '"deleteAccount.err.noEmail":"ローカル版ではアカウント削除は利用できません。"',
     already: '"deleteAccount.err.noEmail":"ローカル版ではアカウント削除は利用できません。"',
   });
+  s = deleteI18nEntries(s, f, {
+    label: 'delete dead platform-login and Personal-Plus i18n keys (ja)',
+    prefixes: [
+      'pplus.',
+      'traffic.scopeSignedOut',
+      'deviceConfirm.',
+      'signOutAll.',
+      'account.me.',
+      'account.seats.',
+      'account.redeem.',
+      'deleteAccount.err.',
+      'collab.invite.',
+      'collab.link.',
+      'conn.pair.',
+      'cloudHint.desk.body',
+    ],
+    exact: [
+      'reauth.signedOut',
+      'leaderboard.sync.signedOut',
+      'chat.staff.faceDraw.signedOut',
+      'conn.ssh.setup.loginNone',
+      'connAcc.signedOut',
+      'plus.trial.err.signed_out',
+    ],
+    exclude: ['deleteAccount.err.noEmail'],
+  });
   return s;
 });
 
@@ -1513,6 +2102,10 @@ editFile('assets/invite-program-i18n-ja-BBrQ5pxn.js', (s, f) => {
     find: /"invp\.remind\.client":`Kitsune に登録したのに、まだデスクトップアプリをインストールしていないみたいですね。[^`]+`/,
     replace: '"invp.remind.client":""',
     already: '"invp.remind.client":""',
+  });
+  s = deleteI18nEntries(s, f, {
+    label: 'delete invp.signedOut/invp.remind.onboard (ja)',
+    exact: ['invp.signedOut', 'invp.remind.onboard'],
   });
   return s;
 });
@@ -1542,12 +2135,73 @@ editFile('assets/settings-modal-CejBoFnQ.js', (s, f) => {
     throw new Error(`[purify-renderer] Version anchor matched multiple times in ${f}`);
   }
   const target = `title:"Kitsune v${rootPkgVersion}"`;
-  return patchOnce(s, f, {
+  s = patchOnce(s, f, {
     label: 'sync Kitsune version title with root package.json',
     find: /title:"Kitsune v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?"/,
     replace: () => target,
     already: target,
   });
+
+  // Physically delete dead locked-section/desktop-app login imports & social-data wiring
+  for (const imp of ['A as Tt,', 'c as _t,', 'p as Qt,', 'q as Zt,', 'P as rs,']) {
+    s = patchOnce(s, f, {
+      label: `remove unused import ${imp}`,
+      find: imp,
+      replace: '',
+      already: (x) => !x.includes(imp),
+    });
+  }
+  s = patchOnce(s, f, {
+    label: 'remove signOutAll _t usage',
+    find: ',n.login.canLogoutAll&&e.jsx(_t,{client:s,t})',
+    replace: '',
+    already: (x) => !x.includes('e.jsx(_t,'),
+  });
+  s = patchOnce(s, f, {
+    label: 'remove platform login card Tt usage',
+    find: 'e.jsx(Tt,{client:i,t,locale:n,toast:a}),',
+    replace: '',
+    already: (x) => !x.includes('e.jsx(Tt,'),
+  });
+  s = patchOnce(s, f, {
+    label: 'remove settings sidebar lock flag, title, and lock styling',
+    find: /const u=(?:!1|rs\.has\(f\)&&r),m=!t&&s===h,x=be\(f\),j=h==="space"\?o\?\.spaceName\?\?null:x&&o\?o\.counts\[x\]\?\?null:null;return e\.jsxs\("button",\{type:"button","data-settings-page":h,onClick:\(\)=>\{te\("rail"\),c\(f\)\},"aria-current":m,title:(?:void 0|u\?l\("settings\.locked\.hint"\):void 0),className:V\("tap flex h-8 w-full shrink-0 items-center gap-2 rounded-md px-2 text-left text-\[13\.5px\]",m\?"bg-fg font-medium text-\[var\(--surface-0\)\]":u\?"text-fg-5 hover:bg-\[var\(--th-selected-bg\)\] hover:text-fg-3":"text-fg-3 hover:bg-\[var\(--th-selected-bg\)\] hover:text-fg-2"\),/,
+    replace:
+      'const m=!t&&s===h,x=be(f),j=h==="space"?o?.spaceName??null:x&&o?o.counts[x]??null:null;return e.jsxs("button",{type:"button","data-settings-page":h,onClick:()=>{te("rail"),c(f)},"aria-current":m,className:V("tap flex h-8 w-full shrink-0 items-center gap-2 rounded-md px-2 text-left text-[13.5px]",m?"bg-fg font-medium text-[var(--surface-0)]":"text-fg-3 hover:bg-[var(--th-selected-bg)] hover:text-fg-2"),',
+    already: (x) => !x.includes('rs.has(f)') && !x.includes('const u=!1,'),
+  });
+  s = patchOnce(s, f, {
+    label: 'simplify sidebar label/count classes after lock removal',
+    find: 'e.jsx("span",{className:j&&!u?"shrink-0":"min-w-0 flex-1 truncate",children:l(ie[h])}),j&&!u&&e.jsx("span",',
+    replace: 'e.jsx("span",{className:j?"shrink-0":"min-w-0 flex-1 truncate",children:l(ie[h])}),j&&e.jsx("span",',
+    already: 'e.jsx("span",{className:j?"shrink-0":"min-w-0 flex-1 truncate",children:l(ie[h])}),j&&e.jsx("span",',
+  });
+  s = patchOnce(s, f, {
+    label: 'delete settings.locked.hint lock icon JSX',
+    find: ',u&&e.jsx("span",{className:"ml-auto shrink-0 text-fg-5","aria-label":l("settings.locked.hint"),children:e.jsx(wa,{})})',
+    replace: '',
+    already: (x) => !x.includes('settings.locked.hint'),
+  });
+  s = patchOnce(s, f, {
+    label: 'delete privacy.doorHint span JSX',
+    find: ',e.jsx("span",{className:"block truncate text-[12px] leading-4 text-fg-5",children:s("privacy.doorHint")})',
+    replace: '',
+    already: (x) => !x.includes('privacy.doorHint'),
+  });
+  s = patchOnce(s, f, {
+    label: 'bypass rs.has(v)&&S sign-in gate in settings content pane',
+    find: '):rs.has(v)&&S?e.jsx(Qt,{copy:Zt(v,a),onSignIn:()=>c("account")}):Ls()})',
+    replace: '):Ls()})',
+    already: 'count:y=>Qe(n,y,M)}}):Ls()})',
+  });
+  s = patchOnce(s, f, {
+    label: 'delete labs.lb.signedOut and labs.lb.signIn branch',
+    find: /:r\.reason==="signed_out"\?j=(?:null|\{state:"signed-out",text:s\("labs\.lb\.signedOut"\),\.\.\.n\?\{action:\{label:s\("labs\.lb\.signIn"\),onClick:\(\)=>n\("account"\)\}\}:\{\}\}):r\.load==="failed"/,
+    replace: ':r.load==="failed"',
+    already: (x) => !x.includes('r.reason==="signed_out"'),
+  });
+
+  return s;
 });
 
 // ---------------------------------------------------------------------------

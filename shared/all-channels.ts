@@ -1,5 +1,5 @@
 /**
- * Complete workbench `jay:*` IPC channel table (222 entries across 33 domains).
+ * Complete workbench `jay:*` IPC channel table (220 entries across 33 domains).
  *
  * The Electron shell registers inert safe stubs for channels not backed by active
  * handlers so the workbench renderer never hangs on unresolved invoke() calls.
@@ -67,7 +67,6 @@ export const ALL_JAY_CHANNELS = [
   'jay:chat:machine-opened',
   'jay:chat:open-link',
   'jay:chat:open-machine',
-  'jay:chat:rental-link',
   'jay:chat:screen-access',
   'jay:chat:withdraw',
   'jay:clipboard:file-paths',
@@ -135,7 +134,6 @@ export const ALL_JAY_CHANNELS = [
   'jay:remote-ssh:disconnect',
   'jay:remote-ssh:has-public-key',
   'jay:remote-ssh:list',
-  'jay:remote-ssh:local-auth-change',
   'jay:remote-ssh:log',
   'jay:remote-ssh:private-keys',
   'jay:remote-ssh:probe-target',
@@ -236,9 +234,9 @@ export const CHANNEL_DOMAINS: Record<string, number> = {
   'shot': 28,
   'window': 27,
   'browser': 27,
-  'remote-ssh': 21,
+  'remote-ssh': 20,
   'island': 14,
-  'chat': 12,
+  'chat': 11,
   'updates': 9,
   'app-install': 9,
   'channels': 9,

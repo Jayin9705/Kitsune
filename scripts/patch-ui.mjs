@@ -1263,6 +1263,36 @@ editRendererFile('assets/desktop-app-CxaLn7oG.js', (s, f) => {
       '/*kitsune-ws-memory-door-v1*/d=(x,h,f,b)=>{const v=l&&(c===x);return t.jsx("button",{type:"button",className:"mx-side-door","data-on":v?"":void 0,"aria-pressed":v,"aria-label":f,title:b,onClick:()=>u3(x),"data-mx-side-door":`ws-${x}`,children:h},x)},p=n("m.workspace.files"),m=n("m.workspace.git"),g=n("m.workspace.artifacts");return t.jsxs(t.Fragment,{children:[d("files",t.jsx(dk,{size:20}),p,tm(p,"files.toggle")),d("memory",null,n("m.workspace.memory")||"Memory",n("m.workspace.memory")||"Memory"),o&&d("changes",t.jsx(uk,{size:20}),m,m),r>0&&d("artifacts",t.jsx(L2,{size:20}),g,g)]})}',
     already: '/*kitsune-ws-memory-door-v1*/',
   });
+  s = patchOnce(s, f, {
+    label: 'remove .mx-col-space indicator slot from O_ (.mx-col-head)',
+    find: 'children:d("m.local.sessions")}),o&&t.jsx("div",{className:"mx-col-space",children:o}),t.jsx("div",{className:"mx-col-acts no-drag"',
+    replace: 'children:d("m.local.sessions")}),t.jsx("div",{className:"mx-col-acts no-drag"',
+    already: 'children:d("m.local.sessions")}),t.jsx("div",{className:"mx-col-acts no-drag"',
+  });
+  s = patchOnce(s, f, {
+    label: 'remove caption:XV mount from messengerRail',
+    find: 'space:t.jsx(H0,{t:e,rail:!0}),caption:t.jsx(XV,{}),tools:t.jsx(dj,{t:e})',
+    replace: 'space:t.jsx(H0,{t:e,rail:!0}),caption:null,tools:t.jsx(dj,{t:e})',
+    already: 'space:t.jsx(H0,{t:e,rail:!0}),caption:null,tools:t.jsx(dj,{t:e})',
+  });
+  s = patchOnce(s, f, {
+    label: 'remove y7 space-caption portal into Lt.caption',
+    find: 'Lt.line),Lt.caption&&xt.createPortal(t.jsx(y7,{view:E,current:se,showLocal:Sa}),Lt.caption),Lt.section&&',
+    replace: 'Lt.line),Lt.section&&',
+    already: 'Lt.line),Lt.section&&',
+  });
+  s = patchOnce(s, f, {
+    label: 'delete dead y7 space-caption component (● 本机)',
+    find: 'function y7({view:e,current:n,showLocal:s}){if(e.kind==="local"&&!s&&!e.stateText)return null;const a=e.state==="failed"?"var(--th-err)":e.state==="degraded"?"var(--th-badge-warn-text)":"var(--th-ok)";return t.jsxs("span",{className:"flex min-w-0 items-center gap-[5px] text-[12px] leading-4 text-fg-4","data-space-caption":e.state,children:[t.jsx("span",{"aria-hidden":"true",className:"size-1.5 shrink-0 rounded-full",style:{background:a}}),t.jsx("span",{className:P("min-w-0 truncate",e.kind==="remote"&&"font-mono"),"data-tip-clip":"",title:n.name,children:n.name}),e.stateText&&t.jsxs("span",{className:"shrink-0",style:{color:a},children:["· ",e.stateText]})]})}let Us={collabSlot:null,attach:null};',
+    replace: 'let Us={collabSlot:null,attach:null};',
+    already: 'i??"text-fg-4"),children:["· ",e.stateText]})]})}let Us={collabSlot:null,attach:null};',
+  });
+  s = patchOnce(s, f, {
+    label: 'delete dead XV caption ref component',
+    find: 'function XV(){return t.jsx("span",{ref:Ze.setCaption,className:"flex min-w-0"})}const W0=',
+    replace: 'const W0=',
+    already: 'ref:Ze.setSection})}),document.body)]})}const W0=',
+  });
   s = patchV4DesktopApp(s, f, { patchOnce, stats, rootDir: root });
   return s;
 });
@@ -1337,14 +1367,15 @@ editRendererFile('assets/reading-zoom-qwdZ1T5c.js', (s, f) => {
     already: 'B1=["tasks","items","workspaces","extensions","dispatch"]',
   });
   s = patchOnce(s, f, {
-    label: 'set rail order/pinnable sets (tasks+items default, no docs, dispatch in More) and migrate -> portable.v5',
+    label: 'set rail order/pinnable sets (tasks default, items+dispatch in More, no docs) and migrate -> portable.v6',
     find: [
       'const eu=["items","docs","workspaces","extensions"],ZE=new Set(["items","docs","workspaces","extensions"]),Ws=["tasks"],QE=[...Ws,...eu],AT=["items","docs","workspaces","extensions"],ia=[...Ws,...AT],TT=["items","docs","workspaces","extensions"],yg=["tasks","items","docs","workspaces","extensions"],Jl=5,MT=["tasks","items","docs","workspaces","extensions"],tu="jay.messenger.rail.portable.v3",vg="jay.messenger.railPins.portable.v3",su="jay.messenger.bar.portable.v3",jg="jay.messenger.barPins.portable.v3"',
       'const eu=["items","docs","workspaces","extensions","dispatch"],ZE=new Set(["items","docs","workspaces","extensions","dispatch"]),Ws=["tasks"],QE=[...Ws,...eu],AT=["items","docs","workspaces","extensions","dispatch"],ia=[...Ws,...AT],TT=["items","docs","workspaces","extensions","dispatch"],yg=["tasks","items","docs","workspaces","extensions","dispatch"],Jl=5,MT=["tasks","items","docs","workspaces","extensions","dispatch"],tu="jay.messenger.rail.portable.v4",vg="jay.messenger.railPins.portable.v4",su="jay.messenger.bar.portable.v4",jg="jay.messenger.barPins.portable.v4"',
+      'const eu=["items","workspaces","extensions","dispatch"],ZE=new Set(["items","workspaces","extensions","dispatch"]),Ws=["tasks"],QE=[...Ws,...eu],AT=["items"],ia=[...Ws,...AT],TT=["items"],yg=["tasks","items","workspaces","extensions","dispatch"],Jl=5,MT=["tasks","items","workspaces","extensions","dispatch"],tu="jay.messenger.rail.portable.v5",vg="jay.messenger.railPins.portable.v5",su="jay.messenger.bar.portable.v5",jg="jay.messenger.barPins.portable.v5"',
     ],
     replace:
-      'const eu=["items","workspaces","extensions","dispatch"],ZE=new Set(["items","workspaces","extensions","dispatch"]),Ws=["tasks"],QE=[...Ws,...eu],AT=["items"],ia=[...Ws,...AT],TT=["items"],yg=["tasks","items","workspaces","extensions","dispatch"],Jl=5,MT=["tasks","items","workspaces","extensions","dispatch"],tu="jay.messenger.rail.portable.v5",vg="jay.messenger.railPins.portable.v5",su="jay.messenger.bar.portable.v5",jg="jay.messenger.barPins.portable.v5"',
-    already: 'tu="jay.messenger.rail.portable.v5",vg="jay.messenger.railPins.portable.v5"',
+      'const eu=["items","workspaces","extensions","dispatch"],ZE=new Set(["items","workspaces","extensions","dispatch"]),Ws=["tasks"],QE=[...Ws,...eu],AT=[],ia=[...Ws,...AT],TT=[],yg=["tasks","items","workspaces","extensions","dispatch"],Jl=5,MT=["tasks","items","workspaces","extensions","dispatch"],tu="jay.messenger.rail.portable.v6",vg="jay.messenger.railPins.portable.v6",su="jay.messenger.bar.portable.v6",jg="jay.messenger.barPins.portable.v6"',
+    already: 'tu="jay.messenger.rail.portable.v6",vg="jay.messenger.railPins.portable.v6"',
   });
   s = patchOnce(s, f, {
     label: 'suppress DT() legacy rail migration hint popup (CP)',
@@ -1406,6 +1437,12 @@ editRendererFile('assets/reading-zoom-qwdZ1T5c.js', (s, f) => {
     ],
     replace: 'b=(r==="extensions"||r==="apps"||r==="dispatch")&&!c||BA(g,y,w),v=!b&&y',
     already: 'b=(r==="extensions"||r==="apps"||r==="dispatch")&&!c||BA(g,y,w),v=!b&&y',
+  });
+  s = patchOnce(s, f, {
+    label: 'remove .mx-col-space indicator slot from UF (.mx-col-head)',
+    find: 'children:r==="docs"?o("docs.place"):a(C$[r])}),e&&t.jsx("div",{className:"mx-col-space",children:e}),t.jsxs("div",{className:"mx-col-acts no-drag"',
+    replace: 'children:r==="docs"?o("docs.place"):a(C$[r])}),t.jsxs("div",{className:"mx-col-acts no-drag"',
+    already: 'children:r==="docs"?o("docs.place"):a(C$[r])}),t.jsxs("div",{className:"mx-col-acts no-drag"',
   });
   s = patchOnce(s, f, {
     label: 'remove task filter button (f$) from .mx-col-head so tasks header has only + and fold',
@@ -2876,7 +2913,15 @@ editRendererFile('assets/index-Y0VoBNNF.css', (s) => {
       break;
     }
   }
-  const base = prevIdx !== -1 ? withoutBlocks.slice(0, prevIdx).trimEnd() : withoutBlocks.trimEnd();
+  const baseRaw = prevIdx !== -1 ? withoutBlocks.slice(0, prevIdx).trimEnd() : withoutBlocks.trimEnd();
+  const base = patchOnce(baseRaw, 'assets/index-Y0VoBNNF.css', {
+    label: 'delete .mx-col-space CSS and tighten .mx-col-head bottom margin',
+    find: '.mx-col-head{flex-shrink:0;align-items:center;gap:8px;height:44px;margin:8px 0 20px;padding:0 10px 0 20px;display:flex;position:relative}.mx-col-space{white-space:nowrap;min-width:0;display:flex;position:absolute;top:38px;left:20px;right:14px;overflow:hidden}',
+    replace:
+      '.mx-col-head{flex-shrink:0;align-items:center;gap:8px;height:44px;margin:8px 0 8px;padding:0 10px 0 20px;display:flex;position:relative}',
+    already:
+      '.mx-col-head{flex-shrink:0;align-items:center;gap:8px;height:44px;margin:8px 0 8px;padding:0 10px 0 20px;display:flex;position:relative}',
+  });
   const withFooter = base + '\n' + CSS_BLOCK;
   const withWorklog = spliceWorklogCss(withFooter, worklogCss);
   const withExtras = spliceExtrasCss(withWorklog, extrasCss);
