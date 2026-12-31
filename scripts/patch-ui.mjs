@@ -99,6 +99,9 @@ import {
   stripV4CssBlock,
   syncV4Fonts,
 } from './v4-design-patch.mjs';
+import { patchDocumentActionsForFile } from './patch-document-actions.mjs';
+import { patchLocalOwnerForFile } from './patch-local-owner.mjs';
+import { patchBotsForFile } from './patch-bots.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const customVendorEnv = process.env.KITSUNE_VENDOR_DIR ? path.resolve(process.env.KITSUNE_VENDOR_DIR) : null;
@@ -1009,6 +1012,9 @@ editRendererFile('assets/triage-pending-lCQ0IVcJ.js', (s, f) => {
       'approvalPlan:"Read-only",approvalPlanHint:"",approvalAuto:"Ask",approvalAutoHint:"",approvalAcceptEdits:"Auto Edit",approvalAcceptEditsHint:"",approvalWorkspace:"Workspace",approvalWorkspaceHint:"",approvalBypass:"Full",approvalBypassHint:"",',
     already: 'approvalPlan:"Read-only",',
   });
+  s = patchDocumentActionsForFile(s, f, { patchOnce, stats });
+  s = patchLocalOwnerForFile(s, f, { patchOnce, stats });
+  s = patchBotsForFile(s, f, { patchOnce, stats }); // Backend companion: patchBotsServerMain() for vendor/server-main.cjs
   return s;
 });
 
@@ -1294,6 +1300,7 @@ editRendererFile('assets/desktop-app-CxaLn7oG.js', (s, f) => {
     already: 'ref:Ze.setSection})}),document.body)]})}const W0=',
   });
   s = patchV4DesktopApp(s, f, { patchOnce, stats, rootDir: root });
+  s = patchBotsForFile(s, f, { patchOnce, stats });
   return s;
 });
 
@@ -1377,6 +1384,28 @@ editRendererFile('assets/reading-zoom-qwdZ1T5c.js', (s, f) => {
       'const eu=["items","workspaces","extensions","dispatch"],ZE=new Set(["items","workspaces","extensions","dispatch"]),Ws=["tasks"],QE=[...Ws,...eu],AT=[],ia=[...Ws,...AT],TT=[],yg=["tasks","items","workspaces","extensions","dispatch"],Jl=5,MT=["tasks","items","workspaces","extensions","dispatch"],tu="jay.messenger.rail.portable.v6",vg="jay.messenger.railPins.portable.v6",su="jay.messenger.bar.portable.v6",jg="jay.messenger.barPins.portable.v6"',
     already: 'tu="jay.messenger.rail.portable.v6",vg="jay.messenger.railPins.portable.v6"',
   });
+  // Kitsune: surface docs (文档) and bots (contacts -> 机器人) in the rail "More" menu.
+  // `eu` is the pinnable place whitelist; `QE=[...Ws,...eu]` feeds the More popover.
+  // Real bot/assistant management + DM chats are unblocked by patchBotsForFile().
+  s = patchOnce(s, f, {
+    label: 'add docs to rail pinnable whitelist (eu/ZE)',
+    find: [
+      'const eu=["items","workspaces","extensions","dispatch"],ZE=new Set(["items","workspaces","extensions","dispatch"]),Ws=["tasks"],QE=[...Ws,...eu],AT=[],ia=[...Ws,...AT],TT=[],yg=["tasks","items","workspaces","extensions","dispatch"]',
+      'const eu=["items","workspaces","extensions","dispatch","contacts","docs"],ZE=new Set(["items","workspaces","extensions","dispatch","contacts","docs"]),Ws=["tasks"],QE=[...Ws,...eu],AT=[],ia=[...Ws,...AT],TT=[],yg=["tasks","items","workspaces","extensions","dispatch"]',
+    ],
+    replace:
+      'const eu=["items","workspaces","extensions","dispatch","docs"],ZE=new Set(["items","workspaces","extensions","dispatch","docs"]),Ws=["tasks"],QE=[...Ws,...eu],AT=[],ia=[...Ws,...AT],TT=[],yg=["tasks","items","workspaces","extensions","dispatch"]',
+    already: 'const eu=["items","workspaces","extensions","dispatch","docs',
+  });
+  // `docs` was gated behind `h = So()` (host.spaceDocs), which is false on a local
+  // portable install -> the docs entry never entered yF() at all. Make it unconditional.
+  s = patchOnce(s, f, {
+    label: 'always expose docs place in yF (drop spaceDocs gate)',
+    find: '...h?[{id:"docs",label:r("docs.place"),icon:t.jsx(xs,{...b})}]:[],',
+    replace: '{id:"docs",label:r("docs.place"),icon:t.jsx(xs,{...b})},',
+    already: '{id:"docs",label:r("docs.place"),icon:t.jsx(xs,{...b})},',
+  });
+  s = patchBotsForFile(s, f, { patchOnce, stats });
   s = patchOnce(s, f, {
     label: 'suppress DT() legacy rail migration hint popup (CP)',
     find: 'function DT(){const e=Sg();if(e){let n=!1;try{n=ie().getItem(Vl)==="owed"}catch{}return{rail:e,hint:n}}const s=OT();on(ia);try{ie().setItem(Vl,s?"owed":"seen")}catch{}return{rail:[...ia],hint:s}}',
@@ -1507,6 +1536,7 @@ editRendererFile('assets/i18n-ja-D3POLEzl.js', (s, f) => {
     replace: '"m.tab.extensions":"プラグイン","m.tab.dispatch":"エージェント連携"',
     already: '"m.tab.dispatch":"エージェント連携"',
   });
+  s = patchBotsForFile(s, f, { patchOnce, stats });
   return s;
 });
 
