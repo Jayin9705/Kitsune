@@ -417,7 +417,7 @@ function VersionUpdateCard({ fallbackVersion, t, onRelaunch }: UpdateCardProps):
     [fallbackVersion, flashSaved, mirrorDraft],
   );
 
-  const displayVersion = status.currentVersion || fallbackVersion || '1.2.16';
+  const displayVersion = status.currentVersion || fallbackVersion || '1.2.17';
   const isChecking = checkingManual || status.phase === 'checking';
   const pct = typeof status.progress === 'number' ? Math.round(status.progress) : 0;
   const totalStr = formatBytes(status.totalBytes);
