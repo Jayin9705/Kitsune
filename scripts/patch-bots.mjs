@@ -341,12 +341,19 @@ export function patchBotsDesktopApp(src, relPath, { patchOnce }) {
 }
 
 export function patchBotsJa(src, relPath, { patchOnce }) {
-  return patchOnce(src, relPath, {
+  let out = patchOnce(src, relPath, {
     label: 'bots-ja-i18n-tab',
     find: '"m.tab.contacts":"メンバー"',
     replace: '"m.tab.contacts":"ボット"',
     already: '"m.tab.contacts":"ボット"',
   });
+  out = patchOnce(out, relPath, {
+    label: 'bots-ja-i18n-search',
+    find: '"m.search.contacts":"アシスタントとメンバーを検索"',
+    replace: '"m.search.contacts":"ボットとアシスタントを検索"',
+    already: '"m.search.contacts":"ボットとアシスタントを検索"',
+  });
+  return out;
 }
 
 export function patchBotsTriagePending(src, relPath, { patchOnce }) {

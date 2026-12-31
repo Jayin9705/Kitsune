@@ -102,6 +102,7 @@ import {
 import { patchDocumentActionsForFile } from './patch-document-actions.mjs';
 import { patchLocalOwnerForFile } from './patch-local-owner.mjs';
 import { patchBotsForFile } from './patch-bots.mjs';
+import { patchUsageStatsRenderer } from './patch-usage-stats.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const customVendorEnv = process.env.KITSUNE_VENDOR_DIR ? path.resolve(process.env.KITSUNE_VENDOR_DIR) : null;
@@ -1371,7 +1372,7 @@ editRendererFile('assets/reading-zoom-qwdZ1T5c.js', (s, f) => {
       'B1=["tasks","items","docs","workspaces","extensions","dispatch"]',
     ],
     replace: 'B1=["tasks","items","workspaces","extensions","dispatch"]',
-    already: 'B1=["tasks","items","workspaces","extensions","dispatch"]',
+    already: 'B1=["tasks","items","workspaces","extensions","dispatch"',
   });
   s = patchOnce(s, f, {
     label: 'set rail order/pinnable sets (tasks default, items+dispatch in More, no docs) and migrate -> portable.v6',
@@ -2727,6 +2728,9 @@ editRendererFile('assets/back-link-CjrrYOzb.js', (s, f) => {
     replace: '/*kitsune-home-heatmap-mount-v1*/t.jsx(kitsuneHomeHeatmapWrap,{compact:e,phone:k,workdir:v})',
     already: '/*kitsune-home-heatmap-mount-v1*/',
   });
+
+  // Usage stats HUD: turn==session labeling, live t/s real usage, friendly context-breakdown error.
+  s = patchUsageStatsRenderer(s, f, { patchOnce, stats });
 
   return s;
 });

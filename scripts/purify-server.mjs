@@ -11,6 +11,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { patchBotsServerMain } from './patch-bots.mjs';
+import { patchUsageStatsServer } from './patch-usage-stats.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const rootPkgPath = path.join(root, 'package.json');
@@ -4994,8 +4996,39 @@ export function purifyServerMainContent(original, targetVersion = rootPkgVersion
   report.platformLoginMessages =
     platformMsgUpdated > 0 ? `patched(${platformMsgUpdated}/${platformMsgPairs.length})` : 'already-patched';
 
+  // 6ai) Restore the local BOT/assistant flow on the backend: the renderer's
+  //      aUt table already treats `kitsune` as a full assistant agent, but the
+  //      server's Svc capability table still lacks `kitsune`, so assistants
+  //      running on the built-in agent are reported as `no-session` /
+  //      `unsupported` and cannot be created or used. Apply the companion
+  //      patch from scripts/patch-bots.mjs (idempotent).
+  const beforeBotsSvc = src;
+  src = patchBotsServerMainContent(src);
+  report.botsSvcKitsune = src !== beforeBotsSvc ? 'patched' : 'already-patched';
+
+  // 6aj) Usage stats: contextBreakdown must resume claude with the session's original
+  //      workdir recorded in the session store (not the drifted runtime workdir), otherwise
+  //      `claude -p --resume <sid>` exits 1 with "No conversation found with session ID".
+  //      Companion renderer patch: scripts/patch-usage-stats.mjs (patchUsageStatsRenderer).
+  const beforeUsageStats = src;
+  src = patchUsageStatsServer(src, 'server-main.cjs');
+  report.usageStatsBreakdownWorkdir = src !== beforeUsageStats ? 'patched' : 'already-patched';
+
   const changed = src !== original;
   return { src, changed, report };
+}
+
+function patchBotsServerMainContent(src) {
+  const patchOnce = (s, fileLabel, { label, find, replace, already }) => {
+    if (already && s.includes(already)) return s;
+    const idx = s.indexOf(find);
+    if (idx === -1) throw new Error(`Anchor not found for ${label} (${fileLabel})`);
+    if (s.indexOf(find, idx + 1) !== -1) {
+      throw new Error(`Anchor matched multiple times for ${label} (${fileLabel})`);
+    }
+    return s.slice(0, idx) + replace + s.slice(idx + find.length);
+  };
+  return patchBotsServerMain(src, 'server-main.cjs', { patchOnce });
 }
 
 function purifyServerMain() {

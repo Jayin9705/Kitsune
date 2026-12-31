@@ -464,11 +464,19 @@ export function formatOpenAiMessages(
   return out;
 }
 
+const ANTHROPIC_EPHEMERAL_CACHE = { type: 'ephemeral' } as const;
+// Anthropic allows at most 4 cache_control breakpoints per request.
+const ANTHROPIC_MAX_CACHE_BREAKPOINTS = 4;
+
+function withAnthropicCacheControl(block: Record<string, unknown>): Record<string, unknown> {
+  return { ...block, cache_control: { ...ANTHROPIC_EPHEMERAL_CACHE } };
+}
+
 export function formatAnthropicPayload(
   messages: Message[],
   tools: ToolDefinition[] | undefined,
   config: ModelConfig,
-  opts?: { includeThinking?: boolean },
+  opts?: { includeThinking?: boolean; cacheControl?: boolean },
 ): Record<string, unknown> {
   const systemParts: string[] = [];
   const anthropicMessages: Array<{ role: 'user' | 'assistant'; content: Array<Record<string, unknown>> }> =
@@ -564,8 +572,21 @@ export function formatAnthropicPayload(
     messages: anthropicMessages,
   };
 
+  // Prompt caching (Anthropic wire only): stable breakpoints on the system prompt, the last
+  // tool definition, and the end of the latest conversation prefix (≤4 total). Any message
+  // appended after that point then reuses the cached prefix.
+  const useCacheControl = opts?.cacheControl !== false;
+  let cacheBreakpoints = 0;
+  const takeBreakpoint = (): boolean =>
+    useCacheControl && cacheBreakpoints < ANTHROPIC_MAX_CACHE_BREAKPOINTS
+      ? (cacheBreakpoints++, true)
+      : false;
+
   if (systemParts.length > 0) {
-    payload.system = systemParts.join('\n\n');
+    const systemText = systemParts.join('\n\n');
+    payload.system = takeBreakpoint()
+      ? [{ type: 'text', text: systemText, cache_control: { ...ANTHROPIC_EPHEMERAL_CACHE } }]
+      : systemText;
   }
   if (thinkingCfg) {
     payload.thinking = {
@@ -576,11 +597,27 @@ export function formatAnthropicPayload(
     payload.temperature = config.temperature;
   }
   if (tools && tools.length > 0) {
-    payload.tools = tools.map((t) => ({
+    const toolDefs = tools.map((t) => ({
       name: t.name,
       description: t.description,
       input_schema: t.inputSchema,
     }));
+    if (takeBreakpoint()) {
+      toolDefs[toolDefs.length - 1] = withAnthropicCacheControl(
+        toolDefs[toolDefs.length - 1],
+      ) as (typeof toolDefs)[number];
+    }
+    payload.tools = toolDefs;
+  }
+
+  if (takeBreakpoint()) {
+    // Messages alternate user/assistant, so the latest prefix ends with a user or tool message.
+    const lastMsg = anthropicMessages[anthropicMessages.length - 1];
+    if (lastMsg && lastMsg.role === 'user' && lastMsg.content.length > 0) {
+      const lastBlock = lastMsg.content[lastMsg.content.length - 1];
+      // `text`, `image`, and `tool_result` blocks all accept cache_control.
+      lastMsg.content[lastMsg.content.length - 1] = withAnthropicCacheControl(lastBlock);
+    }
   }
 
   return payload;
@@ -1016,7 +1053,12 @@ async function streamAnthropic(opts: LlmRequestOptions): Promise<LlmResponse> {
   const { config, messages, tools, signal, callbacks } = opts;
   const fetchFn = opts.fetchImpl ?? globalThis.fetch;
   const endpoint = buildAnthropicEndpoint(config.baseUrl);
-  const payload = formatAnthropicPayload(messages, tools, config, { includeThinking: true });
+  let includeThinking = true;
+  let includeCacheControl = true;
+  let payload = formatAnthropicPayload(messages, tools, config, {
+    includeThinking,
+    cacheControl: includeCacheControl,
+  });
 
   const headers: Record<string, string> = {
     'content-type': 'application/json',
@@ -1032,42 +1074,40 @@ async function streamAnthropic(opts: LlmRequestOptions): Promise<LlmResponse> {
     }
   }
 
-  let res = await fetchWithRetry(
-    fetchFn,
-    endpoint,
-    {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(payload),
-      signal,
-    },
-    opts.env,
-  );
+  const postPayload = (body: Record<string, unknown>) =>
+    fetchWithRetry(
+      fetchFn,
+      endpoint,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+        signal,
+      },
+      opts.env,
+    );
 
-  // Fallback if an Anthropic-compatible proxy/model rejects extended `thinking`
-  if ((res.status === 400 || res.status === 422) && payload.thinking) {
+  let res = await postPayload(payload);
+
+  // Fallbacks for Anthropic-compatible proxies/models: each step fires at most once and only
+  // on 400/422 whose error text names the rejected field; other errors surface unchanged.
+  while (!res.ok && (res.status === 400 || res.status === 422)) {
     const errText = await res.text();
-    if (
-      /thinking|budget_tokens|unsupported|unrecognized|unknown|invalid/i.test(errText) &&
-      !isContextLengthError(new LlmHttpError(res.status, errText, 'anthropic'))
-    ) {
-      const fallbackPayload = formatAnthropicPayload(messages, tools, config, {
-        includeThinking: false,
-      });
-      res = await fetchWithRetry(
-        fetchFn,
-        endpoint,
-        {
-          method: 'POST',
-          headers,
-          body: JSON.stringify(fallbackPayload),
-          signal,
-        },
-        opts.env,
-      );
+    if (isContextLengthError(new LlmHttpError(res.status, errText, 'anthropic'))) {
+      throw new LlmHttpError(res.status, errText, 'anthropic');
+    }
+    if (includeCacheControl && /cache_control/i.test(errText)) {
+      includeCacheControl = false;
+    } else if (includeThinking && payload.thinking && /thinking|budget_tokens|unsupported|unrecognized|unknown|invalid/i.test(errText)) {
+      includeThinking = false;
     } else {
       throw new LlmHttpError(res.status, errText, 'anthropic');
     }
+    payload = formatAnthropicPayload(messages, tools, config, {
+      includeThinking,
+      cacheControl: includeCacheControl,
+    });
+    res = await postPayload(payload);
   }
 
   if (!res.ok) {

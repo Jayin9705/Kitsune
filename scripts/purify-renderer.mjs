@@ -627,7 +627,9 @@ editFile('assets/desktop-app-CxaLn7oG.js', (s, f) => {
     find: /ln=u\.useMemo\(\(\)=>\{const W=mt=>\(\)=>\{Ze\.setOpen\(!1\),Ue\.openSpace\("current",mt\)\},me=Je\+Ee,Ke=\[\];return yt&&Ke\.push\(\{key:"attach"[\s\S]*?Co=u\.useMemo\(\(\)=>yt\?\{key:"newCloud"[\s\S]*?:null,\[yt,p\]\)/,
     replace:
       'ln=u.useMemo(()=>{const W=mt=>()=>{Ze.setOpen(!1),Ue.openSpace("current",mt)};return[{key:"settings",label:p("menu.spaceSettings"),onOpen:W("general")}]},[p]),Co=null',
-    already: 'onOpen:W("general")}]},[p]),Co=null',
+    already: (s) =>
+      s.includes('onOpen:W("general")}]},[p]),Co=null') ||
+      s.includes('/*kitsune-no-collab-space-menu-v1*/'),
   });
   s = patchOnce(s, f, {
     label: 'force O7 cloudEnabled:!1,attachAllowed:!1',

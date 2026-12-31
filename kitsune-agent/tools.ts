@@ -310,15 +310,8 @@ async function execEditFile(
   args: Record<string, unknown>,
   ctx: ToolRuntimeContext,
 ): Promise<ToolResult> {
+  const filePath = resolveToolPath(String(args.path ?? ''), ctx.cwd);
   if (!args.path) return errText('Missing required argument: path');
-  if (typeof args.target !== 'string' || args.target.length === 0) {
-    return errText('Missing required non-empty string argument: target');
-  }
-  if (typeof args.replacement !== 'string') {
-    return errText('Missing required string argument: replacement');
-  }
-
-  const filePath = resolveToolPath(String(args.path), ctx.cwd);
   if (!fs.existsSync(filePath)) return errText(`File not found: ${filePath}`);
 
   const { text: original, encoding } = decodeTextFile(fs.readFileSync(filePath));
@@ -328,32 +321,77 @@ async function execEditFile(
     );
   }
 
-  let target = args.target;
-  let replacement = args.replacement;
-  const replaceAll = Boolean(args.replace_all);
+  // Normalize both call forms into an ordered list of edits: `edits[]` (atomic multi-block)
+  // or the legacy single {target, replacement, replace_all}.
+  const blocks: Array<{ target: string; replacement: string; replaceAll: boolean }> = [];
+  if (args.edits !== undefined) {
+    if (!Array.isArray(args.edits)) {
+      return errText('Invalid argument: edits must be an array of {target, replacement, replace_all?} objects.');
+    }
+    if (args.edits.length === 0) {
+      return errText('Invalid argument: edits must be a non-empty array of {target, replacement, replace_all?} objects.');
+    }
+    for (let i = 0; i < args.edits.length; i++) {
+      const raw = args.edits[i];
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        return errText(`edits[${i}] must be an object with target and replacement strings.`);
+      }
+      const e = raw as Record<string, unknown>;
+      if (typeof e.target !== 'string' || e.target.length === 0) {
+        return errText(`edits[${i}]: missing required non-empty string argument: target`);
+      }
+      if (typeof e.replacement !== 'string') {
+        return errText(`edits[${i}]: missing required string argument: replacement`);
+      }
+      blocks.push({ target: e.target, replacement: e.replacement, replaceAll: Boolean(e.replace_all) });
+    }
+  } else {
+    if (typeof args.target !== 'string' || args.target.length === 0) {
+      return errText('Missing required non-empty string argument: target');
+    }
+    if (typeof args.replacement !== 'string') {
+      return errText('Missing required string argument: replacement');
+    }
+    blocks.push({ target: args.target, replacement: args.replacement, replaceAll: Boolean(args.replace_all) });
+  }
 
-  // Models send \n; follow the file's own line endings when it uses CRLF
   const hasCrlf = original.includes('\r\n');
   const onlyCrlf = hasCrlf && !/(?:^|[^\r])\n/.test(original);
-  if (onlyCrlf || (hasCrlf && !original.includes(target))) {
-    target = target.replace(/\r?\n/g, '\r\n');
-    replacement = replacement.replace(/\r?\n/g, '\r\n');
+
+  // Apply every block to the in-memory text; nothing is written unless all blocks succeed.
+  let updated = original;
+  let totalReplaced = 0;
+  for (let i = 0; i < blocks.length; i++) {
+    let target = blocks[i].target;
+    let replacement = blocks[i].replacement;
+    const replaceAll = blocks[i].replaceAll;
+    const prefix = args.edits !== undefined ? `edits[${i}] ` : '';
+
+    // Models send \n; follow the file's own line endings when it uses CRLF
+    if (onlyCrlf || (hasCrlf && !updated.includes(target))) {
+      target = target.replace(/\r?\n/g, '\r\n');
+      replacement = replacement.replace(/\r?\n/g, '\r\n');
+    }
+
+    const parts = updated.split(target);
+    const count = parts.length - 1;
+    if (count === 0) {
+      return errText(`${prefix}target not found in ${filePath}. Ensure exact whitespace and indentation.`);
+    }
+    if (count > 1 && !replaceAll) {
+      return errText(
+        `${prefix}target matched ${count} times in ${filePath}. Provide more surrounding lines for a unique match or set replace_all=true.`,
+      );
+    }
+    updated = parts.join(replacement);
+    totalReplaced += count;
   }
 
-  const parts = original.split(target);
-  const count = parts.length - 1;
-  if (count === 0) {
-    return errText(`Target text not found in ${filePath}. Ensure exact whitespace and indentation.`);
-  }
-  if (count > 1 && !replaceAll) {
-    return errText(
-      `Target matched ${count} times in ${filePath}. Provide more surrounding lines for a unique match or set replace_all=true.`,
-    );
-  }
-
-  const updated = parts.join(replacement);
   fs.writeFileSync(filePath, encoding === 'utf16le' ? `\uFEFF${updated}` : updated, encoding);
-  return okText(`Edited ${filePath} (replaced ${count} occurrence${count === 1 ? '' : 's'}).`);
+  if (args.edits !== undefined) {
+    return okText(`Edited ${filePath} (${totalReplaced} replacements)`);
+  }
+  return okText(`Edited ${filePath} (replaced ${totalReplaced} occurrence${totalReplaced === 1 ? '' : 's'}).`);
 }
 
 async function execListDir(
@@ -982,21 +1020,38 @@ export const BUILTIN_TOOL_DEFINITIONS: ToolDefinition[] = [
   {
     name: 'edit_file',
     description:
-      'Replace an exact target snippet in an existing file. Provide enough surrounding context so target matches uniquely, or set replace_all=true.',
+      'Replace exact target snippet(s) in an existing file. Single edit: pass target + replacement (provide enough surrounding context so target matches uniquely, or set replace_all=true). Multiple edits: pass edits=[{target, replacement, replace_all?}, ...]; blocks are applied in order to the in-memory text and the file is written only if every block succeeds (atomic). Do not pass target/replacement together with edits.',
     category: 'write',
     source: 'builtin',
     inputSchema: {
       type: 'object',
       properties: {
         path: { type: 'string', description: 'File path to edit.' },
-        target: { type: 'string', description: 'Exact existing text to replace.' },
-        replacement: { type: 'string', description: 'Replacement text.' },
+        target: { type: 'string', description: 'Exact existing text to replace (single-edit form; omit when using edits).' },
+        replacement: { type: 'string', description: 'Replacement text (single-edit form; omit when using edits).' },
         replace_all: {
           type: 'boolean',
-          description: 'If true, replace all occurrences instead of requiring a unique match.',
+          description: 'Single-edit form: if true, replace all occurrences instead of requiring a unique match.',
+        },
+        edits: {
+          type: 'array',
+          description:
+            'Multi-edit form: ordered list of edits applied atomically (nothing is written if any block fails).',
+          items: {
+            type: 'object',
+            properties: {
+              target: { type: 'string', description: 'Exact existing text to replace.' },
+              replacement: { type: 'string', description: 'Replacement text.' },
+              replace_all: {
+                type: 'boolean',
+                description: 'If true, replace all occurrences instead of requiring a unique match.',
+              },
+            },
+            required: ['target', 'replacement'],
+          },
         },
       },
-      required: ['path', 'target', 'replacement'],
+      required: ['path'],
     },
   },
   {
